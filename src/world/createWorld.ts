@@ -124,6 +124,16 @@ function resolveQuality(q: QualityPolicyOptions | undefined): QualityResolved {
   };
 }
 
+/** Copy `src` into `dst` at offset `o`; true when any value differed. Allocation-free. */
+function syncInto(src: Float32Array, dst: Float32Array, o: number): boolean {
+  let changed = false;
+  for (let i = 0; i < src.length; i++) {
+    const v = src[i]!;
+    if (v !== dst[o + i]) { changed = true; dst[o + i] = v; }
+  }
+  return changed;
+}
+
 function makePartContacts(cap: number): PartContacts {
   return {
     count: 0, part: new Int32Array(cap), self: new Uint8Array(cap), data: new Float32Array(cap * CONTACT_STRIDE),
@@ -286,6 +296,40 @@ class CharacterImpl implements Character {
 
   /** Assist usage of the last step (live view, refreshed by World.step after the muscles applied the frame). */
   readonly assistStats = { force: 0, torque: 0, netForce: 0, netTorque: 0 };
+
+  /** Last muscle command seen (pose 4/joint, then 6 per joint: poseWeight, tone, toneWeight, toneScale, torqueScale, ζ). */
+  private lastCmd: Float32Array | null = null;
+  private hasLastCmd = false;
+
+  /**
+   * Wake the character when its muscle command changed while its bodies sleep. The physics
+   * engine does not wake a sleeping body for a changed motor target or stiffness, so without this
+   * a character that came to rest (a standing statue sleeps after ~1 s at the default solver
+   * strength) would ignore every later behaviour (limp, relax, a new pose). Commands that stay
+   * the same let it keep sleeping. Allocation-free after the first call.
+   */
+  wakeOnCommandChange(frame: ControlFrame): void {
+    const J = frame.poseWeight.length;
+    let c = this.lastCmd;
+    if (c === null || c.length !== 10 * J) { c = this.lastCmd = new Float32Array(10 * J); this.hasLastCmd = false; }
+    let changed = !this.hasLastCmd || frame.assists.count > 0;
+    if (syncInto(frame.pose, c, 0)) changed = true;
+    if (syncInto(frame.poseWeight, c, 4 * J)) changed = true;
+    if (syncInto(frame.tone, c, 5 * J)) changed = true;
+    if (syncInto(frame.toneWeight, c, 6 * J)) changed = true;
+    if (syncInto(frame.toneScale, c, 7 * J)) changed = true;
+    if (syncInto(frame.torqueScale, c, 8 * J)) changed = true;
+    if (syncInto(frame.dampingRatio, c, 9 * J)) changed = true;
+    this.hasLastCmd = true;
+    if (!changed) return;
+    const be = this.world.backend;
+    for (let i = 0; i < this.bodies.length; i++) {
+      if (this.pinned[i] === 0 && !be.isActive(this.bodies[i]!)) {
+        for (let k = 0; k < this.bodies.length; k++) if (this.pinned[k] === 0) be.wake(this.bodies[k]!);
+        return;
+      }
+    }
+  }
 
   /** Net force / net torque about the COM of the frame's assists, at the part states of this step. Allocation-free. */
   updateAssistStats(frame: ControlFrame): void {
@@ -707,6 +751,7 @@ class WorldImpl implements World {
       if (mv !== undefined && mv > reqVel) reqVel = mv;
       const c = performance.now();
       ch.muscles.apply(frame);
+      ch.wakeOnCommandChange(frame);
       ch.updateAssistStats(frame);
       const d = performance.now();
       tSens += b - a;

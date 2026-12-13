@@ -51,7 +51,7 @@ import type {
   QueryFilter,
   QueryHit,
 } from '../types.js';
-import { BODY_EXTERNALS_STRIDE, CONTACT_STRIDE } from '../types.js';
+import { BODY_EXTERNALS_STRIDE, CONTACT_STRIDE, DEFAULT_VELOCITY_ITERATIONS } from '../types.js';
 import { loadJolt, type JoltModule } from './loader.js';
 import { makeShape } from './shapes.js';
 
@@ -442,7 +442,7 @@ class JoltBackend implements PhysicsBackend {
     this.npq = this.ps.GetNarrowPhaseQuery();
 
     const phys = new J.PhysicsSettings();
-    phys.mNumVelocitySteps = o.velocityIterations ?? 20;
+    phys.mNumVelocitySteps = o.velocityIterations ?? DEFAULT_VELOCITY_ITERATIONS;
     phys.mNumPositionSteps = o.positionIterations ?? 4;
     phys.mBaumgarte = 0.2;
     this.ps.SetPhysicsSettings(phys);
@@ -682,7 +682,7 @@ class JoltBackend implements PhysicsBackend {
       out[k + 3] = g[1]! * f;
       out[k + 4] = g[2]! * f;
       for (let c = 0; c < 6; c++) out[k + 5 + c] = F[6 * h + c]! * dt + I[6 * h + c]!;
-      out[k + 11] = (dyn ? 1 : 0) | (r.overwritten ? 2 : 0);
+      out[k + 11] = (dyn ? 1 : 0) | (r.overwritten ? 2 : 0) | (dyn && !r.body.IsActive() ? 4 : 0);
       out[k + 12] = r.joints.size;
     }
   }
