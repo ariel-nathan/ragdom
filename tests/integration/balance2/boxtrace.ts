@@ -31,6 +31,21 @@ const r = await runOfficial(opt('scen', 'box-quiet'), seed, {
       console.log(`  R corners(TL,TR,HR,HL) ${cc ? Array.from(cc).map((x) => (x * 1000).toFixed(0)).join(',') : '-'}mm tilt ${f3(s.footR.tilt)} vR ${f3(s.footR.velocity[0]!)},${f3(s.footR.velocity[1]!)},${f3(s.footR.velocity[2]!)} copDes-L ${f3(ctrl.debug.copDes[0]! - s.footL.position[0]!)},${f3(ctrl.debug.copDes[1]! - s.footL.position[2]!)} xi-L ${f3(ctrl.debug.xi[0]! - s.footL.position[0]!)},${f3(ctrl.debug.xi[1]! - s.footL.position[2]!)} com-L ${f3(com[0]! - s.footL.position[0]!)},${f3(com[2]! - s.footL.position[2]!)} copL-L ${s.footL.cop ? f3(s.footL.cop[0]! - s.footL.position[0]!) + "," + f3(s.footL.cop[2]! - s.footL.position[2]!) : "-"}`);
       void st;
     }
+    if (process.env.BXSP) {
+      // per foot: support points as forward (a) / across (b) ranges in the foot frame, corner clearances, copDes and ξ in that frame
+      const d = ctrl.debug;
+      const fr = (f: typeof s.footL, nm: string): string => {
+        const cs = f.corners!, fx0 = (cs[0]! + cs[3]!) / 2 - (cs[6]! + cs[9]!) / 2, fz0 = (cs[2]! + cs[5]!) / 2 - (cs[8]! + cs[11]!) / 2;
+        const fl = Math.hypot(fx0, fz0) || 1, fx = fx0 / fl, fz = fz0 / fl, px = f.position[0]!, pz = f.position[2]!;
+        const loc = (x: number, z: number): string => `${f3((x - px) * fx + (z - pz) * fz)}/${f3((x - px) * fz - (z - pz) * fx)}`;
+        const n = f.supportPointCount ?? 0, sp = f.supportPoints!;
+        let a0 = Infinity, a1 = -Infinity;
+        for (let i = 0; i < n; i++) { const a = (sp[2 * i]! - px) * fx + (sp[2 * i + 1]! - pz) * fz; a0 = Math.min(a0, a); a1 = Math.max(a1, a); }
+        const cc = f.cornerClearance;
+        return `${nm} c${f.contact ? 1 : 0} n${n} a[${f3(a0)},${f3(a1)}] cc ${cc ? Array.from(cc).map((x) => (x * 1000).toFixed(0)).join(',') : '-'} des ${loc(d.copDes[0]!, d.copDes[1]!)} xi ${loc(d.xi[0]!, d.xi[1]!)} cop ${f.cop ? loc(f.cop[0]!, f.cop[2]!) : '-'} F${(f.force ?? 0).toFixed(0)}`;
+      };
+      console.log(`  ${fr(s.footL, 'L')} | ${fr(s.footR, 'R')} | I ${f3(d.copI[0]!)},${f3(d.copI[1]!)}`);
+    }
     if (process.env.BXCOP) {
       // relative to the feet midpoint: commanded / estimated / measured (load-weighted sole) CoP, ξ, COM, integral
       const d = ctrl.debug, L = s.footL, R = s.footR;
