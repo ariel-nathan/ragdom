@@ -18,17 +18,20 @@ import { phase2Probe } from './probe.js';
 import { applyTune, envTune } from './tuning.js';
 import {
   BEHAVIOUR_COST_MS, CARDINAL_DIRECTIONS, DIRECTIONS, DOUBLE_PUSH, HIT_IMPULSES, HIT_PARTS, MOTION, PUSH_BANDS, PUSH_TIME, QUIET, RANDOM, SANITY, SHOVE,
-  STANCE, STEP_MS, STRENGTH, TERRAIN, type PushBand,
+  SENSOR_LAG, STANCE, STEP_MS, STRENGTH, TERRAIN, type PushBand,
 } from './targets.js';
 
 // ---- building blocks -----------------------------------------------------------------
 
 const cache = new WeakMap<Recording, RunAnalysis>();
+/** Terrain builder per scenario name: `analyse` resolves the analytic ground height of a recording from it. */
+const TERRAIN_OF = new Map<string, (world: World) => Terrain>();
 /** `analyseRun` memoised per recording (the CLI worker analyses the same recording it judges). */
 export function analyse(rec: Recording): RunAnalysis {
   let a = cache.get(rec);
   if (!a) {
-    a = analyseRun(rec);
+    const terrain = TERRAIN_OF.get(rec.scenario);
+    a = analyseRun(rec, terrain ? terrain(STUB_WORLD).heightAt : undefined);
     cache.set(rec, a);
   }
   return a;
@@ -97,9 +100,10 @@ interface Spec {
 let restoreTune: (() => void) | undefined;
 
 function make(spec: Spec): Scenario {
+  if (spec.terrain) TERRAIN_OF.set(spec.name, spec.terrain);
   const tFirst = spec.pushes.length ? Math.min(...spec.pushes.map((p) => p.t)) : 0;
   const tLast = spec.pushes.length ? Math.max(...spec.pushes.map((p) => p.t + (p.sustain ?? 0))) : 0;
-  const meta: Meta = { ...spec.meta, tFirst, tLast, J: spec.impulse ?? 0, part: spec.part ?? '', heading: spec.heading ?? 0 };
+  const meta: Meta = { ...spec.meta, sensorLagStd: SENSOR_LAG.standard, sensorLagExtra: SENSOR_LAG.probe, tFirst, tLast, J: spec.impulse ?? 0, part: spec.part ?? '', heading: spec.heading ?? 0 };
   return {
     name: spec.name,
     description: spec.description,
@@ -177,6 +181,12 @@ export function motionChecks(a: RunAnalysis): Check[] {
     expectAtMost('step events without foot motion', a.phantomSteps, MOTION.phantomSteps, 'steps'),
     expectAtMost('foot lift-offs without step event', a.unreportedSteps, MOTION.unreportedSteps, 'steps'),
   );
+  // Only present when the controller emitted any stepRetarget: a run without them is judged exactly as before.
+  if (a.retargets.events > 0) {
+    const r = a.retargets;
+    const bad = r.tooLate + r.second + r.noOpenStep;
+    out.push(expectAtMost(`step retargets valid (${r.valid} valid, ${r.tooLate} too late, ${r.second} second for a step, ${r.noOpenStep} without an open step)`, bad, 0, 'retargets'));
+  }
   if (a.landingErrors.length > 0) out.push(expectAtMost('landing error vs step target (max)', Math.max(...a.landingErrors), MOTION.landingError, 'm'));
   return out;
 }

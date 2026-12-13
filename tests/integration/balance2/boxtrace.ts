@@ -31,6 +31,31 @@ const r = await runOfficial(opt('scen', 'box-quiet'), seed, {
       console.log(`  R corners(TL,TR,HR,HL) ${cc ? Array.from(cc).map((x) => (x * 1000).toFixed(0)).join(',') : '-'}mm tilt ${f3(s.footR.tilt)} vR ${f3(s.footR.velocity[0]!)},${f3(s.footR.velocity[1]!)},${f3(s.footR.velocity[2]!)} copDes-L ${f3(ctrl.debug.copDes[0]! - s.footL.position[0]!)},${f3(ctrl.debug.copDes[1]! - s.footL.position[2]!)} xi-L ${f3(ctrl.debug.xi[0]! - s.footL.position[0]!)},${f3(ctrl.debug.xi[1]! - s.footL.position[2]!)} com-L ${f3(com[0]! - s.footL.position[0]!)},${f3(com[2]! - s.footL.position[2]!)} copL-L ${s.footL.cop ? f3(s.footL.cop[0]! - s.footL.position[0]!) + "," + f3(s.footL.cop[2]! - s.footL.position[2]!) : "-"}`);
       void st;
     }
+    if (process.env.BXSW) {
+      // swing: phase, reference sole height and the swing foot's, pelvis height and pitch (chest up axis forward tilt), target
+      const d = ctrl.debug, k = d.swingSide;
+      if (k >= 0) {
+        const f = k === 0 ? s.footL : s.footR, st = s.states, o = c.rig.pelvis * 13 + 3;
+        const qx = st[o]!, qy = st[o + 1]!, qz = st[o + 2]!, qw = st[o + 3]!;
+        const fwdUp = 2 * (qy * qz + qw * qx);
+        console.log(`  sw${k} ph ${f3(d.swingPhase)} refY ${f3(d.swingRef[1]!)} footY ${f3(f.position[1]!)} clr ${f3(f.clearance)} refZ ${f3(d.swingRef[2]!)} footZ ${f3(f.position[2]!)} tgtZ ${f3(d.swingTarget[2]!)} pelY ${f3(st[c.rig.pelvis * 13 + 1]!)} pitch ${f3(fwdUp)} ik ${Array.from(d.swingIk).map(f3).join(',')}`);
+      }
+    }
+    if (process.env.BXSP) {
+      // per foot: support points as forward (a) / across (b) ranges in the foot frame, corner clearances, copDes and ξ in that frame
+      const d = ctrl.debug;
+      const fr = (f: typeof s.footL, nm: string): string => {
+        const cs = f.corners!, fx0 = (cs[0]! + cs[3]!) / 2 - (cs[6]! + cs[9]!) / 2, fz0 = (cs[2]! + cs[5]!) / 2 - (cs[8]! + cs[11]!) / 2;
+        const fl = Math.hypot(fx0, fz0) || 1, fx = fx0 / fl, fz = fz0 / fl, px = f.position[0]!, pz = f.position[2]!;
+        const loc = (x: number, z: number): string => `${f3((x - px) * fx + (z - pz) * fz)}/${f3((x - px) * fz - (z - pz) * fx)}`;
+        const n = f.supportPointCount ?? 0, sp = f.supportPoints!;
+        let a0 = Infinity, a1 = -Infinity;
+        for (let i = 0; i < n; i++) { const a = (sp[2 * i]! - px) * fx + (sp[2 * i + 1]! - pz) * fz; a0 = Math.min(a0, a); a1 = Math.max(a1, a); }
+        const cc = f.cornerClearance;
+        return `${nm} c${f.contact ? 1 : 0} n${n} a[${f3(a0)},${f3(a1)}] cc ${cc ? Array.from(cc).map((x) => (x * 1000).toFixed(0)).join(',') : '-'} des ${loc(d.copDes[0]!, d.copDes[1]!)} xi ${loc(d.xi[0]!, d.xi[1]!)} cop ${f.cop ? loc(f.cop[0]!, f.cop[2]!) : '-'} F${(f.force ?? 0).toFixed(0)}`;
+      };
+      console.log(`  ${fr(s.footL, 'L')} | ${fr(s.footR, 'R')} | I ${f3(d.copI[0]!)},${f3(d.copI[1]!)}`);
+    }
     if (process.env.BXCOP) {
       // relative to the feet midpoint: commanded / estimated / measured (load-weighted sole) CoP, ξ, COM, integral
       const d = ctrl.debug, L = s.footL, R = s.footR;
@@ -44,7 +69,7 @@ const r = await runOfficial(opt('scen', 'box-quiet'), seed, {
       }
       console.log(`  des ${f3(d.copDes[0]! - mx)},${f3(d.copDes[1]! - mz)} est ${f3(d.copEst[0]! - mx)},${f3(d.copEst[1]! - mz)} meas ${f3(px)},${f3(pz)} xi ${f3(d.xi[0]! - mx)},${f3(d.xi[1]! - mz)} com ${f3(com[0]! - mx)},${f3(com[2]! - mz)} I ${f3(d.copI[0]!)},${f3(d.copI[1]!)} tiltL ${f3(L.tilt)} tiltR ${f3(R.tilt)}`);
     }
-    console.log(`${(k / 60).toFixed(2)} m${ctrl.debug.mode} mn${f3(ctrl.debug.marginNow)} mp${f3(ctrl.debug.marginPred)} dCOM ${f3(com[0]! - c0x)},${f3(com[2]! - c0z)} vCOM ${f3(s.comVel[0]!)},${f3(s.comVel[2]!)} L ${s.angularMomentum[0]!.toFixed(1)},${s.angularMomentum[2]!.toFixed(1)}${process.env.BXY ? ` y ${f3(com[1]!)} vy ${f3(s.comVel[1]!)} ay ${(s.comAcc[1]!).toFixed(2)} pc ${f3(ctrl.debug.pelvisCmd[1]!)} ff ${ctrl.debug.ffTorque.toFixed(0)}` : ''} | L ${foot(s.footL)} | R ${foot(s.footR)}`);
+    console.log(`${(k / 60).toFixed(2)} m${ctrl.debug.mode} mn${f3(ctrl.debug.marginNow)} mp${f3(ctrl.debug.marginPred)} dCOM ${f3(com[0]! - c0x)},${f3(com[2]! - c0z)} vCOM ${f3(s.comVel[0]!)},${f3(s.comVel[2]!)} L ${s.angularMomentum[0]!.toFixed(1)},${s.angularMomentum[2]!.toFixed(1)}${process.env.BXF ? ` F ${ctrl.debug.extForce[0]!.toFixed(0)},${ctrl.debug.extForce[1]!.toFixed(0)} c${ctrl.debug.extConf.toFixed(2)}` : ''}${process.env.BXY ? ` y ${f3(com[1]!)} vy ${f3(s.comVel[1]!)} ay ${(s.comAcc[1]!).toFixed(2)} pc ${f3(ctrl.debug.pelvisCmd[1]!)} ff ${ctrl.debug.ffTorque.toFixed(0)}` : ''} | L ${foot(s.footL)} | R ${foot(s.footR)}`);
   },
 });
 console.log(r.pass ? 'PASS' : 'FAIL', r.analysis?.summary ?? '', '|', r.checks.filter((x) => !x.pass).map((x) => `${x.name}=${x.value.toFixed(3)}`).join('; '));

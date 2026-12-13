@@ -7,7 +7,7 @@ import type { Posture } from '../../src/sensors/types.js';
 import type { RecordedEvent } from '../../src/harness/index.js';
 import { ALL_SCENARIOS } from '../../src/harness/index.js';
 import { POSE_STRIDE } from '../../src/core/types.js';
-import { analyseRun, detectContactSteps, lowestAboveSurface, peakPartSpeed, percentile, segmentDistance } from '../../src/harness/scenarios/phase2/judge.js';
+import { alignSensor, sensorLag, sensorPosture, sensorTrack, analyseRun, detectContactSteps, lowestAboveSurface, peakPartSpeed, percentile, segmentDistance } from '../../src/harness/scenarios/phase2/judge.js';
 import { directionVector, motionChecks, phase2Sanity, pushScenario, randomPushParams, recoveryChecks } from '../../src/harness/scenarios/phase2/scenarios.js';
 import { PHASE2_SCENARIOS, SEEDS, compareSummaries, formatComparison, twoProportionZ, dirOfName, familyIdOf, filterSubset, impulseOfName } from '../../src/harness/scenarios/phase2/index.js';
 import { aggregate, familyTable, formatFamilyTable, renderHtml, stableCheckName } from '../../src/harness/scenarios/phase2/report.js';
@@ -512,6 +512,200 @@ describe('judge: classification of synthetic runs', () => {
     expect(a.motion.supportSlideP95).toBeLessThan(0.005);
     const slide = analyseRun(withMeta(synth({ moves: [lift, { foot: 'l', t0: 1.2, t1: 1.6, dz: 0.12, slide: true }], stillAt: 2.5, loads: true }), META));
     expect(slide.motion.supportSlideP95).toBeGreaterThan(0.1);
+  });
+});
+
+describe('judge: loaded slide needs ground contact', () => {
+  /** A planted loaded left foot (re-planted at 1.1 s), then `edit` rewrites its poses and loads from frame F = 1.5 s. */
+  function planted(edit: (set: (k: number, dy: number, dz: number) => void, load: Float32Array, F: number) => void) {
+    const rec = withMeta(synth({ moves: [{ foot: 'l', t0: 1.0, t1: 1.1, dz: 0 }], stillAt: 2.5, loads: true }), META);
+    const nb = rec.bodies.length;
+    const set = (k: number, dy: number, dz: number): void => {
+      const o = (k * nb + 1) * POSE_STRIDE;
+      rec.poses[o + 1] = rec.poses[o + 1]! + dy;
+      rec.poses[o + 2] = rec.poses[o + 2]! + dz;
+    };
+    edit(set, rec.tracks.extra.footLoadL!, frames(1.5));
+    return analyseRun(rec);
+  }
+
+  it('foot on the ground, loaded, moving along it is a slide (also when it is the last stance frame, still 93 % loaded)', () => {
+    const a = planted((set, load, F) => {
+      for (let k = F; k < F + 6; k++) { set(k, 0, 0.024 * (k - F + 1)); load[k] = 0.93; }
+      for (let k = F + 6; k < load.length; k++) set(k, 0, 0.144);
+    });
+    expect(a.motion.supportSlideP95).toBeGreaterThan(0.1);
+    // one fast frame before the foot clears: 2.4 cm in 1/60 s = 1.4 m/s, sole on the ground, load 0.93
+    const b = planted((set, load, F) => {
+      for (let k = F; k < load.length; k++) { set(k, 0, k === F ? 0.024 : 0.024); load[k] = k <= F + 1 ? 0.93 : 0; }
+    });
+    expect(b.motion.supportSlideP95).toBeGreaterThan(0.02);
+  });
+
+  it('foot already in the air with a stale load is not a slide', () => {
+    const a = planted((set, load, F) => {
+      // lifts 3 cm and moves 6 cm and stays there while the recorded load still reads 0.5
+      for (let k = F; k < load.length; k++) set(k, 0.03, 0.06);
+    });
+    expect(a.motion.supportSlideP95).toBeLessThan(0.01);
+  });
+
+  it('the sensors lag the poses by one frame: the frame the foot leaves still reads its old load, the next one reads 0', () => {
+    const a = planted((set, load, F) => {
+      set(F, 0.02, 0.04); // pose F: already 2 cm up and 4 cm along; load[F] is the old value, load[F + 1] already 0
+      for (let k = F + 1; k < load.length; k++) { set(k, 0.02, 0.04); load[k] = 0; }
+    });
+    expect(a.motion.supportSlideP95).toBeLessThan(0.01);
+  });
+
+  it('on a slope the ground under a sliding foot rises: the contact test uses the local ground, not the starting height', () => {
+    // 10 degrees up in +z: a foot that slides 0.2 m while staying on the surface rises 3.5 cm and is still sliding
+    const slope = (_x: number, z: number): number => z * Math.tan((10 * Math.PI) / 180);
+    const rec = withMeta(synth({ moves: [{ foot: 'l', t0: 1.0, t1: 1.1, dz: 0 }], stillAt: 2.5, loads: true }), META);
+    const nb = rec.bodies.length;
+    const F = frames(1.5);
+    for (let k = F; k < rec.steps; k++) {
+      const dz = Math.min(0.2, 0.025 * (k - F + 1));
+      const o = (k * nb + 1) * POSE_STRIDE;
+      rec.poses[o + 2] = rec.poses[o + 2]! + dz;
+      rec.poses[o + 1] = rec.poses[o + 1]! + dz * Math.tan((10 * Math.PI) / 180);
+    }
+    expect(analyseRun(rec, slope).motion.supportSlideP95).toBeGreaterThan(0.1);
+    expect(analyseRun(rec).motion.supportSlideP95).toBeLessThan(0.1); // flat ground assumed: the rising foot looks airborne
+  });
+});
+
+describe('judge: stepRetarget', () => {
+  // one real step of the left foot 1.25..1.55 s landing at z = 0.3; the announced target is 0.2 m too far (z = 0.5)
+  const stepEv = { t: 1.25, type: 'step', data: { foot: 'l', x: 0.09, z: 0.5, length: 0.5 } };
+  const down = { t: 1.55, type: 'footDown', data: { foot: 'l', x: 0.09, z: 0.3 } };
+  const retarget = (t: number, z: number, foot = 'l'): { t: number; type: string; data: Record<string, number | string> } => ({ t, type: 'stepRetarget', data: { foot, x: 0.09, z } });
+  const run = (...extra: ReturnType<typeof retarget>[]) =>
+    analyseRun(withMeta(synth({ moves: [{ foot: 'l', t0: 1.25, t1: 1.55, dz: 0.3 }], stillAt: 2.5, events: [stepEv, down, ...extra] }), META));
+
+  it('without retargets the run is judged as before and the check does not exist', () => {
+    const a = run();
+    expect(a.retargets).toEqual({ events: 0, valid: 0, tooLate: 0, second: 0, noOpenStep: 0, revision: [] });
+    expect(a.landingErrors[0]).toBeGreaterThan(0.19); // against the announced target
+    expect(motionChecks(a).map((c) => c.name).some((n) => /retargets valid/.test(n))).toBe(false);
+  });
+  it('a valid retarget (in the air, at least 0.10 s before touchdown) replaces the target; the landing error is against the last valid one', () => {
+    const a = run(retarget(1.35, 0.3));
+    expect(a.retargets).toMatchObject({ events: 1, valid: 1, tooLate: 0, second: 0, noOpenStep: 0 });
+    expect(a.landingErrors[0]).toBeLessThan(0.02);
+    expect(a.retargets.revision[0]).toBeCloseTo(0.2, 6); // first to final target
+    expect(motionChecks(a).filter((c) => !c.pass)).toEqual([]);
+    expect(a.phantomSteps).toBe(0);
+    expect(a.unreportedSteps).toBe(0);
+    expect(a.stepsEvents).toBe(1); // a retarget is never counted as a step event
+  });
+  it('the lead is exactly RETARGET.minLead: 0.10 s before touchdown is valid, 0.05 s is too late and does not replace the target', () => {
+    const touch = analyseRun(withMeta(synth({ moves: [{ foot: 'l', t0: 1.25, t1: 1.55, dz: 0.3 }], stillAt: 2.5 }), META)).steps[0]!.downStep;
+    const at = (lead: number): number => (touch - Math.round(lead / DT)) * DT;
+    expect(run(retarget(at(0.1), 0.3)).retargets.valid).toBe(1);
+    const late = run(retarget(at(0.05), 0.3));
+    expect(late.retargets).toMatchObject({ valid: 0, tooLate: 1 });
+    expect(late.landingErrors[0]).toBeGreaterThan(0.19);
+    expect(motionChecks(late).filter((c) => !c.pass).map((c) => c.name.replace(/\(.*$/, '').trim())).toContain('step retargets valid');
+  });
+  it('a second retarget for the same step fails the check and does not replace the target', () => {
+    const a = run(retarget(1.3, 0.3), retarget(1.36, 0.45));
+    expect(a.retargets).toMatchObject({ events: 2, valid: 1, second: 1 });
+    expect(a.landingErrors[0]).toBeLessThan(0.02); // still the first valid retarget
+    expect(motionChecks(a).filter((c) => !c.pass).map((c) => c.name)).toEqual([expect.stringContaining('step retargets valid')]);
+    // a first retarget that was too late still uses up the one allowed
+    const b = run(retarget(1.5, 0.3), retarget(1.51, 0.3));
+    expect(b.retargets).toMatchObject({ tooLate: 1, second: 1, valid: 0 });
+  });
+  it('a retarget with no open step fails: before the lift, after the touchdown, or for the other foot', () => {
+    expect(run(retarget(1.1, 0.3)).retargets.noOpenStep).toBe(1);
+    expect(run(retarget(1.7, 0.3)).retargets.noOpenStep).toBe(1);
+    const other = run(retarget(1.35, 0.3, 'r'));
+    expect(other.retargets).toMatchObject({ noOpenStep: 1, valid: 0 });
+    expect(other.landingErrors[0]).toBeGreaterThan(0.19);
+    expect(motionChecks(other).some((c) => !c.pass && /retargets valid/.test(c.name))).toBe(true);
+    // a lift with no step event at all has no announced step to revise
+    const unannounced = analyseRun(withMeta(synth({ moves: [{ foot: 'l', t0: 1.25, t1: 1.55, dz: 0.3 }], stillAt: 2.5, events: [retarget(1.35, 0.3)] }), META));
+    expect(unannounced.retargets.noOpenStep).toBe(1);
+    expect(unannounced.unreportedSteps).toBe(1);
+  });
+  it('step events are judged exactly as today whatever retargets accompany them (phantoms and lifts without event)', () => {
+    const phantom = analyseRun(withMeta(synth({ moves: [], stillAt: 2.5, events: [stepEv, retarget(1.35, 0.3)] }), META));
+    expect(phantom.phantomSteps).toBe(1);
+    expect(phantom.retargets.noOpenStep).toBe(1);
+    const base = run();
+    const withR = run(retarget(1.35, 0.3));
+    for (const k of ['phantomSteps', 'unreportedSteps', 'stepsEvents', 'stepsContacts', 'outcome'] as const) expect(withR[k]).toEqual(base[k]);
+  });
+});
+
+describe('judge: sensor / pose pairing', () => {
+  const LAGS = { sensorLagStd: 1, sensorLagExtra: 2 };
+  const later = (a: ArrayLike<number>, lag: number): Float32Array => Float32Array.from({ length: a.length }, (_v, i) => a[Math.max(0, i - lag)]!);
+  /** What a real recording looks like: the same run, but standard sensor tracks lag the poses by 1 frame and probe tracks by 2 (declared in the meta). */
+  function lagged<T extends ReturnType<typeof synth>>(rec: T, meta: Record<string, number | string | boolean> = META): T {
+    const std = ['comHeight', 'comSpeed', 'uprightness', 'stabilityMargin', 'maxPartSpeed'] as const;
+    const tracks: Record<string, unknown> = { ...rec.tracks, extra: Object.fromEntries(Object.entries(rec.tracks.extra).map(([k, v]) => [k, later(v, 2)])) };
+    for (const k of std) tracks[k] = later((rec.tracks as unknown as Record<string, Float32Array>)[k]!, 1);
+    const posture = rec.posture;
+    return { ...rec, tracks, posture: Array.from({ length: rec.steps }, (_v, i) => posture[Math.max(0, i - 1)]), meta: { ...meta, ...LAGS } } as unknown as T;
+  }
+
+  it('the helper: out[k] = track[k + lag] (clamped), per track kind, 0 when the recording declares nothing', () => {
+    expect(Array.from(alignSensor([0, 1, 2, 3, 4], 2))).toEqual([2, 3, 4, 4, 4]);
+    const rec = lagged(synth({ stillAt: 1.5 }));
+    expect(sensorLag(rec)).toEqual({ std: 1, extra: 2 });
+    expect(sensorLag(withMeta(synth(), META))).toEqual({ std: 0, extra: 0 });
+    const raw = synth({ moves: [{ foot: 'l', t0: 1.0, t1: 1.3, dz: 0.2 }] });
+    const lr = lagged(raw);
+    const i0 = frames(1.0);
+    expect(raw.tracks.extra.footTouchL![i0]).toBe(0);
+    expect(lr.tracks.extra.footTouchL![i0]).toBe(1); // the recorded probe value still reads the old state at the pose's index
+    expect(sensorTrack(lr, 'footTouchL')![i0]).toBe(0); // the helper returns the one that belongs to the pose
+    expect(sensorTrack(lr, 'comSpeed')![5]).toBe(raw.tracks.comSpeed[5]);
+    expect(sensorPosture(lr, 7)).toBe(raw.posture[7]);
+  });
+
+  it('step detection: lift-off, touchdown, swing and clearance equal the unlagged run once the lags are declared, and are off without them', () => {
+    const raw = withMeta(synth(twoStepRecovery), META);
+    const a = analyseRun(raw);
+    const b = analyseRun(lagged(synth(twoStepRecovery)));
+    expect(b.steps.map((s) => [s.foot, s.liftStep, s.downStep])).toEqual(a.steps.map((s) => [s.foot, s.liftStep, s.downStep]));
+    expect(b.motion.swingMin).toBeCloseTo(a.motion.swingMin, 6);
+    const undeclared = analyseRun({ ...lagged(synth(twoStepRecovery)), meta: META });
+    expect(undeclared.steps.map((s) => s.downStep)).not.toEqual(a.steps.map((s) => s.downStep));
+  });
+
+  it('recovery: the stable window (contact, margin, COM speed, posture) pairs with the poses', () => {
+    const a = analyseRun(withMeta(synth(twoStepRecovery), META));
+    const b = analyseRun(lagged(synth(twoStepRecovery)));
+    expect(b.outcome).toBe('recovered');
+    expect(b.recoveryTime).toBeCloseTo(a.recoveryTime, 6);
+  });
+
+  it('slide and drag: a lagged recording judges like the unlagged one', () => {
+    const slide: Synth = { moves: [{ foot: 'l', t0: 1.0, t1: 1.1, dz: 0 }, { foot: 'l', t0: 1.2, t1: 1.6, dz: 0.12, slide: true }], stillAt: 2.2, loads: true };
+    const a = analyseRun(withMeta(synth(slide), META));
+    const b = analyseRun(lagged(synth(slide)));
+    expect(b.motion.supportSlideP95).toBeCloseTo(a.motion.supportSlideP95, 6);
+    expect(b.motion.supportSlideP95).toBeGreaterThan(0.02);
+    // drag: a towed foot at low load on the ground
+    const mk = (): ReturnType<typeof synth> => {
+      const rec = synth({ moves: [{ foot: 'l', t0: 1.0, t1: 1.4, dz: 0.2 }], stillAt: 2.2, loads: true });
+      const n = rec.steps;
+      const load = Float32Array.from({ length: n }, (_v, i) => (i * DT >= 1.0 && i * DT < 1.4 ? 0.05 : 0.5));
+      return { ...rec, tracks: { ...rec.tracks, extra: { ...rec.tracks.extra, footTouchL: Float32Array.from({ length: n }, () => 1), footLoadL: load, footClearL: new Float32Array(n) } } } as ReturnType<typeof synth>;
+    };
+    const d0 = analyseRun({ ...mk(), meta: META } as never);
+    const d1 = analyseRun(lagged(mk()));
+    expect(d1.motion.dragP95).toBeCloseTo(d0.motion.dragP95, 6);
+    expect(d0.motion.dragP95).toBeGreaterThan(0.05);
+  });
+
+  it('the impulse spike of maxPartSpeed is NOT shifted: it sits at the impulse index', () => {
+    const rec = lagged(synth({ stillAt: 2 }));
+    expect(rec.tracks.maxPartSpeed.length).toBe(rec.steps);
+    expect(Array.from(alignSensor(rec.tracks.maxPartSpeed, 1)).length).toBe(rec.steps);
   });
 });
 
