@@ -1,7 +1,7 @@
 import { expect } from 'vitest';
 import type { FootSensor, SensorFrame } from '../../src/sensors/types.js';
 
-const NAN_ALLOWED = new Set(['groundHeight', 'cornerClearance', 'cop', 'copMargin']);
+const NAN_ALLOWED = new Set(['groundHeight', 'cornerClearance', 'cop', 'copMargin', 'copRaw', 'copRawMargin']);
 
 /** Every numeric field of the frame is a number and not NaN (except where the contract allows NaN). */
 export function expectNoNaN(f: SensorFrame): void {
