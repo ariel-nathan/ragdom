@@ -214,6 +214,12 @@ export const BALANCE_B_TUNING = {
   // descUp > 0: before swing phase descUp, when the touchdown height is above the profile, the profile rises toward it at pelvisRise m/s
   // (0: it only ever descends, and a run of short steps ratchets the pelvis down to a crouch)
   descUp: 0,
+  // touchdown accepted (tdSole 1): a swing ends on a touch only when the sole is down, i.e. at least tdPts support points in contact
+  // or a load of at least tdLoad; a graze (a lip, a ridge) keeps the swing going to its target (late fallbacks unchanged); 0 = off
+  tdSole: 0, tdPts: 3, tdLoad: 0.4,
+  // ... and the ground under the sole centre within tdOver m of the lowest sole corner (a sole resting on a lip with its centre over a
+  // drop is not a landing)
+  tdOver: 0.04,
   // liftN > 0: swing lift-off height profile 1 - (1 - u)^liftN up to the peak (default shape is liftN 4: the foot leaves at full speed
   // and decelerates at 12 h / T^2, whose reaction unloads the stance sole; 2 = constant deceleration 2 h / T^2, same peak time)
   liftN: 0,
@@ -292,6 +298,8 @@ export interface BalanceBDebug {
   /** Feed-forward horizontal ground force commanded on the stance feet last step (N, world x, z; sum over stance feet). */
   readonly ffHoriz: Float64Array;
   extConf: number;
+  /** descA: touchdown height goal [swing reach, stance reach] of the current swing (m; NaN when unused). */
+  readonly descGoal: Float64Array;
   recoverySteps: number;
   totalSteps: number;
   desperation: number;
@@ -468,7 +476,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     mode: 0, swingSide: -1, swingPhase: 0, swingDur: 0, shortfall: 0, notCapturable: 0, capSteps: 0, capResidual: 0, ncConfirmed: 0, recoverySteps: 0, totalSteps: 0, desperation: 0, legDecay: 1, disturbed: false, closing: false,
     failReason: '', weakness: 1, ffClamp: 1, ffTorque: 0, marginNow: 0, marginPred: 0,
     xi, xiP, xiRef, copDes, swingRef, swingTarget, pelvisCmd, copEst, copI, ffJoint: tq.joint, swingIk: new Float64Array(4),
-    extForce, extConf: 0, ffHoriz,
+    extForce, extConf: 0, ffHoriz, descGoal: new Float64Array(2),
   };
 
   const hfx = (): number => Math.sin(v.heading);
@@ -1023,6 +1031,13 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     if (!v.closing && !v.voluntary) v.recoverySteps++;
     if (v.closing) v.closeSteps++;
     v.totalSteps++;
+  }
+
+  /** Touchdown accepted: the sole is down (enough support points in contact, or enough load), not merely grazing. */
+  function soleDown(k: number): boolean {
+    const f = k === 0 ? sensorsNow!.footL : sensorsNow!.footR;
+    if (cornerLow[k]! > BALANCE_B_TUNING.tdOver) return false;
+    return (f.supportPoints ? (f.supportPointCount ?? 0) : 0) >= BALANCE_B_TUNING.tdPts || load[k]! >= BALANCE_B_TUNING.tdLoad;
   }
 
   function touchdown(ctx: BehaviourContext): void {
@@ -1607,7 +1622,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     const ex = footPos[3 * sw]! - swingTarget[0]!, ez = footPos[3 * sw + 2]! - swingTarget[2]!;
     const near = ex * ex + ez * ez < 0.04 * 0.04;
     const gate = BALANCE_B_TUNING.tdGate <= 0 || cornerLow[sw]! <= BALANCE_B_TUNING.tdGate;
-    const down = gate && (touching[sw] === 1 || (contact[sw] === 1 && s > 0.85));
+    let down = gate && (touching[sw] === 1 || (contact[sw] === 1 && s > 0.85));
+    if (down && BALANCE_B_TUNING.tdSole > 0 && s <= 1.1) down = soleDown(sw);
     if (!v.air && down && ((v.lifted && (s > BALANCE_B_TUNING.landAt || (s > 0.4 && near && v.swingT > 0.17))) || s > 1.1)) { touchdown(ctx); return; }
     if (s > 1.6 && !v.air) touchdown(ctx);
     if (v.air && s > 2.5) touchdown(ctx);
@@ -1915,6 +1931,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       if (BALANCE_B_TUNING.descA > 0) {
         // touchdown height: swing reach (unblended) and the stance legs' reach at the hip predicted for touchdown
         let goal = y;
+        debug.descGoal[0] = y; debug.descGoal[1] = Infinity;
         for (let k = 0; k < 2; k++) {
           if (stance[k] !== 1) continue;
           ik[k]!.hipWorld(pelvisCmd, 0, Qdes, 0, hipW, 0);
@@ -1922,6 +1939,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
           const px = hipW[0]! + vel[0]! * trem * BALANCE_B_TUNING.descPred, pz = hipW[2]! + vel[2]! * trem * BALANCE_B_TUNING.descPred;
           const dh2s = (px - ax) ** 2 + (pz - az) ** 2;
           const ys = planted[3 * k + 1]! + ankleUp + Math.sqrt(Math.max(0.04, span * span - dh2s)) + (pelvisCmd[1]! - hipW[1]!);
+          if (ys < debug.descGoal[1]!) debug.descGoal[1] = ys;
           if (ys < goal) goal = ys;
         }
         if (!v.descOn) { v.descOn = true; v.descY = BALANCE_B_TUNING.descRef > 0 ? P[1]! : v.pelvisPoseY; v.descV = 0; }
