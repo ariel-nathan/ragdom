@@ -74,11 +74,6 @@ export const BALANCE_B_TUNING = {
   toeRef: 0, toeRefMax: 0.6, swingPelvisLead: 0,
   ankleFF: 1, failLegDown: 0,
   failNoUnpl: 1,
-  // uneven footing: while a standing foot is off the ground or carries < loadLow of the load, the neutral
-  // point stays over the loaded foot; that foot's weight comes back as it takes load (at most loadRefRate /s)
-  loadRef: 0, loadLow: 0.2, loadRefRate: 1.5,
-  // a hanging standing foot reaches down at once in the first 0.5 s (1) or at reachRate (0)
-  reachInstant: 1,
 };
 
 
@@ -210,7 +205,6 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   let failReason = '';
   const stance = new Uint8Array(2);
   const planted = new Float64Array(6);
-  const refW = Float64Array.of(1, 1); // per-foot weight of the neutral point (loadRef)
   const plantedYaw = new Float64Array(2);
   const airF = new Int32Array(2), touchOff = new Int32Array(2);
   /** Consecutive frames each foot has been "active" the way the judge sees it (off the ground or moving > 0.1 m/s). */
@@ -362,23 +356,9 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   function neutralRef(): void {
     // between the planted ankles, comForward ahead
     let x = 0, z = 0, n = 0;
-    const T = BALANCE_B_TUNING;
-    if (T.loadRef === 1 && v.mode === MODE_STAND && stance[0] === 1 && stance[1] === 1) {
-      for (let k = 0; k < 2; k++) {
-        const o = 1 - k;
-        if (touching[o] === 1 && load[o]! > 1 - T.loadLow && (touching[k] === 0 || load[k]! < T.loadLow)) {
-          // this foot hangs or barely carries: drop it from the neutral point (latched until it takes load)
-          if (refW[k]! > load[k]! / 0.5) refW[k] = Math.max(0, load[k]! / 0.5);
-        } else if (refW[k]! < 1) {
-          // back as fast as the foot takes load, rate-limited
-          refW[k] = Math.min(1, refW[k]! + T.loadRefRate * v.dt, Math.max(refW[k]!, touching[k] === 1 ? load[k]! / 0.5 + 0.2 : refW[k]!));
-        }
-      }
-    } else { refW[0] = 1; refW[1] = 1; }
     for (let k = 0; k < 2; k++) {
       if (stance[k] !== 1) continue;
-      const wk = T.loadRef === 1 ? Math.max(refW[k]!, 1e-3) : 1;
-      x += wk * (planted[3 * k]! - footFwd[2 * k]! * ankleBack); z += wk * (planted[3 * k + 2]! - footFwd[2 * k + 1]! * ankleBack); n += wk;
+      x += planted[3 * k]! - footFwd[2 * k]! * ankleBack; z += planted[3 * k + 2]! - footFwd[2 * k + 1]! * ankleBack; n++;
     }
     if (n === 0) { xiRef[0] = com[0]!; xiRef[1] = com[2]!; return; }
     xiRef[0] = x / n + hfx() * params.comForward;
@@ -704,7 +684,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       // a planted foot hovering over lower ground (rough terrain, a slope) reaches down to it instead of stepping
       if (stance[k] === 1 && touching[k] === 0 && clearance[k]! < BALANCE_B_TUNING.reachDown && !(v.mode === MODE_SWING && v.swingSide === k)) {
         const gy = groundH[k]! - 0.004;
-        if (planted[3 * k + 1]! > gy) planted[3 * k + 1] = v.time < 0.5 && BALANCE_B_TUNING.reachInstant === 1 ? gy : Math.max(gy, planted[3 * k + 1]! - BALANCE_B_TUNING.reachRate * dt);
+        if (planted[3 * k + 1]! > gy) planted[3 * k + 1] = v.time < 0.5 ? gy : Math.max(gy, planted[3 * k + 1]! - BALANCE_B_TUNING.reachRate * dt);
       }
       if (stance[k] !== 1 || contact[k] !== 1) continue;
       const fv = Math.abs(footVel[3 * k]!) + Math.abs(footVel[3 * k + 1]!) + Math.abs(footVel[3 * k + 2]!);
