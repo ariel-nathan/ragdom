@@ -167,11 +167,27 @@ export interface BackendCapabilities {
   readonly deterministic: boolean;
 }
 
+/**
+ * Default solver velocity iterations per substep (BackendOptions.velocityIterations).
+ *
+ * 40, not Jolt's customary 20: a velocity-iteration request (ControlFrame.minVelocityIterations)
+ * is world-global, so at 20 a world's solver strength would depend on who is in it: 20 while
+ * nobody balances, 40 as soon as one bodyBalanceB character (which needs 40 for its CoP to
+ * follow the command through the closed leg chain) is present. That changed results for OTHER
+ * characters (a character lying on its side reaching its foot: 0.9 cm off at 20, 3.3 cm at 40;
+ * standing head-side reaches mirror-asymmetric by 1.6 cm at 20, exactly mirrored at 40). A game
+ * always has a balancing character somewhere, so 40 is the real operating point, and making it
+ * the default keeps every world on it. Velocity iterations are nearly free at 2 substeps (Jolt
+ * stops an island's iterations once no impulse is applied): 6 standing characters measured
+ * 1.73 ms per step at 2x20 vs 1.65 ms at 2x40. Requests above 40 still apply for one step.
+ */
+export const DEFAULT_VELOCITY_ITERATIONS = 40;
+
 export interface BackendOptions {
   readonly gravity?: Vec3; // default (0, -9.81, 0)
   /** Collision + solver substeps per `step`. Default 2. */
   readonly substeps?: number;
-  readonly velocityIterations?: number; // default 20
+  readonly velocityIterations?: number; // default DEFAULT_VELOCITY_ITERATIONS (40)
   readonly positionIterations?: number; // default 4
   /** Upper bounds, for preallocation. */
   readonly maxBodies?: number; // default 2048
@@ -196,6 +212,21 @@ export interface PhysicsBackend {
   setGravityFactor(body: BodyId, factor: number): void;
   wake(body: BodyId): void;
   isActive(body: BodyId): boolean;
+  /**
+   * Optional: whether the engine may put this body to sleep (BodyDesc.allowSleep at runtime).
+   * Disallowing also wakes a sleeping dynamic body. No-op for unchanged values and non-dynamic bodies.
+   *
+   * The world's policy (createWorld, applySleepPolicy): a character's bodies may sleep only while it is
+   * limp, i.e. every joint motor is off (tone 0) and no assist acts: a dead body at rest. Any toned
+   * character always simulates, even when idle. Cost (2 substeps x 40 velocity iterations, median
+   * physics per step):
+   *   - 6 statues at rest-pose tone 1: 0.02 ms -> 2.2 ms;
+   *   - 6 bodies lying at tone 0.3: 0.03 -> 2.6 ms;
+   *   - 6 characters balancing under bodyBalanceB: 2.2 ms either way (they never slept);
+   *   - 6 limp bodies lying: about 0.03 ms (they still sleep).
+   * Budget hosts for every toned character as fully active.
+   */
+  setAllowSleep?(body: BodyId, allow: boolean): void;
 
   /** Write STATE_STRIDE floats per listed body into `out`. */
   readStates(bodies: Int32Array, out: Float32Array): void;
@@ -214,7 +245,9 @@ export interface PhysicsBackend {
    *   8..10  same, angular, about the body's centre of mass (N·m·s): addTorque / point-force
    *          moments · dt + applyAngularImpulse / point-impulse moments
    *   11     flags: 1 = dynamic, 2 = pose, velocity or motion type was set (setBodyPose,
-   *          setBodyVelocity, setMotionType) since the last step ended
+   *          setBodyVelocity, setMotionType) since the last step ended, 4 = dynamic body asleep
+   *          (inactive) now; the engine zeroes a body's velocity when it puts it to sleep, so the
+   *          velocity change of the step in which that happened is not physical
    *   12     number of joints attached to the body
    * The "since the last step ended" parts are what a reader that reads body states right before
    * each step (as World.step does) sees between two reads.

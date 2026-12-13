@@ -192,6 +192,9 @@ function jointSpeed(ch: Character, j: number): number {
 export async function runReachTable(opts: {
   postures?: readonly Posture[]; sites?: readonly string[]; seconds?: number; seed?: number; batch?: number;
   hands?: (site: string) => Hand[]; params?: Record<string, unknown>;
+  /** Base solver velocity iterations per substep of these worlds (a host configuring fewer than the
+   *  default); behaviours may still request more (ControlFrame.minVelocityIterations). */
+  velIters?: number;
 }): Promise<ReachRow[]> {
   const postures = opts.postures ?? POSTURES, sites = opts.sites ?? TABLE_SITES, seconds = opts.seconds ?? 4;
   const cases: { site: string; hand: Hand; posture: Posture }[] = [];
@@ -202,6 +205,7 @@ export async function runReachTable(opts: {
   const hp = new Float64Array(3), pn = new Float64Array(3), sd = new Float64Array(4), hr = new Float64Array(3);
   for (let b0 = 0; b0 < cases.length; b0 += batch) {
     const world = await createWorld({ seed: opts.seed ?? 21 });
+    if (opts.velIters) world.backend.setVelocityIterations?.(opts.velIters);
     const runs: Run[] = cases.slice(b0, b0 + batch).map((c, i) => {
       // a floor slab under the characters that stand or lie on a floor (2.8 m wide: the 3 m
       // spacing keeps the others clear of it)
