@@ -163,6 +163,8 @@ function familyOf(m: Readonly<Record<string, number | string | boolean>>): strin
       return `terrain push (${m.terrain}${m.facing ? ' ' + String(m.facing) : ''})`;
     case 'ledge':
       return 'ledge';
+    case 'drop':
+      return `drop onto uneven footing (${m.terrain})`;
     case 'strength':
       return `strength ${m.strength}`;
     case 'random':
@@ -751,7 +753,7 @@ function recoveryRequired(meta: Readonly<Record<string, number | string | boolea
   const J = Number(meta.J ?? 0);
   if (kind === 'push') return J <= 75;
   if (kind === 'hit') return J <= 30;
-  return kind === 'shove' || kind === 'double' || kind === 'terrain-quiet' || kind === 'terrain-push';
+  return kind === 'shove' || kind === 'double' || kind === 'drop' || kind === 'terrain-quiet' || kind === 'terrain-push';
 }
 
 export function familyTable(summary: SummaryJson): { rows: FamilyRow[]; totals: FamilyTotals; timing: TimingSummary } {
