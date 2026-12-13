@@ -17,7 +17,7 @@ import type { Behaviour, BehaviourContext, BehaviourStatus } from '../../types.j
 import { TONE_MAX } from '../../types.js';
 import { createBodyKinematics, createJointTorques } from './dynamics.js';
 import {
-  clampToRectA, convexHull, hullOfRects, makeRect, minJerk, minJerkAcc, minJerkVel, polygonClampA, polygonDistanceA, smooth01, wrapPi,
+  clampToRectA, convexHull, descentStepV, hullOfRects, makeRect, minJerk, minJerkAcc, minJerkVel, polygonClampA, polygonDistanceA, smooth01, wrapPi,
   type Rect,
 } from './geometry.js';
 import type { BALANCE_B_PARAMS } from './params.js';
@@ -312,6 +312,8 @@ export interface BalanceBDebug {
   extConf: number;
   /** descA: touchdown height goal [swing reach, stance reach] of the current swing (m; NaN when unused). */
   readonly descGoal: Float64Array;
+  /** descA: current descent profile [height (m; NaN when no descent runs), speed (m/s, down)]: the state geometry.ts descentTime takes. */
+  readonly descState: Float64Array;
   recoverySteps: number;
   totalSteps: number;
   desperation: number;
@@ -489,7 +491,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     mode: 0, swingSide: -1, swingPhase: 0, swingDur: 0, shortfall: 0, notCapturable: 0, capSteps: 0, capResidual: 0, ncConfirmed: 0, recoverySteps: 0, totalSteps: 0, desperation: 0, legDecay: 1, disturbed: false, closing: false,
     failReason: '', weakness: 1, ffClamp: 1, ffTorque: 0, marginNow: 0, marginPred: 0,
     xi, xiP, xiRef, copDes, swingRef, swingTarget, pelvisCmd, copEst, copI, ffJoint: tq.joint, swingIk: new Float64Array(4),
-    extForce, extConf: 0, ffHoriz, descGoal: new Float64Array(2),
+    extForce, extConf: 0, ffHoriz, descGoal: new Float64Array(2), descState: new Float64Array(2),
   };
 
   const hfx = (): number => Math.sin(v.heading);
@@ -1990,15 +1992,14 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         }
         if (!v.descOn) { v.descOn = true; v.descY = BALANCE_B_TUNING.descRef > 0 ? P[1]! : v.pelvisPoseY; v.descV = 0; }
         const a = BALANCE_B_TUNING.descA, d = v.descY - goal;
-        if (d > 0 && v.descV * v.descV < 2 * a * d) v.descV += a * dt;
-        else v.descV = Math.max(0, v.descV - a * dt);
-        if (d > 0) v.descV = Math.min(v.descV, Math.sqrt(2 * a * d) + a * dt);
+        v.descV = descentStepV(d, v.descV, a, dt);
         v.descY -= v.descV * dt;
         if (BALANCE_B_TUNING.descUp > 0 && d < 0 && s < BALANCE_B_TUNING.descUp) { v.descV = 0; v.descY = Math.min(goal, v.descY + BALANCE_B_TUNING.pelvisRise * dt); }
         descHip = BALANCE_B_TUNING.descRef > 0 ? Math.max(v.descY, P[1]! - BALANCE_B_TUNING.descRef) : v.descY;
       }
     }
     if (!(v.mode === MODE_SWING && v.swingHold === 0)) v.descOn = false;
+    debug.descState[0] = v.descOn ? v.descY : NaN; debug.descState[1] = v.descOn ? v.descV : 0;
     if (hipY === Infinity) hipY = P[1]!;
     hipY -= 0.03 * v.desperation;
     let gy = Infinity;

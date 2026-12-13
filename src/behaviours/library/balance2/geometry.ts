@@ -41,6 +41,53 @@ export function minJerkAcc(u: number): number {
   return 60 * t * (1 - t) * (1 - 2 * t);
 }
 
+/**
+ * One frame of the controller's shaped single-support descent (BALANCE_B_TUNING.descA): the new descent speed (m/s, >= 0, downward)
+ * for remaining drop `d` (m, profile height minus goal), current speed `v`, acceleration bound `a` (m/s^2) and frame `dt` (s).
+ * Bang-bang: accelerate while the stopping distance v^2/2a is short of d, brake otherwise, never faster than sqrt(2ad) + a dt.
+ * The caller then lowers the profile height by (new speed) * dt. Pure; the controller and descentTime both use it.
+ */
+export function descentStepV(d: number, v: number, a: number, dt: number): number {
+  let nv = d > 0 && v * v < 2 * a * d ? v + a * dt : Math.max(0, v - a * dt);
+  if (d > 0) nv = Math.min(nv, Math.sqrt(2 * a * d) + a * dt);
+  return nv;
+}
+
+/** Arrival tolerance of descentTime (m): the profile counts as arrived within this of the goal. */
+export const DESCENT_ARRIVE = 0.002;
+
+/**
+ * Time (s) for the controller's supported descent to lower the pelvis height command by `dh` (m) from the current state, replaying the
+ * controller's per-frame integration (descentStepV) exactly: no side effects, no allocation.
+ *   pelvisY  measured pelvis height (m)
+ *   descY    current descent profile height (m); NaN when no descent is running (it then starts at pelvisY, as the controller does with
+ *            descRef > 0, at speed 0)
+ *   descV    current descent speed (m/s, downward >= 0; ignored when descY is NaN)
+ *   dh       drop of the goal below pelvisY (m): goal = pelvisY - dh
+ *   descA    acceleration bound (m/s^2; BALANCE_B_TUNING.descA, or the step-down value from descentAccel)
+ *   descRef  BALANCE_B_TUNING.descRef: the command is max(profile, pelvisY - descRef), so with descRef > 0 the command never leads the
+ *            measured pelvis by more than descRef; the time returned is the profile's (the command's) arrival, which the measured pelvis
+ *            reaches about descRef / (arrival speed) later at most when it lags
+ *   dt       controller frame (s)
+ * Returns 0 when the goal is already reached, Infinity when descA <= 0 or it would take longer than maxT seconds.
+ */
+export function descentTime(pelvisY: number, descY: number, descV: number, dh: number, descA: number, descRef: number, dt: number, maxT = 3): number {
+  const goal = pelvisY - dh;
+  let y = descY === descY ? descY : pelvisY;
+  let v = descY === descY ? Math.max(0, descV) : 0;
+  // with descRef = 0 the controller starts a new profile at the pose-target height, not the measured one: pass that as descY (descV 0)
+  void descRef;
+  if (y - goal <= DESCENT_ARRIVE) return 0;
+  if (!(descA > 0) || !(dt > 0)) return Infinity;
+  const n = Math.ceil(maxT / dt);
+  for (let i = 1; i <= n; i++) {
+    v = descentStepV(y - goal, v, descA, dt);
+    y -= v * dt;
+    if (y - goal <= DESCENT_ARRIVE) return i * dt;
+  }
+  return Infinity;
+}
+
 export function wrapPi(a: number): number {
   while (a > Math.PI) a -= 2 * Math.PI;
   while (a < -Math.PI) a += 2 * Math.PI;
