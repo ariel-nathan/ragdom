@@ -57,6 +57,8 @@ export class ArmSolver {
   /** Part the hand may press into (target), -1 none; and how deep (m). */
   allowPart = -1;
   allowDepth = 0.0;
+  /** How deep the hand may sink into the parts adjacent to allowPart (a hand on a site near a joint also lies on the next segment; the physics keeps them apart). */
+  adjacentDepth = 0.015;
   avoidBody = true;
   /**
    * Results of the last solve: 0 position error (m), 1 deepest penetration (m), 2 palm
@@ -82,6 +84,8 @@ export class ArmSolver {
   private readonly d = new Float64Array(ARM_DOFS);
   private readonly qt = new Float64Array(ARM_DOFS);
   private readonly qk = new Float64Array(ARM_DOFS);
+  private readonly gm = new Float64Array(ARM_DOFS);
+  private readonly mask = new Uint8Array(ARM_DOFS);
   private readonly sc = new Float64Array(8); // scalars: 0 pen max, 1 facing, 2 cost
   private readonly pw = new Float64Array(3);
   private readonly sd = new Float64Array(4);
@@ -265,6 +269,7 @@ export class ArmSolver {
       surfaceDistance(this.rig, st, p, pw, sd, stride);
       let pen = r + m - sd[0]!;
       if (isHand && p === this.allowPart) pen -= this.allowDepth + m;
+      else if (isHand && this.allowPart >= 0 && (this.rig.partParent[p] === this.allowPart || this.rig.partParent[this.allowPart] === p)) pen -= this.adjacentDepth;
       if (pen > 0) {
         sc[3] = sc[3]! + pen * pen;
         if (pen > sc[0]!) sc[0] = pen;
@@ -340,7 +345,7 @@ export class ArmSolver {
    * `hand` and `elbow`. Allocation-free.
    */
   solve(q: Float64Array, ref: Float64Array, w: Float64Array, iterations: number): void {
-    const Jm = this.Jm, R0 = this.R0, R = this.R, H = this.H, g = this.g, d = this.d, qt = this.qt, qk = this.qk, sc = this.sc;
+    const Jm = this.Jm, R0 = this.R0, R = this.R, H = this.H, g = this.g, d = this.d, qt = this.qt, qk = this.qk, sc = this.sc, mask = this.mask;
     this.project(q);
     this.cost(q, R0, ref, w);
     let c0 = sc[2]!;
@@ -371,7 +376,16 @@ export class ArmSolver {
       }
       let accepted = false;
       for (let tries = 0; tries < 6; tries++) {
-        this.solveDamped(lambda);
+        // active set: a parameter on a bound whose step points out of the box is held there
+        // (projecting such a step instead would distort the others and stall the iteration)
+        sc[4] = lambda;
+        mask.fill(0);
+        this.solveDamped();
+        let held = 0;
+        for (let k = 0; k < ARM_DOFS; k++) {
+          if ((q[k]! <= this.lo[k]! + 1e-9 && d[k]! > 0) || (q[k]! >= this.hi[k]! - 1e-9 && d[k]! < 0)) { mask[k] = 1; held++; }
+        }
+        if (held > 0) this.solveDamped();
         for (let k = 0; k < ARM_DOFS; k++) qt[k] = q[k]! - d[k]!;
         this.project(qt);
         this.cost(qt, R, ref, w);
@@ -403,10 +417,13 @@ export class ArmSolver {
     this.solve(q, ref, w, 0);
   }
 
-  /** d = (H + λ·(diag H + 1e-6)) ⁻¹ g by Cholesky. */
-  private solveDamped(lambda: number): void {
-    const n = ARM_DOFS, H = this.H, L = this.L, g = this.g, d = this.d;
-    for (let i = 0; i < n * n; i++) L[i] = H[i]!;
+  /** d = (H + λ·(diag H + 1e-6)) ⁻¹ g by Cholesky (λ in sc[4]); parameters with mask 1 are held (d = 0). */
+  private solveDamped(): void {
+    const n = ARM_DOFS, H = this.H, L = this.L, g = this.g, d = this.d, mask = this.mask, lambda = this.sc[4]!, gm = this.gm;
+    for (let i = 0; i < n; i++) {
+      gm[i] = mask[i] ? 0 : g[i]!;
+      for (let j = 0; j < n; j++) L[i * n + j] = mask[i] || mask[j] ? (i === j ? 1 : 0) : H[i * n + j]!;
+    }
     for (let i = 0; i < n; i++) L[i * n + i] = L[i * n + i]! * (1 + lambda) + 1e-6 + lambda * 1e-4;
     for (let j = 0; j < n; j++) {
       let s = L[j * n + j]!;
@@ -421,7 +438,7 @@ export class ArmSolver {
     }
     // forward: L y = g ; back: Lᵀ d = y
     for (let i = 0; i < n; i++) {
-      let t = g[i]!;
+      let t = gm[i]!;
       for (let k = 0; k < i; k++) t -= L[i * n + k]! * d[k]!;
       d[i] = t / L[i * n + i]!;
     }

@@ -207,7 +207,7 @@ export const armReach = defineBehaviour({
     const kneeAng = { flexion: 0 };
     // scalars: 0 planTime, 1 duration
     // 2 time the target arm started to come forward
-    const SC = new Float64Array(3);
+    const SC = new Float64Array(4);
     const VT = 100 * DEG, AT = 1200 * DEG, VL = 90 * DEG, AL = 900 * DEG;
     // the other arm, when it is the target, is brought forward to meet the reaching hand
     // (as people do): shoulder flexion, adduction, internal rotation, elbow flexion (rad)
@@ -242,6 +242,11 @@ export const armReach = defineBehaviour({
     const WSEED = new Float64Array(ARM_DOFS).fill(0.002);
     const WGOAL = new Float64Array(ARM_DOFS).fill(0.004);
     const WTRACK = new Float64Array(ARM_DOFS).fill(0.02);
+    const WCONT = new Float64Array(ARM_DOFS).fill(0.01);
+    // path keyframes: up to 6 configurations per hand, at arc-length fractions KU
+    const KF = new Float64Array(2 * 6 * ARM_DOFS);
+    const KU = new Float64Array(2 * 6);
+    const kfCount = new Int32Array(2);
     const measPose = new Float32Array(rig.jointCount * 4);
     let fingerContact = false;
     const resolveParams = (): void => {
@@ -361,7 +366,15 @@ export const armReach = defineBehaviour({
       const ey = hasW1 ? W[1]! + params.approach * NR[1]! : W[1]!;
       const ez = hasW1 ? W[2]! + params.approach * NR[2]! : W[2]!;
       // route round the trunk: up to two radial waypoints (start side, end side)
-      if (segmentBlocked(path[o]!, path[o + 1]!, path[o + 2]!, ex, ey, ez)) {
+      if (ey > TORSO_Y1 - 0.05 && segmentBlocked(path[o]!, path[o + 1]!, path[o + 2]!, ex, ey, ez)) {
+        // head / neck level: up the hand's own side to the target's height (as a hand goes to the
+        // back or side of the head), then, for the far side, round the front of the face
+        const sx = path[o]!, sy = path[o + 1]!, sz = path[o + 2]!;
+        const ax = sideHint * ROUTE_R, az = 0.05;
+        if (segmentBlocked(sx, sy, sz, ax, ey, az)) { routePoint(o + 3 * n, sx, 0.5 * (sy + ey), sz, sideHint); n++; }
+        path[o + 3 * n] = ax; path[o + 3 * n + 1] = ey; path[o + 3 * n + 2] = az; n++;
+        if (segmentBlocked(ax, ey, az, ex, ey, ez)) { path[o + 3 * n] = 0; path[o + 3 * n + 1] = ey; path[o + 3 * n + 2] = ROUTE_R; n++; }
+      } else if (segmentBlocked(path[o]!, path[o + 1]!, path[o + 2]!, ex, ey, ez)) {
         const sx = path[o]!, sy = path[o + 1]!, sz = path[o + 2]!;
         routePoint(o + 3 * n, 0.5 * (sx + ex), 0.5 * (sy + ey), 0.5 * (sz + ez), sideHint);
         // the midpoint direction can still cut a corner: try start-side and end-side points instead
@@ -577,6 +590,61 @@ export const armReach = defineBehaviour({
       goalInit[h] = 1;
     };
 
+    /**
+     * Keyframes of hand h's path: the arm's configuration at every path vertex, solved at planning
+     * by continuation along the path (5 cm steps, each warm-started from the last), so the
+     * joint-space reference the command is pulled toward stays on the branch that follows the
+     * route (up the side, round the trunk) instead of cutting through the body. When the
+     * continuation ends on the target (1 cm, no penetration) it replaces the multi-start goal.
+     */
+    const continuation = (st: ArrayLike<number>, h: number, normal: Float64Array | null): void => {
+      const sv = solvers[h]!, o = 15 * h, n = pathCount[h]!, ko = 6 * h;
+      const q = qTmp[h]!, qr = qRef[h]!, qs = qStart[h]!;
+      for (let k = 0; k < ARM_DOFS; k++) { q[k] = qs[k]!; KF[ko * ARM_DOFS + k] = q[k]!; }
+      KU[ko] = 0;
+      let L = 0;
+      let px = path[o]!, py = path[o + 1]!, pz = path[o + 2]!;
+      for (let k = 1; k <= n; k++) {
+        const qx = k < n ? path[o + 3 * k]! : W[0]!, qy = k < n ? path[o + 3 * k + 1]! : W[1]!, qz = k < n ? path[o + 3 * k + 2]! : W[2]!;
+        L += Math.sqrt((qx - px) ** 2 + (qy - py) ** 2 + (qz - pz) ** 2);
+        px = qx; py = qy; pz = qz;
+      }
+      let acc = 0;
+      px = path[o]!; py = path[o + 1]!; pz = path[o + 2]!;
+      for (let k = 1; k <= n; k++) {
+        const qx = k < n ? path[o + 3 * k]! : W[0]!, qy = k < n ? path[o + 3 * k + 1]! : W[1]!, qz = k < n ? path[o + 3 * k + 2]! : W[2]!;
+        const l = Math.sqrt((qx - px) ** 2 + (qy - py) ** 2 + (qz - pz) ** 2);
+        const m = Math.max(1, Math.ceil(l / 0.05));
+        for (let i = 1; i <= m; i++) {
+          const t = i / m;
+          W[36] = px + (qx - px) * t; W[37] = py + (qy - py) * t; W[38] = pz + (qz - pz) * t;
+          partRestToWorld(rig, st, chestPart, W_36_39, W_33_36);
+          for (let k2 = 0; k2 < ARM_DOFS; k2++) qr[k2] = q[k2]!;
+          sv.setTarget(st, W_33_36, normal);
+          sv.solve(q, qr, WCONT, 6);
+        }
+        acc += l;
+        for (let k2 = 0; k2 < ARM_DOFS; k2++) KF[(ko + k) * ARM_DOFS + k2] = q[k2]!;
+        KU[ko + k] = L > 1e-9 ? acc / L : 1;
+        px = qx; py = qy; pz = qz;
+      }
+      kfCount[h] = n + 1;
+      if (sv.out[0]! < 0.01 && sv.out[1]! < 0.005) { for (let k = 0; k < ARM_DOFS; k++) qGoal[h]![k] = q[k]!; }
+    };
+
+    /** Joint-space reference at path fraction u: piecewise linear through the keyframes, ending at the (live) goal → qRef[h]. */
+    const keyframeRef = (h: number, u: number): void => {
+      const ko = 6 * h, n = kfCount[h]!, qr = qRef[h]!, qg = qGoal[h]!;
+      let k = 1;
+      while (k < n - 1 && u > KU[ko + k]!) k++;
+      const u0 = KU[ko + k - 1]!, u1 = KU[ko + k]!;
+      let t = u1 - u0 > 1e-9 ? (u - u0) / (u1 - u0) : 1;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const a = (ko + k - 1) * ARM_DOFS, b = (ko + k) * ARM_DOFS;
+      if (k === n - 1) { for (let i = 0; i < ARM_DOFS; i++) qr[i] = KF[a + i]! + (qg[i]! - KF[a + i]!) * t; }
+      else { for (let i = 0; i < ARM_DOFS; i++) qr[i] = KF[a + i]! + (KF[b + i]! - KF[a + i]!) * t; }
+    };
+
     /** Keep the command for joint j within LEASH of its measured rotation (prevPose follows). */
     const leash = (st: ArrayLike<number>, j: number, pose: Float32Array): void => {
       const c = rig.jointChild[j]!, p = rig.partParent[c]!;
@@ -642,8 +710,10 @@ export const armReach = defineBehaviour({
             setupSolver(h, pd);
             goalAim(st, h, pd);
             solveGoal(st, h, part >= 0 ? negN : null);
+            continuation(st, h, part >= 0 ? negN : null);
           }
-          SC[1] = Math.max(0.3, (1.875 * L) / params.speed);
+          // longer moves are faster (peak speed grows with the distance, as in human reaching), the joint speed cap still applies
+          SC[1] = Math.max(0.3, (1.875 * L) / (params.speed * Math.min(2, 0.6 + 0.8 * L)));
           SC[0] = ctx.elapsed - dt;
           assistSent = false;
           LG[2] = 0; LG[5] = 0;
@@ -709,11 +779,23 @@ export const armReach = defineBehaviour({
           sv.setTarget(st, W_4_7, normal);
           sv.solve(qg, qr, WGOAL, 2);
           // command: tracks the path point, pulled toward the joint-space interpolation start → goal
-          for (let k = 0; k < ARM_DOFS; k++) qr[k] = qs[k]! + (qg[k]! - qs[k]!) * u;
+          keyframeRef(h, u);
           sv.setTarget(st, W_30_33, normal);
           sv.solve(qc, qr, WTRACK, 3);
+          if (sv.out[0]! > 0.03) sv.solve(qc, qr, WTRACK, 5);
+          if (sv.out[0]! > 0.06) {
+            // stuck (a joint limit or the body in the way of the local step): restart from the
+            // reference configuration and keep it if it does better
+            SC[3] = sv.out[3]!;
+            const qt = qTmp[h]!;
+            for (let k = 0; k < ARM_DOFS; k++) qt[k] = qr[k]!;
+            sv.solve(qt, qr, WTRACK, 6);
+            if (sv.out[3]! < SC[3]!) { for (let k = 0; k < ARM_DOFS; k++) qc[k] = qt[k]!; }
+            else sv.solve(qc, qr, WTRACK, 0);
+          }
           sv.writePose(qc, out.pose);
           const residual = sv.out[0]!;
+          const DBG = (globalThis as { __reachDebug?: (h: number, u: number, out: Float64Array, path: Float64Array, n: number, w: Float64Array) => void }).__reachDebug; if (DBG) DBG(h, u, sv.out, path, pathCount[h]!, W); // DEBUG-REMOVE
           res.hand[0] = sv.hand[0]!; res.hand[1] = sv.hand[1]!; res.hand[2] = sv.hand[2]!;
           const maxStep = params.maxJointSpeed * DEG * dt;
           for (let k = 0; k < 4; k++) {
