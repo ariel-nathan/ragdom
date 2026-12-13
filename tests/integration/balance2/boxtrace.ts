@@ -41,6 +41,7 @@ const r = await runOfficial(opt('scen', 'box-quiet'), seed, {
         console.log(`  sw${k} ph ${f3(d.swingPhase)} refY ${f3(d.swingRef[1]!)} footY ${f3(f.position[1]!)} clr ${f3(f.clearance)} refZ ${f3(d.swingRef[2]!)} footZ ${f3(f.position[2]!)} tgtZ ${f3(d.swingTarget[2]!)} pelY ${f3(st[c.rig.pelvis * 13 + 1]!)} pitch ${f3(fwdUp)} ik ${Array.from(d.swingIk).map(f3).join(',')}`);
       }
     }
+    if (process.env.BXDG) console.log(`  descGoal swing ${f3(ctrl.debug.descGoal[0]!)} stance ${f3(ctrl.debug.descGoal[1]!)} target ${f3(ctrl.debug.swingTarget[0]!)},${f3(ctrl.debug.swingTarget[1]!)},${f3(ctrl.debug.swingTarget[2]!)}`);
     if (process.env.BXPC) {
       // commanded vs actual pelvis position (horizontal) and the feet
       const st = s.states, o = c.rig.pelvis * 13, d = ctrl.debug;
