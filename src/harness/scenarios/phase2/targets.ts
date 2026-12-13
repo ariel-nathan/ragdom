@@ -1,0 +1,200 @@
+/**
+ * Phase 2 acceptance targets. ALL numbers the balance suite judges against live in this file
+ * (coordinator-owned; adjust here, nothing else needs to change). Units: metres, seconds,
+ * newton-seconds, degrees, newtons.
+ *
+ * Conventions used by the whole suite:
+ *  - The test character is the standard humanoid (about 75 kg; 15 N·s is about 0.2 m/s of COM speed).
+ *  - Pushes are impulses on `spine_upper` at `PUSH_TIME` unless a scenario says otherwise.
+ *  - Direction angle (deg) is in the character's frame: 0 = pushed forward (the push comes from
+ *    behind), 90 = pushed toward the character's left, 180 = pushed backward, 270 = toward its right.
+ *  - Seeds 1..3 for every scenario except `random-*` (seed 1 only; they vary by index instead).
+ */
+
+/** Seeds of the regular scenarios. */
+export const SEEDS: readonly number[] = [1, 2, 3];
+
+/** Standing mass (kg) the weight-relative targets are quoted for. The judge uses the recorded body masses. */
+export const BODY_MASS_KG = 75;
+/** Body weight (N) used by the assist-budget targets: 75 kg * 9.81. */
+export const BODY_WEIGHT_N = 736;
+
+/** The 8 push directions (deg, character frame, every 45 degrees). */
+export const DIRECTIONS: readonly number[] = [0, 45, 90, 135, 180, 225, 270, 315];
+/** The 4 cardinal directions used by the secondary scenario families. */
+export const CARDINAL_DIRECTIONS: readonly number[] = [0, 90, 180, 270];
+
+/** Simulation time of the (first) push (s). */
+export const PUSH_TIME = 1;
+
+/**
+ * "Recovered" = for `RECOVERY_HOLD` seconds in a row: posture upright, stability margin > 0,
+ * COM speed < `RECOVERY_COM_SPEED`, and both feet in contact; then judged on the final stance.
+ */
+export const RECOVERY_HOLD = 0.5;
+/** COM speed (m/s) below which the character counts as still. */
+export const RECOVERY_COM_SPEED = 0.05;
+
+/** Normal final stance (measured over the recovery window, in the character's frame). */
+export const STANCE = {
+  /** Left foot must still be on the character's left (signed lateral offset > 0), and the stance width within: */
+  widthMin: 0.1,
+  widthMax: 0.45,
+  /** Largest fore-aft distance between the feet (m). */
+  foreAftMax: 0.35,
+} as const;
+
+/** One row of the push-strength ladder. */
+export interface PushBand {
+  /** Impulses (N·s) in this band. */
+  readonly impulses: readonly number[];
+  /** Required: recovered within this many seconds of the last push (s), or the fall rule for `fallAllowed`. */
+  readonly recoverWithin: number;
+  /** Allowed number of steps (inclusive). */
+  readonly steps: readonly [min: number, max: number];
+  /** True for the strongest band: "recovered, OR fell cleanly" passes. */
+  readonly fallAllowed: boolean;
+}
+
+/** Chest pushes in 8 directions: the recovery envelope. */
+export const PUSH_BANDS: readonly PushBand[] = [
+  { impulses: [10, 15], recoverWithin: 2, steps: [0, 0], fallAllowed: false },
+  { impulses: [30, 45], recoverWithin: 3, steps: [1, 3], fallAllowed: false },
+  { impulses: [60, 75], recoverWithin: 4.5, steps: [0, 6], fallAllowed: false },
+  { impulses: [100, 150], recoverWithin: 4.5, steps: [0, 99], fallAllowed: true },
+];
+
+/** Band for an impulse (N·s). */
+export function bandOf(impulse: number): PushBand {
+  const b = PUSH_BANDS.find((x) => x.impulses.includes(impulse));
+  if (!b) throw new Error(`no push band for ${impulse} N·s`);
+  return b;
+}
+
+/**
+ * "Fell cleanly" (allowed for the strongest pushes): at least `minStepsAttempted` steps were
+ * attempted, `balanceLost` was emitted BEFORE the pelvis dropped below `pelvisFraction` of its
+ * standing height (measured above the lower foot), and the sanity limits below hold.
+ */
+export const CLEAN_FALL = {
+  minStepsAttempted: 1,
+  pelvisFraction: 0.6,
+  /** Max joint separation (m), joint limit violation (deg) and part speed (m/s). */
+  maxJointSeparation: 0.03,
+  maxLimitViolationDeg: 5,
+  maxPartSpeed: 15,
+} as const;
+
+/** Sanity limits for every scenario (the speed bound is raised for impulses on light parts: see `speedBound`). */
+export const SANITY = {
+  maxJointSeparation: 0.03,
+  maxLimitViolationDeg: 5,
+  maxPartSpeed: 50,
+  /** Impulse-aware speed bound: max(maxPartSpeed, speedFactor * J / part mass). */
+  speedFactor: 1.15,
+} as const;
+
+/** Quiet standing for 30 s (`stand-quiet-30s`). Measured after `settle` seconds unless noted. */
+export const QUIET = {
+  duration: 30,
+  settle: 1,
+  steps: 0,
+  /** Feet slide (m, per foot, whole run after settle). */
+  footSlide: 0.01,
+  /** Horizontal COM drift (m): max distance from the COM at `settle`. */
+  comDrift: 0.03,
+  /** Pelvis height standard deviation (m). */
+  pelvisHeightStd: 0.005,
+  /** Peak part speed after `settle` (m/s). */
+  peakPartSpeed: 0.15,
+  /** Mean assist force as a fraction of body weight (whole run). */
+  meanAssistFraction: 0.01,
+} as const;
+
+/** Hit locations: pushes on other parts. 30 N·s judged like the chest at 30; 60 N·s reported against the same band as the chest at 60. */
+export const HIT_PARTS: readonly string[] = ['head', 'pelvis', 'upperarm_l', 'thigh_l', 'shin_l'];
+export const HIT_IMPULSES: readonly number[] = [30, 60];
+
+/** `shove-<dir>`: constant force on the chest for a while (impulse F*dt each step). */
+export const SHOVE = { force: 150, duration: 0.6, recoverWithin: 4, maxSteps: 10 } as const;
+
+/** `double-push`: two impulses `gap` seconds apart, in the same or the opposite direction. */
+export const DOUBLE_PUSH = { first: 40, second: 40, gap: 0.35, recoverWithin: 4.5, maxSteps: 10 } as const;
+
+/** Terrain families. Quiet standing is judged like `QUIET` with these relaxations (measured after `settle`). */
+export const TERRAIN = {
+  slopeDegrees: 10,
+  quiet: { duration: 10, settle: 3, steps: 0, footSlide: 0.02, comDrift: 0.05, peakPartSpeed: 0.3 },
+  push: { impulse: 30, recoverWithin: 4, maxSteps: 5 },
+  boxHeight: 0.1,
+  ledge: { impulse: 45, distance: 0.4, drop: 0.15, recoverWithin: 5 },
+  rough: { amplitude: 0.03, wavelength: 0.7, push: 30, recoverWithin: 4, maxSteps: 5 },
+} as const;
+
+/** Weakness envelope: the impulse ladder run at strength 1 and `strength` (only when the behaviour has a `strength` param). */
+export const STRENGTH = {
+  weak: 0.5,
+  impulses: [15, 30, 45, 60, 75, 100, 150],
+  directions: [0, 90, 180],
+} as const;
+
+/** `random-pushes`: 200 seeded random pushes. */
+export const RANDOM = {
+  count: 200,
+  impulseMin: 10,
+  impulseMax: 90,
+  timeMin: 1,
+  timeMax: 3,
+  /** Chance of a second push during recovery, and its delay (s) after the first. */
+  secondPushChance: 0.5,
+  secondDelayMin: 0.2,
+  secondDelayMax: 0.8,
+  /** Time allowed after the last push to either recover or have fallen (s); run length = last push + this. */
+  settleWithin: 6,
+  /** Impulse bins (N·s) for the recovery-rate report. */
+  bins: [10, 30, 50, 70, 90],
+} as const;
+
+/**
+ * What counts as a step, measured from the RAW foot contact (`foot.touching`: any real contact this step) and the
+ * sole clearance (`foot.clearance`), never from the supporting-contact flag (it has a proximity rule and a hold time
+ * that hide short low steps).
+ *  - A foot is "active" while it is off the ground or moving faster than `moveSpeed` horizontally; active frames
+ *    closer than `mergeFrames` frames form one span.
+ *  - COUNTED as a step: longest air time >= `airTime` AND peak clearance >= `clearance`.
+ *  - SHUFFLE: not counted, but the foot moved more than `shuffleDistance` horizontally (reported separately).
+ *  - MEETS THE QUALITY TARGET (the coordinator's recovery-step target): air time >= `target.airTime` AND clearance >= `target.clearance`.
+ */
+export const STEP_CLASS = {
+  airTime: 0.1,
+  clearance: 0.02,
+  shuffleDistance: 0.03,
+  moveSpeed: 0.1,
+  mergeFrames: 2,
+  target: { airTime: 0.25, clearance: 0.04 },
+} as const;
+
+/** Motion quality, judged on every run that takes at least one step (measured from foot contacts and poses). */
+export const MOTION = {
+  /** Support-foot slide during a stance phase (m), 95th percentile over the run's stance phases. */
+  supportSlideP95: 0.02,
+  /** Ignore this long after each touchdown (s) while the foot settles. */
+  slideSettle: 0.1,
+  stepLength: { min: 0.1, max: 1.0 },
+  swingDuration: { min: 0.15, max: 0.7 },
+  /** Minimum surface gap (m) between left/right shin and foot capsules (negative = tolerated overlap). */
+  legGapMin: -0.005,
+  /** Step events must match foot reality: events without a lift-off, and lift-offs without an event. */
+  phantomSteps: 0,
+  unreportedSteps: 0,
+  /** Landing may miss the event target by at most this (m); reported, flagged beyond. */
+  landingError: 0.15,
+  /** A `step` event may precede the real lift-off by at most this (s). */
+  eventLiftWindow: 0.4,
+} as const;
+
+/** Per-character behaviour cost: ms of `world.timings.behaviours` per step. Fail above `fail`; the report warns above `warn`. */
+export const BEHAVIOUR_COST_MS = { warn: 0.05, fail: 0.15 } as const;
+
+/** Per-character mean step time ceiling (ms), the existing sanity budget. */
+export const STEP_MS = 2;

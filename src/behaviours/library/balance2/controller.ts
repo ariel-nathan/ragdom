@@ -1,0 +1,1140 @@
+/**
+ * bodyBalanceB controller. See index.ts for the overview.
+ *
+ * Conventions: world Y up; horizontal vectors are (x, z). Heading frame:
+ * forward hf = (sin h, cos h), left hl = (cos h, −sin h). Feet: k = 0 left, 1 right.
+ * Allocation-free in `update` except the data objects of the rare events.
+ */
+import type { QueryHit } from '../../../backend/types.js';
+import { GRAVITY, STATE_STRIDE } from '../../../core/types.js';
+import type { RigInfo } from '../../../rig/types.js';
+import { createLegIk, footRotation, type LegIk } from '../../ik/leg.js';
+import { setJointDofs } from '../../anatomy.js';
+import { definePose } from '../../pose.js';
+import { SmoothNoise } from '../../signals.js';
+import type { InferParams } from '../../params.js';
+import type { Behaviour, BehaviourContext, BehaviourStatus } from '../../types.js';
+import { TONE_MAX } from '../../types.js';
+import { createBodyKinematics, createJointTorques } from './dynamics.js';
+import {
+  clamp, clampToRect, hullOfRects, makeRect, minJerk, minJerkAcc, minJerkVel, polygonClamp, polygonDistance, smooth01, wrapPi, type Rect,
+} from './geometry.js';
+import type { BALANCE_B_PARAMS } from './params.js';
+
+export type BalanceBParams = Readonly<InferParams<typeof BALANCE_B_PARAMS>>;
+
+const S = STATE_STRIDE;
+const G = GRAVITY;
+export const MODE_STAND = 0;
+export const MODE_SHIFT = 1;
+export const MODE_SWING = 2;
+export const MODE_FAIL = 3;
+
+/** Smallest lateral distance between the sole centres (no crossing), m. */
+const MIN_WIDTH = 0.14;
+/** Lateral clearance of the swing path past the stance foot, m. */
+const PATH_WIDTH = 0.15;
+const MAX_WIDTH = 0.7;
+/** Centre-of-pressure margin kept inside the soles, m. */
+const COP_MARGIN = 0.02;
+
+/** Internal gains, exposed for experiments and tests (not user params). */
+export const BALANCE_B_TUNING = {
+  pdFollow: 0.25,
+  shiftLoadDone: 0.15, shiftComTol: 0.025, shiftGlide: 0.35, shiftGain: 1.5,
+  shiftMaxUrgent: 0.12, shiftMaxCalm: 1.0,
+  swingZeta: 0.75, landZeta: 1.2,
+  swingKnee: 0.9, swingAnkle: 0.6,
+  stanceZetaHip: 1.3, stanceZetaKnee: 1.5, stanceZetaAnkle: 2.0, ankleTone: 0.8,
+  swingMassFF: 1, swingEffMass: 4,
+  landAt: 0.7,
+  maxDrop: 0.12, maxDropSwing: 0.15, leanToStep: 0.08, swingReach: 0.96,
+  closeSpeed: 0.25, closeMargin: 0.02,
+  replanUntil: 0.65, maxTargetSpeed: 2.5,
+  ffTorqueFrac: 0.85,
+  copKi: 4, copILimit: 0.05,
+  swingOuter: 0.6,
+  hipLeadExtra: 0.02,
+};
+
+export interface StepRequest {
+  foot: number;
+  x: number;
+  z: number;
+  duration: number;
+  height: number;
+  /** Seconds to hold the foot up at full height (single-leg stance test); 0 = normal step. */
+  hold: number;
+  /** Skip the weight shift (pinned-pelvis swing tests). */
+  noShift: boolean;
+  /** Test only: swing to (x, y, z) in the air (no landing); the foot is held there until the request ends. */
+  air?: boolean;
+  y?: number;
+}
+
+export interface BalanceBDebug {
+  mode: number;
+  swingSide: number;
+  swingPhase: number;
+  recoverySteps: number;
+  totalSteps: number;
+  desperation: number;
+  legDecay: number;
+  disturbed: boolean;
+  closing: boolean;
+  failReason: string;
+  weakness: number;
+  ffClamp: number;
+  /** Sum over joints of |feed-forward torque| last step (N·m). */
+  ffTorque: number;
+  readonly xi: Float64Array;
+  readonly xiRef: Float64Array;
+  readonly copDes: Float64Array;
+  /** Swing sole reference at the current time (no lead) and target (world). */
+  readonly swingRef: Float64Array;
+  readonly swingTarget: Float64Array;
+  readonly pelvisCmd: Float64Array;
+  /** Realised centre of pressure estimated from the COM acceleration (x, z; low-passed) and the COP integral. */
+  readonly copEst: Float64Array;
+  readonly copI: Float64Array;
+  /** Feed-forward joint torques of the last step (world, on the child part; 3 per joint, after the clamp). */
+  readonly ffJoint: Float64Array;
+}
+
+export interface BalanceBController extends Behaviour {
+  readonly debug: BalanceBDebug;
+  /** Test hook: request a voluntary step (or a single-leg lift with `hold`). Ignored unless standing. */
+  requestStep(r: StepRequest): boolean;
+}
+
+export function createBalanceBController(params: BalanceBParams, rig: RigInfo): BalanceBController {
+  const J = rig.jointCount;
+  const M = rig.totalMass;
+  const pelvis = rig.pelvis;
+  const footPart = Int32Array.of(rig.footL, rig.footR);
+  const ik: readonly LegIk[] = [createLegIk(rig, 'l'), createLegIk(rig, 'r')];
+  const lumbar = rig.jointIndex('lumbar'), thoracic = rig.jointIndex('thoracic');
+  const neck = rig.jointIndex('neck'), head = rig.jointIndex('head');
+  const legJ = Int32Array.of(ik[0]!.hipJoint, ik[0]!.kneeJoint, ik[0]!.ankleJoint, ik[1]!.hipJoint, ik[1]!.kneeJoint, ik[1]!.ankleJoint);
+  const stanceChain = [Int32Array.of(ik[0]!.ankleJoint, ik[0]!.kneeJoint, ik[0]!.hipJoint), Int32Array.of(ik[1]!.ankleJoint, ik[1]!.kneeJoint, ik[1]!.hipJoint)];
+  const swingChain = [Int32Array.of(ik[0]!.hipJoint, ik[0]!.kneeJoint), Int32Array.of(ik[1]!.hipJoint, ik[1]!.kneeJoint)];
+  const armJoints = rig.jointsIn(['arm_l', 'arm_r']);
+  const relaxed = definePose(rig, {
+    clavicle: { elevation: -2 },
+    shoulder: { flexion: 4, abduction: 8, rotation: 0 },
+    elbow: { flexion: 15 },
+    wrist: { flexion: 5 },
+  });
+  const bodyParts: number[] = [];
+  for (let p = 0; p < rig.partCount; p++) {
+    const r = rig.partRegion[p];
+    if (p === rig.footL || p === rig.footR) continue;
+    if (r === 'pelvis' || r === 'spine' || r === 'head' || r === 'neck') bodyParts.push(p);
+    if ((r === 'leg_l' || r === 'leg_r') && rig.partParent[p] !== pelvis) bodyParts.push(p); // shins
+  }
+  const bodyPartList = Int32Array.from(bodyParts);
+
+  const kin = createBodyKinematics(rig);
+  const tq = createJointTorques(rig);
+  const tqLimit = new Float64Array(J);
+
+  // ---- geometry ----------------------------------------------------------------------
+  const L1 = ik[0]!.thighLength, L2 = ik[0]!.shinLength, LEG = L1 + L2;
+  const ankleUp = -ik[0]!.soleOffset[1]!;
+  const ankleBack = ik[0]!.soleOffset[2]!; // sole centre ahead of the ankle (m)
+  const fshape = rig.def.parts[rig.footL]!.shape;
+  const footHX = fshape.kind === 'box' ? fshape.halfExtents[0] : 0.045;
+  const footHZ = fshape.kind === 'box' ? fshape.halfExtents[2] : 0.13;
+  const restSoleY = rig.partRestPosition[3 * rig.footL + 1]! - (fshape.kind === 'box' ? fshape.halfExtents[1] : 0);
+  const standPelvisH = rig.partRestPosition[3 * pelvis + 1]! - restSoleY;
+  const legSpan = (knee: number): number => Math.sqrt(L1 * L1 + L2 * L2 + 2 * L1 * L2 * Math.cos(knee));
+
+  // ---- state -------------------------------------------------------------------------
+  /** Scalar state in one fixed-shape object (doubles in closure slots would be re-boxed on writes). */
+  const v = {
+    mode: MODE_STAND, swingSide: -1, closing: false, voluntary: false, noShift: false, air: false, airY: 0.5, lifted: false, disturbed: false,
+    started: false, emittedLost: false,
+    swingT: 0.5, swingDur: 0.36, swingHeight: 0.08, swingHold: 0.5, shiftT: 0.5, shiftMax: 0.15,
+    startYaw: 0.5, targetYaw: 0.5, heading: 0.5, omega: 3.2, groundY: 0.5, weakness: 1.5,
+    desperation: 0.5, legDecay: 1.5, staggerT: 0.5, calmT: 0.5, lastLand: -10.5, failT: 0.5, bothOff: 0.5, bodyT: 0.5,
+    time: 0.5, recoverySteps: 0, totalSteps: 0, closeSteps: 0, marginNow: 0.5, marginPred: 0.5, speed: 0.5,
+    shortfall: 0.5, pelvisCmdY: 0.9, ffSum: 0.5, refGlide: 0.5, lastFoot: -1, calmLand: false,
+  };
+  v.desperation = 0; v.legDecay = 1; v.staggerT = 0; v.calmT = 0;
+  let failReason = '';
+  const stance = new Uint8Array(2);
+  const planted = new Float64Array(6);
+  const plantedYaw = new Float64Array(2);
+  const airF = new Int32Array(2);
+  const stepOpen = new Uint8Array(2);
+  const footPos = new Float64Array(6), footVel = new Float64Array(6), footNrm = new Float64Array(6), footFwd = new Float64Array(4);
+  const contact = new Uint8Array(2), touching = new Uint8Array(2);
+  const clearance = new Float64Array(2), ftilt = new Float64Array(2), load = new Float64Array(2);
+  const rect: Rect[] = [makeRect(footHX, footHZ), makeRect(footHX, footHZ)];
+  const tmpRect = makeRect(footHX, footHZ);
+  const P = new Float64Array(3), Q = new Float64Array(4);
+  const com = new Float64Array(3), vel = new Float64Array(3);
+  const xi = new Float64Array(2), xiRef = new Float64Array(2), copDes = new Float64Array(2);
+  const swingStart = new Float64Array(3), swingTarget = new Float64Array(3), swingNormal = Float64Array.of(0, 1, 0);
+  const swingRef = new Float64Array(3), swingCmd = new Float64Array(3), swingAcc = new Float64Array(3);
+  const pelvisCmd = new Float64Array(3), Qdes = Float64Array.of(0, 0, 0, 1);
+  const lean = new Float64Array(2), copI = new Float64Array(2), refStart = new Float64Array(2), copEst = new Float64Array(2), prevVel = new Float64Array(3);
+  const poly = new Float64Array(16);
+  let polyN = 0;
+  const hullScratch = new Float64Array(16), hullUsed = new Uint8Array(8);
+  const v2 = new Float64Array(2), v2b = new Float64Array(2), cand = new Float64Array(2);
+  const footQ = new Float64Array(4), mat = new Float64Array(9), nrm = new Float64Array(3), fwd = new Float64Array(3), kneeDir = new Float64Array(3);
+  const hipW = new Float64Array(3), solePt = new Float64Array(3), hipQ = new Float64Array(4);
+  const spineDofs = new Float64Array(3), headDofs = new Float64Array(3);
+  const rayO: [number, number, number] = [0, 0, 0];
+  const rayD: [number, number, number] = [0, -1, 0];
+  const hit: QueryHit = { body: -1, userData: -1, distance: 0, point: [0, 0, 0], normal: [0, 1, 0] };
+  const lastPose = new Float32Array(J * 4), lastTone = new Float32Array(J), failPose = new Float32Array(J * 4), failTone0 = new Float32Array(J);
+  let noiseX: SmoothNoise | null = null, noiseZ: SmoothNoise | null = null;
+  const req: StepRequest = { foot: -1, x: 0, z: 0, duration: 0.4, height: 0.08, hold: 0, noShift: false, air: false, y: 0 };
+  let reqPending = false;
+
+  const debug: BalanceBDebug = {
+    mode: 0, swingSide: -1, swingPhase: 0, recoverySteps: 0, totalSteps: 0, desperation: 0, legDecay: 1, disturbed: false, closing: false,
+    failReason: '', weakness: 1, ffClamp: 1, ffTorque: 0,
+    xi, xiRef, copDes, swingRef, swingTarget, pelvisCmd, copEst, copI, ffJoint: tq.joint,
+  };
+
+  const hfx = (): number => Math.sin(v.heading);
+  const hfz = (): number => Math.cos(v.heading);
+
+  // ---- sensing -----------------------------------------------------------------------
+  function readState(ctx: BehaviourContext): void {
+    const s = ctx.sensors;
+    const st = s.states;
+    kin.update(st);
+    const o = pelvis * S;
+    P[0] = st[o]!; P[1] = st[o + 1]!; P[2] = st[o + 2]!;
+    Q[0] = st[o + 3]!; Q[1] = st[o + 4]!; Q[2] = st[o + 5]!; Q[3] = st[o + 6]!;
+    com[0] = s.com[0]!; com[1] = s.com[1]!; com[2] = s.com[2]!;
+    vel[0] = s.comVel[0]!; vel[1] = s.comVel[1]!; vel[2] = s.comVel[2]!;
+    for (let k = 0; k < 2; k++) {
+      const f = k === 0 ? s.footL : s.footR;
+      footPos[3 * k] = f.position[0]!; footPos[3 * k + 1] = f.position[1]!; footPos[3 * k + 2] = f.position[2]!;
+      footVel[3 * k] = f.velocity[0]!; footVel[3 * k + 1] = f.velocity[1]!; footVel[3 * k + 2] = f.velocity[2]!;
+      footNrm[3 * k] = f.groundNormal[0]!; footNrm[3 * k + 1] = f.groundNormal[1]!; footNrm[3 * k + 2] = f.groundNormal[2]!;
+      contact[k] = f.contact ? 1 : 0;
+      touching[k] = f.touching ? 1 : 0;
+      clearance[k] = Number.isFinite(f.clearance) ? f.clearance : 1;
+      ftilt[k] = f.tilt;
+      load[k] = f.load;
+      const fo = footPart[k]! * S + 3;
+      const x = st[fo]!, y = st[fo + 1]!, z = st[fo + 2]!, w = st[fo + 3]!;
+      let fx = 2 * (x * z + w * y), fz = 1 - 2 * (x * x + y * y);
+      const l = Math.sqrt(fx * fx + fz * fz);
+      if (l > 1e-6) { fx /= l; fz /= l; } else { fx = hfx(); fz = hfz(); }
+      footFwd[2 * k] = fx; footFwd[2 * k + 1] = fz;
+      const r = rect[k]!;
+      r.cx = footPos[3 * k]!; r.cz = footPos[3 * k + 2]!; r.fx = fx; r.fz = fz;
+    }
+    const sc = s.supportCenter[1]!;
+    v.groundY = s.supportCount > 0 && Number.isFinite(sc) ? sc : Math.min(footPos[1]!, footPos[4]!);
+    const h = Math.max(0.3, com[1]! - v.groundY);
+    v.omega = Math.sqrt(G / h);
+    const gv = s.groundVelocity;
+    const gx = gv ? gv[0]! : 0, gz = gv ? gv[2]! : 0;
+    xi[0] = com[0]! + (vel[0]! - gx) / v.omega;
+    xi[1] = com[2]! + (vel[2]! - gz) / v.omega;
+    // realised COP estimate (diagnostics): p = c − c̈/ω²
+    const ax = (vel[0]! - prevVel[0]!) / ctx.dt, az = (vel[2]! - prevVel[2]!) / ctx.dt;
+    prevVel[0] = vel[0]!; prevVel[2] = vel[2]!;
+    const w2 = v.omega * v.omega;
+    copEst[0] += (com[0]! - ax / w2 - copEst[0]!) * 0.2;
+    copEst[1] += (com[2]! - az / w2 - copEst[1]!) * 0.2;
+    v.speed = Math.sqrt((vel[0]! - gx) * (vel[0]! - gx) + (vel[2]! - gz) * (vel[2]! - gz));
+  }
+
+  function computeWeakness(ctx: BehaviourContext): void {
+    const b = ctx.below;
+    let acc = 0;
+    for (let i = 0; i < 6; i++) {
+      const j = legJ[i]!;
+      acc += Math.sqrt(Math.max(0, b.toneScale[j]!) * Math.max(0, b.torqueScale[j]!));
+    }
+    v.weakness = clamp(params.strength * Math.min(1, acc / 6), 0, 1);
+  }
+
+  /** Support polygon from the stance feet in contact (or all feet in contact). */
+  function buildSupport(): void {
+    let a = -1, b = -1;
+    for (let k = 0; k < 2; k++) {
+      const swingNow = v.mode === MODE_SWING && v.swingSide === k;
+      if (contact[k] === 1 && !swingNow && ftilt[k]! < 0.6) { if (a < 0) a = k; else b = k; }
+    }
+    if (a < 0) { polyN = 0; return; }
+    polyN = hullOfRects(rect[a]!, b >= 0 ? rect[b]! : null, poly, hullScratch, hullUsed);
+  }
+
+  // ---- planning ----------------------------------------------------------------------
+  function neutralRef(): void {
+    // between the planted ankles, comForward ahead
+    let x = 0, z = 0, n = 0;
+    for (let k = 0; k < 2; k++) {
+      if (stance[k] !== 1) continue;
+      x += planted[3 * k]! - footFwd[2 * k]! * ankleBack; z += planted[3 * k + 2]! - footFwd[2 * k + 1]! * ankleBack; n++;
+    }
+    if (n === 0) { xiRef[0] = com[0]!; xiRef[1] = com[2]!; return; }
+    xiRef[0] = x / n + hfx() * params.comForward;
+    xiRef[1] = z / n + hfz() * params.comForward;
+    // after a landing the reference glides from where the capture point was to the new neutral point
+    if (v.time - v.lastLand < v.refGlide) {
+      const a = smooth01((v.time - v.lastLand) / v.refGlide);
+      xiRef[0] = refStart[0]! + (xiRef[0]! - refStart[0]!) * a;
+      xiRef[1] = refStart[1]! + (xiRef[1]! - refStart[1]!) * a;
+    }
+  }
+
+  function stepTime(urg: number): number {
+    const u = clamp(Math.max(urg, v.desperation), 0, 1);
+    return params.stepDuration + (params.minStepDuration - params.stepDuration) * u;
+  }
+
+  function urgency(): number {
+    return clamp((v.speed - 0.3) / 0.7 + -v.marginNow / 0.2, 0, 1);
+  }
+
+  /**
+   * Landing point for swing foot `sw` with `T` seconds of swing left, into cand.
+   * Capture point at touchdown with the centre of pressure held on the stance foot as
+   * close to ξ as the sole allows, plus an overshoot, constrained in the heading frame.
+   */
+  function planTarget(sw: number, T: number): void {
+    const st = 1 - sw;
+    const sg = sw === 0 ? 1 : -1;
+    const fx = hfx(), fz = hfz(), lx = fz, lz = -fx;
+    clampToRect(rect[st]!, xi[0]!, xi[1]!, COP_MARGIN, v2);
+    const e = Math.exp(v.omega * T);
+    const tx = v2[0]! + (xi[0]! - v2[0]!) * e, tz = v2[1]! + (xi[1]! - v2[1]!) * e;
+    let ux = tx - v2[0]!, uz = tz - v2[1]!;
+    const ul = Math.sqrt(ux * ux + uz * uz);
+    if (ul > 1e-6) { ux /= ul; uz /= ul; } else { ux = fx; uz = fz; }
+    const over = params.stepOvershoot + 0.04 * Math.min(1.5, v.speed);
+    const dx = tx + ux * over, dz = tz + uz * over;
+    const sx = footPos[3 * st]!, sz = footPos[3 * st + 2]!;
+    let lat = ((dx - sx) * lx + (dz - sz) * lz) * sg;
+    let lon = (dx - sx) * fx + (dz - sz) * fz;
+    // a step must also leave a usable stance: at least MIN_WIDTH to the side
+    if (lat < MIN_WIDTH) lat = MIN_WIDTH;
+    if (lat > MAX_WIDTH) lat = MAX_WIDTH;
+    const maxL = params.maxStepLength * (0.6 + 0.4 * v.weakness);
+    if (lon > maxL) lon = maxL;
+    if (lon < -0.7 * maxL) lon = -0.7 * maxL;
+    const len = Math.sqrt(lat * lat + lon * lon);
+    if (len > maxL) { const k = maxL / len; lat *= k; lon *= k; if (lat < MIN_WIDTH) lat = MIN_WIDTH; }
+    cand[0] = sx + sg * lx * lat + fx * lon;
+    cand[1] = sz + sg * lz * lat + fz * lon;
+    v.shortfall = Math.sqrt((cand[0]! - dx) * (cand[0]! - dx) + (cand[1]! - dz) * (cand[1]! - dz));
+  }
+
+  /** Ground under (x, z): swingTarget[1] and swingNormal. */
+  function probeGround(ctx: BehaviourContext, x: number, z: number): void {
+    const st = 1 - v.swingSide;
+    const yS = footPos[3 * st + 1]!;
+    rayO[0] = x; rayO[1] = Math.max(P[1]!, yS + 0.6); rayO[2] = z;
+    if (ctx.world.raycast(rayO, rayD, 3, hit)) {
+      const gy = hit.point[1];
+      if (gy < yS + 0.3 && gy > yS - 0.5 && hit.normal[1] > 0.75) {
+        swingTarget[1] = gy;
+        swingNormal[0] = hit.normal[0]; swingNormal[1] = hit.normal[1]; swingNormal[2] = hit.normal[2];
+        return;
+      }
+    }
+    swingTarget[1] = yS;
+    swingNormal[0] = 0; swingNormal[1] = 1; swingNormal[2] = 0;
+  }
+
+  function chooseFoot(): number {
+    const fx = hfx(), fz = hfz();
+    const dx = xi[0]! - xiRef[0]!, dz = xi[1]! - xiRef[1]!;
+    const lat = dx * fz - dz * fx, lon = dx * fx + dz * fz;
+    if (stance[0] !== 1) return 0;
+    if (stance[1] !== 1) return 1;
+    // never lift the foot that carries the body if the other one is free
+    if (load[0]! > 0.75) return 1;
+    if (load[1]! > 0.75) return 0;
+    if (Math.abs(lat) > 0.6 * Math.abs(lon)) return lat > 0 ? 0 : 1;
+    // fore-aft: the foot that is behind relative to the fall, else the less loaded one
+    const rel = ((footPos[0]! - footPos[3]!) * fx + (footPos[2]! - footPos[5]!) * fz) * (lon >= 0 ? 1 : -1); // >0: left ahead
+    if (rel > 0.06) return 1;
+    if (rel < -0.06) return 0;
+    if (Math.abs(load[0]! - load[1]!) > 0.1) return load[0]! < load[1]! ? 0 : 1;
+    return lat >= 0 ? 0 : 1;
+  }
+
+  function beginStep(ctx: BehaviourContext, sw: number, T: number, closing: boolean, voluntary: boolean): void {
+    v.swingSide = sw;
+    v.swingDur = T;
+    v.closing = closing;
+    v.voluntary = voluntary;
+    v.lifted = false;
+    swingTarget[0] = cand[0]!; swingTarget[2] = cand[1]!;
+    probeGround(ctx, cand[0]!, cand[1]!);
+    v.targetYaw = v.heading + (sw === 0 ? 0.06 : -0.06);
+    v.shiftT = 0;
+    const urg = urgency();
+    v.shiftMax = closing || voluntary ? BALANCE_B_TUNING.shiftMaxCalm
+      : BALANCE_B_TUNING.shiftMaxUrgent + 0.1 * (1 - Math.max(urg, v.desperation));
+    const needShift = (closing || voluntary) && !v.noShift && contact[sw] === 1 && load[sw]! > BALANCE_B_TUNING.shiftLoadDone + 0.15;
+    if (needShift) v.mode = MODE_SHIFT;
+    else liftOff();
+  }
+
+  function liftOff(): void {
+    const sw = v.swingSide;
+    v.mode = MODE_SWING;
+    stance[sw] = 0;
+    v.swingT = 0;
+    swingStart[0] = footPos[3 * sw]!; swingStart[1] = footPos[3 * sw + 1]!; swingStart[2] = footPos[3 * sw + 2]!;
+    v.startYaw = Math.atan2(footFwd[2 * sw]!, footFwd[2 * sw + 1]!);
+    if (!v.voluntary) v.swingHeight = params.stepHeight * (v.closing ? 0.75 : 1 - 0.3 * v.desperation);
+    if (!v.closing && !v.voluntary) v.recoverySteps++;
+    if (v.closing) v.closeSteps++;
+    v.totalSteps++;
+  }
+
+  function touchdown(ctx: BehaviourContext): void {
+    const sw = v.swingSide;
+    stance[sw] = 1;
+    v.lastFoot = sw;
+    planted[3 * sw] = footPos[3 * sw]!; planted[3 * sw + 2] = footPos[3 * sw + 2]!;
+    // height: the probed ground when the sole is still a little above it (touchdown seen on first touch)
+    const fy = footPos[3 * sw + 1]!;
+    planted[3 * sw + 1] = !v.air && fy > swingTarget[1]! && fy - swingTarget[1]! < 0.05 ? swingTarget[1]! : fy;
+    plantedYaw[sw] = Math.atan2(footFwd[2 * sw]!, footFwd[2 * sw + 1]!);
+    v.lastLand = v.time;
+    v.mode = MODE_STAND;
+    v.swingSide = -1;
+    const wasClosing = v.closing || v.voluntary;
+    v.closing = false;
+    v.voluntary = false;
+    v.noShift = false;
+    v.air = false;
+    readFeetRects();
+    refStart[0] = xi[0]!; refStart[1] = xi[1]!;
+    v.refGlide = wasClosing ? 0.7 : 0.45;
+    v.calmLand = wasClosing;
+    if (wasClosing) { copI[0] = copI[0]! * 0.3; copI[1] = copI[1]! * 0.3; return; }
+    buildSupport();
+    const m = polyN >= 3 ? polygonDistance(poly, polyN, xi[0]!, xi[1]!) : -1;
+    if (m < 0) v.desperation = clamp(v.desperation + 0.25 + 2 * -m, 0, 1);
+    else v.desperation *= 0.5;
+    if (v.desperation > 0.3) v.legDecay = Math.max(0.4, v.legDecay * (1 - params.staggerDecay * v.desperation * (1.5 - 0.5 * v.weakness)));
+    void ctx;
+  }
+
+  function readFeetRects(): void {
+    for (let k = 0; k < 2; k++) {
+      const r = rect[k]!;
+      r.cx = footPos[3 * k]!; r.cz = footPos[3 * k + 2]!; r.fx = footFwd[2 * k]!; r.fz = footFwd[2 * k + 1]!;
+    }
+  }
+
+  /** Real foot events from the contact flags (truthful by construction). */
+  function footEvents(ctx: BehaviourContext): void {
+    for (let k = 0; k < 2; k++) {
+      if (contact[k] === 1) {
+        if (stepOpen[k] === 1) {
+          stepOpen[k] = 0;
+          ctx.emit('footDown', { foot: k === 0 ? 'l' : 'r', x: footPos[3 * k]!, z: footPos[3 * k + 2]! });
+        }
+        airF[k] = 0;
+      } else {
+        airF[k] = airF[k]! + 1;
+        if (airF[k] === 3 && stepOpen[k] === 0) {
+          stepOpen[k] = 1;
+          const sw = v.swingSide === k && v.mode === MODE_SWING;
+          const x = sw ? swingTarget[0]! : footPos[3 * k]!, z = sw ? swingTarget[2]! : footPos[3 * k + 2]!;
+          const sx = sw ? swingStart[0]! : footPos[3 * k]!, sz = sw ? swingStart[2]! : footPos[3 * k + 2]!;
+          ctx.emit('step', { foot: k === 0 ? 'l' : 'r', x, z, length: Math.sqrt((x - sx) * (x - sx) + (z - sz) * (z - sz)) });
+        }
+      }
+    }
+  }
+
+  // ---- give up -----------------------------------------------------------------------
+  function startFail(ctx: BehaviourContext, reason: string): void {
+    v.mode = MODE_FAIL;
+    v.failT = 0;
+    failReason = reason;
+    failPose.set(lastPose);
+    failTone0.set(lastTone);
+    ctx.emit('balanceLost', { reason });
+  }
+
+  function checkGiveUp(ctx: BehaviourContext): void {
+    const s = ctx.sensors;
+    if (!Number.isFinite(com[0]!) || !Number.isFinite(vel[0]!)) { startFail(ctx, 'invalidState'); return; }
+    const w = v.weakness;
+    const lowFoot = Math.min(footPos[1]!, footPos[4]!);
+    const pelvisH = P[1]! - lowFoot;
+    if (pelvisH < standPelvisH * Math.min(0.92, params.giveUpHeight + 0.08 * (1 - w))) { startFail(ctx, 'pelvisLow'); return; }
+    if (s.tilt > (params.giveUpTilt * Math.PI / 180) * (0.75 + 0.25 * w)) { startFail(ctx, 'tooMuchLean'); return; }
+    if (v.disturbed && v.recoverySteps > Math.max(1, Math.round(params.maxSteps * (0.5 + 0.5 * w)))) { startFail(ctx, 'maxSteps'); return; }
+    if (v.disturbed && v.staggerT > params.maxStaggerTime) { startFail(ctx, 'staggerTimeout'); return; }
+    if (contact[0] === 0 && contact[1] === 0) v.bothOff += ctx.dt; else v.bothOff = 0;
+    if (v.bothOff > 0.25) { startFail(ctx, 'feetOffGround'); return; }
+    let body = false;
+    for (let i = 0; i < bodyPartList.length; i++) if (s.partContact[bodyPartList[i]!] === 1) { body = true; break; }
+    if (body) v.bodyT += ctx.dt; else v.bodyT = 0;
+    if (v.bodyT > 0.05) { startFail(ctx, 'bodyContact'); return; }
+    let dMin = Infinity;
+    for (let k = 0; k < 2; k++) {
+      const dx = xi[0]! - footPos[3 * k]!, dz = xi[1]! - footPos[3 * k + 2]!;
+      const d = Math.sqrt(dx * dx + dz * dz);
+      if (d < dMin) dMin = d;
+    }
+    if (dMin > params.giveUpDistance * (0.7 + 0.3 * w)) startFail(ctx, 'captureUnreachable');
+  }
+
+  // ---- mode logic --------------------------------------------------------------------
+  function updatePlanted(dt: number): void {
+    for (let k = 0; k < 2; k++) {
+      if (stance[k] !== 1 || contact[k] !== 1) continue;
+      const fv = Math.abs(footVel[3 * k]!) + Math.abs(footVel[3 * k + 1]!) + Math.abs(footVel[3 * k + 2]!);
+      if (ftilt[k]! < 0.06 && fv < 0.03) {
+        const a = Math.min(1, dt * 2);
+        planted[3 * k] = planted[3 * k]! + (footPos[3 * k]! - planted[3 * k]!) * a;
+        planted[3 * k + 1] = planted[3 * k + 1]! + (footPos[3 * k + 1]! - planted[3 * k + 1]!) * a;
+        planted[3 * k + 2] = planted[3 * k + 2]! + (footPos[3 * k + 2]! - planted[3 * k + 2]!) * a;
+      }
+    }
+  }
+
+  /** Which foot to move to restore a normal stance, or −1. */
+  function abnormalStance(): number {
+    const fx = hfx(), fz = hfz();
+    const dx = footPos[0]! - footPos[3]!, dz = footPos[2]! - footPos[5]!;
+    const lat = dx * fz - dz * fx, lon = dx * fx + dz * fz;
+    const W = params.stanceWidth;
+    if (Math.abs(footPos[1]! - footPos[4]!) > 0.25) return -1;
+    const bad = Math.abs(lon) > 0.17 || lat < Math.max(0.11, W - 0.07) || lat > W + 0.17;
+    if (!bad) return -1;
+    // move the foot that did not land last (the body has gone toward the last landing)
+    if (v.lastFoot >= 0) return 1 - v.lastFoot;
+    const dl = (xi[0]! - footPos[0]!) ** 2 + (xi[1]! - footPos[2]!) ** 2;
+    const dr = (xi[0]! - footPos[3]!) ** 2 + (xi[1]! - footPos[5]!) ** 2;
+    return dl > dr ? 0 : 1;
+  }
+
+  function standLogic(ctx: BehaviourContext): void {
+    const dt = ctx.dt;
+    updatePlanted(dt);
+    buildSupport();
+    neutralRef();
+    if (polyN >= 3) {
+      v.marginNow = polygonDistance(poly, polyN, xi[0]!, xi[1]!);
+      polygonClamp(poly, polyN, xi[0]!, xi[1]!, COP_MARGIN, v2);
+      const e = Math.exp(v.omega * params.predictionTime) - 1;
+      v.marginPred = polygonDistance(poly, polyN, xi[0]! + (xi[0]! - v2[0]!) * e, xi[1]! + (xi[1]! - v2[1]!) * e);
+    } else {
+      v.marginNow = -1; v.marginPred = -1;
+    }
+    const dxr = xi[0]! - xiRef[0]!, dzr = xi[1]! - xiRef[1]!;
+    const dRef = Math.sqrt(dxr * dxr + dzr * dzr);
+    const moving = v.speed > 0.12 && (dxr * vel[0]! + dzr * vel[2]!) > 0;
+    const trig = params.stepTrigger * (0.7 + 0.3 * v.weakness);
+    let need = (moving && dRef > trig) || v.marginPred < params.edgeMargin;
+    // after a calm step the body travels to the new support on purpose: only a real loss of support counts
+    if (v.calmLand && v.time - v.lastLand < v.refGlide + 0.2) need = v.marginNow < -0.03;
+    // a stance foot knocked off the ground must be re-planted
+    let replant = -1;
+    for (let k = 0; k < 2; k++) if (stance[k] === 1 && contact[k] === 0 && airF[k]! > 6 && clearance[k]! > 0.03) replant = k;
+    if (ctx.elapsed < 0.3) { need = false; replant = -1; }
+    const sinceLand = v.time - v.lastLand;
+    if (need || v.speed > 0.15 || replant >= 0) {
+      if (!v.disturbed) { v.disturbed = true; v.recoverySteps = 0; v.closeSteps = 0; v.staggerT = 0; }
+    }
+    if (v.disturbed) v.staggerT += dt;
+
+    if (reqPending) {
+      reqPending = false;
+      cand[0] = req.x; cand[1] = req.z;
+      v.noShift = req.noShift;
+      v.swingHeight = req.height;
+      v.swingHold = req.hold;
+      v.air = !!req.air; v.airY = req.y ?? 0;
+      if (!v.disturbed) { v.disturbed = true; v.recoverySteps = 0; v.closeSteps = 0; v.staggerT = 0; }
+      beginStep(ctx, req.foot, req.duration, false, true);
+      if (v.air) { swingTarget[1] = v.airY; swingNormal[0] = 0; swingNormal[1] = 1; swingNormal[2] = 0; }
+      return;
+    }
+    if ((need || replant >= 0) && sinceLand >= 0.05) {
+      const sw = replant >= 0 ? replant : chooseFoot();
+      const T = stepTime(urgency());
+      planTarget(sw, T);
+      v.swingHold = 0;
+      beginStep(ctx, sw, T, false, false);
+      return;
+    }
+    // closing step
+    if (params.recentre && v.disturbed && v.closeSteps < 2 && v.speed < BALANCE_B_TUNING.closeSpeed && v.marginNow > BALANCE_B_TUNING.closeMargin
+      && sinceLand > Math.max(0.15, v.refGlide * 0.8) && stance[0] === 1 && stance[1] === 1 && contact[0] === 1 && contact[1] === 1
+      && Math.sqrt((xi[0]! - xiRef[0]!) ** 2 + (xi[1]! - xiRef[1]!) ** 2) < 0.04) {
+      const ab = abnormalStance();
+      if (ab >= 0) {
+        const st = 1 - ab, sg = ab === 0 ? 1 : -1;
+        const fx = hfx(), fz = hfz(), lx = fz, lz = -fx;
+        const W = params.stanceWidth;
+        cand[0] = planted[3 * st]! + sg * lx * W; cand[1] = planted[3 * st + 2]! + sg * lz * W;
+        v.swingHold = 0;
+        beginStep(ctx, ab, Math.max(params.stepDuration, 0.4), true, false);
+        return;
+      }
+    }
+    // recovered?
+    if (v.disturbed && v.speed < 0.06 && v.marginNow > 0.02 && sinceLand > 0.2 && (!params.recentre || abnormalStance() < 0 || v.closeSteps >= 2)) v.calmT += dt;
+    else v.calmT = 0;
+    if (v.disturbed && v.calmT > 0.3) {
+      v.disturbed = false;
+      v.recoverySteps = 0;
+      v.staggerT = 0;
+      v.desperation = 0;
+      v.calmT = 0;
+      ctx.emit('balanceRecovered', RECOVERED);
+    }
+    if (!v.disturbed) {
+      v.legDecay += (1 - v.legDecay) * Math.min(1, dt * 1.5);
+      const fx = footFwd[0]! + footFwd[2]!, fz = footFwd[1]! + footFwd[3]!;
+      if (fx * fx + fz * fz > 0.25) v.heading += wrapPi(Math.atan2(fx, fz) - v.heading) * Math.min(1, dt * 0.8);
+    }
+  }
+
+  function shiftLogic(ctx: BehaviourContext): void {
+    const dt = ctx.dt;
+    updatePlanted(dt);
+    buildSupport();
+    neutralRef();
+    if (v.disturbed) v.staggerT += dt;
+    v.shiftT += dt;
+    const sw = v.swingSide;
+    if (!v.closing && !v.voluntary) {
+      planTarget(sw, v.swingDur + Math.max(0, v.shiftMax - v.shiftT));
+      swingTarget[0] = cand[0]!; swingTarget[2] = cand[1]!;
+    }
+    let ready: boolean;
+    if (v.closing || v.voluntary) {
+      // calm step: the COM and the capture point must be over the stance foot first
+      const st = 1 - sw;
+      const cx = rect[st]!.cx - rect[st]!.fx * 0.02, cz = rect[st]!.cz - rect[st]!.fz * 0.02;
+      const dc = Math.sqrt((com[0]! - cx) ** 2 + (com[2]! - cz) ** 2);
+      const dx = Math.sqrt((xi[0]! - cx) ** 2 + (xi[1]! - cz) ** 2);
+      ready = v.shiftT > 0.2 && dc < BALANCE_B_TUNING.shiftComTol && dx < BALANCE_B_TUNING.shiftComTol + 0.01;
+    } else {
+      ready = load[sw]! < BALANCE_B_TUNING.shiftLoadDone;
+    }
+    if (ready || v.shiftT >= v.shiftMax || contact[sw] === 0) {
+      probeGround(ctx, swingTarget[0]!, swingTarget[2]!);
+      liftOff();
+    }
+  }
+
+  function swingLogic(ctx: BehaviourContext): void {
+    const dt = ctx.dt;
+    updatePlanted(dt);
+    buildSupport();
+    neutralRef();
+    if (v.disturbed) v.staggerT += dt;
+    v.swingT += dt;
+    const sw = v.swingSide;
+    const total = v.swingDur + v.swingHold;
+    const s = v.swingT / total;
+    if (!v.closing && !v.voluntary && s < BALANCE_B_TUNING.replanUntil) {
+      planTarget(sw, Math.max(0.08, total - v.swingT));
+      const maxMove = BALANCE_B_TUNING.maxTargetSpeed * dt;
+      let dx = cand[0]! - swingTarget[0]!, dz = cand[1]! - swingTarget[2]!;
+      const d = Math.sqrt(dx * dx + dz * dz);
+      if (d > maxMove) { dx *= maxMove / d; dz *= maxMove / d; }
+      swingTarget[0] = swingTarget[0]! + dx; swingTarget[2] = swingTarget[2]! + dz;
+      if (d > 0.04 && v.swingDur < params.stepDuration * 1.25) v.swingDur += dt * 0.5;
+      probeGround(ctx, swingTarget[0]!, swingTarget[2]!);
+    }
+    if (contact[sw] === 0 || clearance[sw]! > 0.025) v.lifted = true;
+    const ex = footPos[3 * sw]! - swingTarget[0]!, ez = footPos[3 * sw + 2]! - swingTarget[2]!;
+    const near = ex * ex + ez * ez < 0.04 * 0.04;
+    const down = touching[sw] === 1 || (contact[sw] === 1 && s > 0.85);
+    if (!v.air && down && ((v.lifted && (s > BALANCE_B_TUNING.landAt || (s > 0.4 && near))) || s > 1.1)) { touchdown(ctx); return; }
+    if (s > 1.6 && !v.air) touchdown(ctx);
+    if (v.air && s > 2.5) touchdown(ctx);
+  }
+
+  // ---- control: centre of pressure and virtual forces ----------------------------------
+  /**
+   * Integral action on the capture-point error: removes the steady offset between the commanded and
+   * the realised centre of pressure (the pose drives and unmodelled torques shift it by 1-2 cm).
+   */
+  function integrateCop(ex: number, ez: number, dt: number): void {
+    const ki = BALANCE_B_TUNING.copKi, lim = BALANCE_B_TUNING.copILimit;
+    let x = copI[0]! + ex * ki * dt, z = copI[1]! + ez * ki * dt;
+    const l = Math.sqrt(x * x + z * z);
+    if (l > lim) { x *= lim / l; z *= lim / l; }
+    copI[0] = x; copI[1] = z;
+  }
+
+  /** Desired centre of pressure into copDes. */
+  function computeCop(dt: number): void {
+    const swingNow = v.mode === MODE_SWING;
+    const st = swingNow ? 1 - v.swingSide : -1;
+    if (v.mode === MODE_SHIFT) {
+      // move the capture point (and with it the COM) over the stance foot: the reference glides there
+      const sk = 1 - v.swingSide;
+      const a = smooth01(v.shiftT / BALANCE_B_TUNING.shiftGlide);
+      const tx = rect[sk]!.cx - rect[sk]!.fx * 0.02, tz = rect[sk]!.cz - rect[sk]!.fz * 0.02;
+      const rx0 = xiRef[0]! + (tx - xiRef[0]!) * a, rz0 = xiRef[1]! + (tz - xiRef[1]!) * a;
+      const k0 = BALANCE_B_TUNING.shiftGain;
+      integrateCop(xi[0]! - rx0, xi[1]! - rz0, dt);
+      copDes[0] = xi[0]! + k0 * (xi[0]! - rx0);
+      copDes[1] = xi[1]! + k0 * (xi[1]! - rz0);
+      if (polyN >= 3) polygonClamp(poly, polyN, copDes[0]!, copDes[1]!, COP_MARGIN, copDes);
+      copDes[0] = copDes[0]! + copI[0]!; copDes[1] = copDes[1]! + copI[1]!;
+      return;
+    }
+    let rx = xiRef[0]!, rz = xiRef[1]!;
+    let k = params.balanceGain;
+    if (swingNow) {
+      if (v.closing || v.voluntary) {
+        // balance on the stance foot; late in a long step let the body start toward the landing point
+        rx = rect[st]!.cx - rect[st]!.fx * 0.03; rz = rect[st]!.cz - rect[st]!.fz * 0.03;
+        if (v.swingHold === 0) {
+          const ux = swingTarget[0]! - rx, uz = swingTarget[2]! - rz;
+          const ul = Math.sqrt(ux * ux + uz * uz);
+          const lam = smooth01((v.swingT / v.swingDur - 0.35) / 0.45) * Math.min(BALANCE_B_TUNING.leanToStep, 0.3 * Math.max(0, ul - 0.15));
+          if (ul > 1e-6) { rx += ux / ul * lam; rz += uz / ul * lam; }
+        }
+      } else {
+        // recovery: centre of pressure as close to ξ as the stance sole allows (k = 0)
+        k = 0;
+      }
+    } else if (v.disturbed && v.lastLand > v.time - 1.0) {
+      // after a step: stop the motion where the body is, re-centre slowly
+      k *= 0.7;
+    }
+    if (!v.disturbed && !swingNow && noiseX && noiseZ) {
+      rx += noiseX.update(dt); rz += noiseZ.update(dt);
+    }
+    if (k > 0) integrateCop(xi[0]! - rx, xi[1]! - rz, dt);
+    else { copI[0] = copI[0]! * 0.97; copI[1] = copI[1]! * 0.97; }
+    copDes[0] = xi[0]! + k * (xi[0]! - rx);
+    copDes[1] = xi[1]! + k * (xi[1]! - rz);
+    if (swingNow) clampToRect(rect[st]!, copDes[0]!, copDes[1]!, COP_MARGIN, copDes);
+    else if (polyN >= 3) polygonClamp(poly, polyN, copDes[0]!, copDes[1]!, COP_MARGIN, copDes);
+    // the integral is the bias between the commanded and the realised COP: added after the clamp
+    copDes[0] = copDes[0]! + copI[0]!; copDes[1] = copDes[1]! + copI[1]!;
+  }
+
+  /**
+   * Feed-forward torques: virtual force at the COM through the stance legs (gravity
+   * plus the force that puts the centre of pressure at copDes), gravity compensation of
+   * the swing leg and the trunk/neck/head, swing-leg inertia.
+   */
+  function feedForward(ctx: BehaviourContext): void {
+    tq.clear();
+    const ff = params.feedForward * (0.5 + 0.5 * v.weakness);
+    const h = Math.max(0.3, com[1]! - v.groundY);
+    // stance feet and their weights
+    let a = -1, b = -1;
+    for (let k = 0; k < 2; k++) {
+      const swingNow = (v.mode === MODE_SWING) && v.swingSide === k;
+      if (!swingNow && stance[k] === 1 && contact[k] === 1) { if (a < 0) a = k; else b = k; }
+    }
+    if (a >= 0 && ff > 0) {
+      clampToRect(rect[a]!, copDes[0]!, copDes[1]!, b >= 0 ? COP_MARGIN : -BALANCE_B_TUNING.copILimit, v2);
+      let wb = 0;
+      if (b >= 0) {
+        clampToRect(rect[b]!, copDes[0]!, copDes[1]!, COP_MARGIN, v2b);
+        const lx = v2b[0]! - v2[0]!, lz = v2b[1]! - v2[1]!;
+        const l2 = lx * lx + lz * lz;
+        wb = l2 > 1e-6 ? clamp(((copDes[0]! - v2[0]!) * lx + (copDes[1]! - v2[1]!) * lz) / l2, 0, 1) : 0.5;
+      }
+      const mg = M * G * ff;
+      for (let i = 0; i < 2; i++) {
+        const k = i === 0 ? a : b;
+        if (k < 0) continue;
+        const w = i === 0 ? 1 - wb : wb;
+        if (w < 1e-3) continue;
+        const px = i === 0 ? v2[0]! : v2b[0]!, pz = i === 0 ? v2[1]! : v2b[1]!;
+        const fy = w * mg;
+        const fx = fy * (com[0]! - px) / h, fz = fy * (com[2]! - pz) / h;
+        tq.addForceAt(kin, stanceChain[k]!, -1, com[0]!, com[1]!, com[2]!, fx, fy, fz);
+      }
+    }
+    if (ff > 0) {
+      tq.addGravity(kin, lumbar, ff);
+      tq.addGravity(kin, thoracic, ff);
+      tq.addGravity(kin, neck, ff);
+      tq.addGravity(kin, head, ff);
+    }
+    if (v.mode === MODE_SWING && ff > 0) {
+      const k = v.swingSide;
+      const g = ik[k]!;
+      tq.addGravity(kin, g.hipJoint, ff);
+      tq.addGravity(kin, g.kneeJoint, ff);
+      tq.addGravity(kin, g.ankleJoint, ff);
+      const m = BALANCE_B_TUNING.swingEffMass * BALANCE_B_TUNING.swingMassFF * ff;
+      if (m > 0) tq.addForceAt(kin, swingChain[k]!, 1, footPos[3 * k]!, footPos[3 * k + 1]!, footPos[3 * k + 2]!, m * swingAcc[0]!, m * swingAcc[1]!, m * swingAcc[2]!);
+    }
+    // limits: a fraction of each joint's peak torque (strength and the layers below included)
+    const torque = params.legStrength * (0.4 + 0.6 * v.weakness) * v.legDecay;
+    let sum = 0;
+    for (let j = 0; j < J; j++) {
+      const ts = Math.max(0, ctx.below.torqueScale[j]!);
+      const isLeg = rig.jointRegion[j] === 'leg_l' || rig.jointRegion[j] === 'leg_r';
+      tqLimit[j] = rig.jointMaxTorque[j]! * ts * BALANCE_B_TUNING.ffTorqueFrac * (isLeg ? torque : 1);
+    }
+    tq.emit(ctx.out.assists, tqLimit);
+    for (let j = 0; j < J; j++) sum += Math.sqrt(tq.joint[3 * j]! ** 2 + tq.joint[3 * j + 1]! ** 2 + tq.joint[3 * j + 2]! ** 2);
+    v.ffSum = sum;
+  }
+
+  // ---- pose targets ------------------------------------------------------------------
+  function computeLean(dt: number): void {
+    let lx = 0, lz = 0;
+    if (v.desperation > 0 && v.speed > 0.05) {
+      const amp = params.staggerLean * v.desperation * Math.min(1, v.speed / 0.8);
+      lx = amp * vel[0]! / v.speed; lz = amp * vel[2]! / v.speed;
+    }
+    const a = Math.min(1, dt / 0.1);
+    lean[0] = lean[0]! + (lx - lean[0]!) * a;
+    lean[1] = lean[1]! + (lz - lean[1]!) * a;
+  }
+
+  function computeQdes(): void {
+    // pelvis: heading yaw, tilted by half the lean
+    const ax = lean[0]! * 0.5, az = lean[1]! * 0.5;
+    const ang = Math.sqrt(ax * ax + az * az);
+    let tx = 0, tz = 0, tw = 1;
+    if (ang > 1e-9) { const s = Math.sin(ang / 2) / ang; tx = az * s; tz = -ax * s; tw = Math.cos(ang / 2); }
+    const hy = Math.sin(v.heading / 2), hw = Math.cos(v.heading / 2);
+    Qdes[0] = tx * hw - tz * hy;
+    Qdes[1] = tw * hy;
+    Qdes[2] = tx * hy + tz * hw;
+    Qdes[3] = tw * hw;
+  }
+
+  function computePelvisCmd(ctx: BehaviourContext): void {
+    const dt = ctx.dt;
+    // horizontal: follow the measured pelvis (balance comes from the feed-forward forces), with a
+    // light pull toward the reference while standing
+    let px = P[0]!, pz = P[2]!;
+    if (v.mode === MODE_STAND || v.mode === MODE_SHIFT) {
+      let ex = (copDes[0]! - xi[0]!) * -BALANCE_B_TUNING.pdFollow, ez = (copDes[1]! - xi[1]!) * -BALANCE_B_TUNING.pdFollow;
+      const el = Math.sqrt(ex * ex + ez * ez);
+      if (el > 0.03) { ex *= 0.03 / el; ez *= 0.03 / el; }
+      px += ex; pz += ez;
+    }
+    pelvisCmd[0] = px; pelvisCmd[2] = pz;
+    computeQdes();
+    const knee = (params.kneeBend * Math.PI) / 180 + 0.1 * v.desperation + 0.08 * (1 - v.weakness);
+    const span = legSpan(knee);
+    let hipY = Infinity;
+    for (let k = 0; k < 2; k++) {
+      if (stance[k] !== 1) continue;
+      ik[k]!.hipWorld(pelvisCmd, 0, Qdes, 0, hipW, 0);
+      const ax = planted[3 * k]! - footFwd[2 * k]! * ankleBack, az = planted[3 * k + 2]! - footFwd[2 * k + 1]! * ankleBack;
+      const dh2 = (hipW[0]! - ax) ** 2 + (hipW[2]! - az) ** 2;
+      const y = planted[3 * k + 1]! + ankleUp + Math.sqrt(Math.max(0.04, span * span - dh2)) + (pelvisCmd[1]! - hipW[1]!);
+      if (y < hipY) hipY = y;
+    }
+    if (v.mode === MODE_SWING && v.swingHold === 0) {
+      const sw = v.swingSide;
+      ik[sw]!.hipWorld(pelvisCmd, 0, Qdes, 0, hipW, 0);
+      const trem = Math.max(0, v.swingDur - v.swingT);
+      const hx = hipW[0]! + vel[0]! * trem * 0.7, hz = hipW[2]! + vel[2]! * trem * 0.7;
+      const dh2 = (hx - swingTarget[0]!) ** 2 + (hz - swingTarget[2]!) ** 2;
+      const reach = BALANCE_B_TUNING.swingReach * LEG;
+      const y = swingTarget[1]! + ankleUp + Math.sqrt(Math.max(0.04, reach * reach - dh2)) + (pelvisCmd[1]! - hipW[1]!);
+      const s = clamp(v.swingT / v.swingDur, 0, 1);
+      const cur = hipY === Infinity ? y : hipY;
+      if (y < cur) hipY = cur + (y - cur) * smooth01((s - 0.2) / 0.5);
+    }
+    if (hipY === Infinity) hipY = P[1]!;
+    hipY -= 0.03 * v.desperation;
+    let gy = Infinity;
+    for (let k = 0; k < 2; k++) if (stance[k] === 1 && planted[3 * k + 1]! < gy) gy = planted[3 * k + 1]!;
+    if (gy === Infinity) gy = v.groundY;
+    const floor = gy + standPelvisH - (v.mode === MODE_SWING && v.swingHold === 0 ? BALANCE_B_TUNING.maxDropSwing : BALANCE_B_TUNING.maxDrop) - 0.04 * v.desperation;
+    if (hipY < floor) hipY = floor;
+    pelvisCmd[1] = clamp(hipY, P[1]! - (v.mode === MODE_SWING ? 0.03 : 0.04), P[1]! + 0.02);
+    void dt;
+  }
+
+  /** Swing sole reference at normalised time s into out (no side effects). */
+  function swingPoint(s: number, out: Float64Array): void {
+    const sw = v.swingSide, st = 1 - sw;
+    const total = v.swingDur + v.swingHold;
+    // phase timing: rise, (hold), lower
+    let hs: number, bump: number, vs: number;
+    if (v.swingHold > 0) {
+      const t = s * total;
+      const rise = Math.min(0.3, v.swingDur * 0.5);
+      hs = minJerk(clamp(t / total, 0, 1));
+      bump = t < rise ? smooth01(t / rise) : t > total - rise ? 1 - smooth01((t - (total - rise)) / rise) : 1;
+      vs = hs;
+    } else {
+      const sb = clamp(s, 0, 1);
+      hs = minJerk(clamp((sb - 0.08) / 0.82, 0, 1));
+      const pk = 0.42;
+      if (sb < pk) bump = smooth01(sb / pk);
+      else { const u = (sb - pk) / (1 - pk); bump = 1 - u * u * (0.6 + 0.4 * u); }
+      vs = minJerk(clamp((sb - 0.1) / 0.8, 0, 1));
+    }
+    let x = swingStart[0]! + (swingTarget[0]! - swingStart[0]!) * hs;
+    let z = swingStart[2]! + (swingTarget[2]! - swingStart[2]!) * hs;
+    // keep the path clear of the stance leg
+    const sg = sw === 0 ? 1 : -1;
+    const fx = hfx(), fz = hfz(), lx = fz, lz = -fx;
+    const sx = footPos[3 * st]!, sz = footPos[3 * st + 2]!;
+    const lat = ((x - sx) * lx + (z - sz) * lz) * sg;
+    if (lat < PATH_WIDTH && s < 0.97) {
+      const lon = (x - sx) * fx + (z - sz) * fz;
+      if (Math.abs(lon) < 0.32) {
+        const push = (PATH_WIDTH - lat) * (1 - smooth01((Math.abs(lon) - 0.2) / 0.12));
+        x += sg * lx * push; z += sg * lz * push;
+      }
+    }
+    let y = swingStart[1]! + (swingTarget[1]! - swingStart[1]!) * vs + v.swingHeight * bump;
+    if (v.air) { if (s > 1) y = swingTarget[1]!; }
+    else if (s > 1) y = swingTarget[1]! - Math.min(0.05, (s - 1) * total * 0.4);
+    else if (s > 0.88) y -= (s - 0.88) * 0.08;
+    out[0] = x; out[1] = y; out[2] = z;
+  }
+
+  function writeLegs(ctx: BehaviourContext): void {
+    const out = ctx.out;
+    for (let k = 0; k < 2; k++) {
+      const swingNow = v.mode === MODE_SWING && v.swingSide === k;
+      if (!swingNow) {
+        solePt[0] = planted[3 * k]!; solePt[1] = planted[3 * k + 1]!; solePt[2] = planted[3 * k + 2]!;
+        // a planted foot that is not (yet) supporting is pressed down a little
+        if (stance[k] === 1 && contact[k] === 0) solePt[1] = solePt[1]! - 0.015;
+        if (contact[k] === 1) { nrm[0] = footNrm[3 * k]!; nrm[1] = footNrm[3 * k + 1]!; nrm[2] = footNrm[3 * k + 2]!; }
+        else { nrm[0] = 0; nrm[1] = 1; nrm[2] = 0; }
+        fwd[0] = Math.sin(plantedYaw[k]!); fwd[1] = 0; fwd[2] = Math.cos(plantedYaw[k]!);
+        footRotation(nrm, 0, fwd, 0, mat, footQ, 0);
+        kneeDir[0] = fwd[0]!; kneeDir[1] = 0; kneeDir[2] = fwd[2]!;
+        if (stance[k] === 1 && contact[k] === 0 && airF[k]! > 6) {
+          // knocked off the ground: hold it under the hip until re-planted
+          ik[k]!.solve(P, 0, Q, 0, solePt, 0, footQ, 0, kneeDir, 0, out.pose);
+        } else {
+          ik[k]!.solve(pelvisCmd, 0, Qdes, 0, solePt, 0, footQ, 0, kneeDir, 0, out.pose);
+        }
+      } else {
+        const total = v.swingDur + v.swingHold;
+        const s = v.swingT / total;
+        const ds = ctx.dt / total;
+        swingPoint(s, swingRef);
+        const sl = s + params.swingLead / total;
+        swingPoint(sl, swingCmd);
+        // outer loop on the sole position: command past the reference by part of the tracking error
+        if (s < 0.95) {
+          const kc = BALANCE_B_TUNING.swingOuter;
+          let ex = (swingRef[0]! - footPos[3 * k]!) * kc, ey = (swingRef[1]! - footPos[3 * k + 1]!) * kc, ez = (swingRef[2]! - footPos[3 * k + 2]!) * kc;
+          const el = Math.sqrt(ex * ex + ey * ey + ez * ez);
+          if (el > 0.05) { ex *= 0.05 / el; ey *= 0.05 / el; ez *= 0.05 / el; }
+          swingCmd[0] = swingCmd[0]! + ex; swingCmd[1] = swingCmd[1]! + ey; swingCmd[2] = swingCmd[2]! + ez;
+        }
+        // desired sole acceleration (for the inertial feed-forward), from the un-led reference
+        swingPoint(s + ds, solePt);
+        swingPoint(Math.max(0, s - ds), hipW);
+        const idt2 = 1 / (ctx.dt * ctx.dt);
+        for (let i = 0; i < 3; i++) swingAcc[i] = s > 1 ? 0 : (solePt[i]! - 2 * swingRef[i]! + hipW[i]!) * idt2;
+        // orientation: yaw interpolated, toes up mid-swing, flat on the target normal at landing
+        const sb = clamp(sl, 0, 1);
+        const yaw = v.startYaw + wrapPi(v.targetYaw - v.startYaw) * minJerk(sb);
+        const fx = Math.sin(yaw), fz = Math.cos(yaw);
+        const pitch = v.swingHold > 0 ? 0 : 0.15 * Math.sin(Math.PI * sb) * (1 - sb);
+        const nb = smooth01((sb - 0.5) / 0.4);
+        nrm[0] = swingNormal[0]! * nb - fx * pitch; nrm[1] = 1 - nb + swingNormal[1]! * nb; nrm[2] = swingNormal[2]! * nb - fz * pitch;
+        fwd[0] = fx; fwd[1] = pitch; fwd[2] = fz;
+        footRotation(nrm, 0, fwd, 0, mat, footQ, 0);
+        kneeDir[0] = fx; kneeDir[1] = 0; kneeDir[2] = fz;
+        const hl = BALANCE_B_TUNING.hipLeadExtra;
+        if (hl > 0 && s < 1) {
+          // the hip drives the whole leg and lags the knee: give it extra lead (solve twice, keep its hip)
+          swingPoint(sl + hl / total, hipW);
+          swingPoint(sl, solePt);
+          hipW[0] = swingCmd[0]! + hipW[0]! - solePt[0]!; hipW[1] = swingCmd[1]! + hipW[1]! - solePt[1]!; hipW[2] = swingCmd[2]! + hipW[2]! - solePt[2]!;
+          ik[k]!.solve(P, 0, Q, 0, hipW, 0, footQ, 0, kneeDir, 0, out.pose);
+          const o = 4 * ik[k]!.hipJoint;
+          hipQ[0] = out.pose[o]!; hipQ[1] = out.pose[o + 1]!; hipQ[2] = out.pose[o + 2]!; hipQ[3] = out.pose[o + 3]!;
+          ik[k]!.solve(P, 0, Q, 0, swingCmd, 0, footQ, 0, kneeDir, 0, out.pose);
+          out.pose[o] = hipQ[0]!; out.pose[o + 1] = hipQ[1]!; out.pose[o + 2] = hipQ[2]!; out.pose[o + 3] = hipQ[3]!;
+        } else {
+          ik[k]!.solve(P, 0, Q, 0, swingCmd, 0, footQ, 0, kneeDir, 0, out.pose);
+        }
+      }
+    }
+    for (let i = 0; i < 6; i++) out.poseWeight[legJ[i]!] = 1;
+  }
+
+  function writeTrunk(ctx: BehaviourContext): void {
+    const out = ctx.out;
+    const fx = hfx(), fz = hfz();
+    const fl = (lean[0]! * fx + lean[1]! * fz) * 0.5;
+    const ll = (lean[0]! * fz - lean[1]! * fx) * 0.5;
+    spineDofs[0] = fl * 0.5; spineDofs[1] = ll * 0.5; spineDofs[2] = 0;
+    setJointDofs(rig, out.pose, lumbar, spineDofs);
+    setJointDofs(rig, out.pose, thoracic, spineDofs);
+    out.poseWeight[lumbar] = 1; out.poseWeight[thoracic] = 1;
+    headDofs[0] = -fl * 0.6; headDofs[1] = -ll * 0.6; headDofs[2] = 0;
+    setJointDofs(rig, out.pose, neck, headDofs);
+    headDofs[0] = -fl * 0.4; headDofs[1] = -ll * 0.4;
+    setJointDofs(rig, out.pose, head, headDofs);
+    out.poseWeight[neck] = 1; out.poseWeight[head] = 1;
+  }
+
+  function writeArms(ctx: BehaviourContext): void {
+    const out = ctx.out;
+    const t = params.armTone;
+    for (let i = 0; i < armJoints.length; i++) {
+      const j = armJoints[i]!;
+      const o = 4 * j;
+      out.pose[o] = relaxed[o]!; out.pose[o + 1] = relaxed[o + 1]!; out.pose[o + 2] = relaxed[o + 2]!; out.pose[o + 3] = relaxed[o + 3]!;
+      out.poseWeight[j] = 1;
+      out.tone[j] = t;
+      out.toneWeight[j] = 1;
+      out.dampingRatio[j] = 1.1;
+    }
+    out.tone[neck] = Math.max(t, 0.8); out.toneWeight[neck] = 1; out.dampingRatio[neck] = 1.2;
+    out.tone[head] = Math.max(t, 0.8); out.toneWeight[head] = 1; out.dampingRatio[head] = 1.2;
+  }
+
+  function writeTones(ctx: BehaviourContext): void {
+    const out = ctx.out;
+    const T = BALANCE_B_TUNING;
+    const sc = 0.35 + 0.65 * v.weakness;
+    const torque = params.legStrength * (0.45 + 0.55 * params.strength);
+    for (let k = 0; k < 2; k++) {
+      const swingNow = v.mode === MODE_SWING && v.swingSide === k;
+      const g = ik[k]!;
+      const hip = g.hipJoint, knee = g.kneeJoint, ankle = g.ankleJoint;
+      if (swingNow) {
+        const tone = clamp(params.swingStiffness * sc * (0.6 + 0.4 * v.legDecay), 0, TONE_MAX);
+        const s = v.swingT / (v.swingDur + v.swingHold);
+        const z = T.swingZeta + (T.landZeta - T.swingZeta) * smooth01((s - 0.7) / 0.25);
+        out.tone[hip] = tone; out.tone[knee] = tone * T.swingKnee; out.tone[ankle] = tone * T.swingAnkle;
+        out.dampingRatio[hip] = z; out.dampingRatio[knee] = z; out.dampingRatio[ankle] = 1;
+      } else {
+        const tone = clamp(params.legStiffness * sc * v.legDecay, 0, TONE_MAX);
+        out.tone[hip] = tone; out.tone[knee] = tone; out.tone[ankle] = tone * T.ankleTone;
+        const pl = contact[k] === 1 ? 1 : 0;
+        out.dampingRatio[hip] = 1 + (T.stanceZetaHip - 1) * pl;
+        out.dampingRatio[knee] = 1 + (T.stanceZetaKnee - 1) * pl;
+        out.dampingRatio[ankle] = 1 + (T.stanceZetaAnkle - 1) * pl;
+      }
+      out.toneWeight[hip] = 1; out.toneWeight[knee] = 1; out.toneWeight[ankle] = 1;
+      out.torqueScale[hip] = torque; out.torqueScale[knee] = torque; out.torqueScale[ankle] = torque;
+    }
+    const tt = clamp(params.trunkStiffness * (0.4 + 0.6 * v.weakness) * (0.7 + 0.3 * v.legDecay), 0, TONE_MAX);
+    out.tone[lumbar] = tt; out.tone[thoracic] = tt;
+    out.toneWeight[lumbar] = 1; out.toneWeight[thoracic] = 1;
+    out.dampingRatio[lumbar] = 1.4; out.dampingRatio[thoracic] = 1.4;
+  }
+
+  function writeFail(ctx: BehaviourContext): void {
+    const out = ctx.out;
+    v.failT += ctx.dt;
+    const a = smooth01(v.failT / params.failRampTime);
+    for (let j = 0; j < J; j++) {
+      const r = rig.jointRegion[j];
+      if (r !== 'leg_l' && r !== 'leg_r' && r !== 'spine') continue;
+      const o = 4 * j;
+      out.pose[o] = failPose[o]!; out.pose[o + 1] = failPose[o + 1]!; out.pose[o + 2] = failPose[o + 2]!; out.pose[o + 3] = failPose[o + 3]!;
+      out.poseWeight[j] = 1;
+      out.tone[j] = failTone0[j]! + (params.failTone - failTone0[j]!) * a;
+      out.toneWeight[j] = 1;
+      out.dampingRatio[j] = 1.2;
+    }
+    out.poseWeight[neck] = 1; out.poseWeight[head] = 1;
+    // fading gravity support of the trunk and head while going down (no rigid plank, no instant ragdoll)
+    tq.clear();
+    const g = (1 - a) * params.feedForward;
+    if (g > 0) {
+      tq.addGravity(kin, lumbar, g * 0.5);
+      tq.addGravity(kin, thoracic, g * 0.5);
+      tq.addGravity(kin, neck, g);
+      tq.addGravity(kin, head, g);
+      for (let j = 0; j < J; j++) tqLimit[j] = rig.jointMaxTorque[j]! * 0.5;
+      tq.emit(out.assists, tqLimit);
+    }
+  }
+
+  function updateDebug(): void {
+    debug.mode = v.mode;
+    debug.swingSide = v.swingSide;
+    debug.swingPhase = v.mode === MODE_SWING ? v.swingT / (v.swingDur + v.swingHold) : v.mode === MODE_SHIFT ? -v.shiftT : 0;
+    debug.recoverySteps = v.recoverySteps;
+    debug.totalSteps = v.totalSteps;
+    debug.desperation = v.desperation;
+    debug.legDecay = v.legDecay;
+    debug.disturbed = v.disturbed;
+    debug.closing = v.closing;
+    debug.failReason = failReason;
+    debug.weakness = v.weakness;
+    debug.ffClamp = tq.lastClamp;
+    debug.ffTorque = v.ffSum;
+  }
+
+  const ctrl: BalanceBController = {
+    debug,
+    requestStep(r) {
+      if (v.mode !== MODE_STAND || v.mode as number === MODE_FAIL) return false;
+      req.foot = r.foot; req.x = r.x; req.z = r.z; req.duration = r.duration; req.height = r.height; req.hold = r.hold; req.noShift = r.noShift; req.air = !!r.air; req.y = r.y ?? 0;
+      reqPending = true;
+      return true;
+    },
+    onStart(ctx) {
+      readState(ctx);
+      for (let k = 0; k < 2; k++) {
+        stance[k] = 1;
+        planted[3 * k] = footPos[3 * k]!; planted[3 * k + 1] = footPos[3 * k + 1]!; planted[3 * k + 2] = footPos[3 * k + 2]!;
+        plantedYaw[k] = Math.atan2(footFwd[2 * k]!, footFwd[2 * k + 1]!);
+      }
+      v.heading = ctx.sensors.heading;
+      v.mode = MODE_STAND;
+      noiseX = new SmoothNoise(ctx.rng.fork(1), 0.25, params.swayAmplitude);
+      noiseZ = new SmoothNoise(ctx.rng.fork(2), 0.2, params.swayAmplitude * 1.3);
+      lastPose.set(ctx.below.pose);
+      lastTone.set(ctx.below.tone);
+      v.pelvisCmdY = P[1]!;
+      v.started = true;
+    },
+    update(ctx): BehaviourStatus {
+      if (!v.started) ctrl.onStart!(ctx);
+      v.time = ctx.time;
+      readState(ctx);
+      computeWeakness(ctx);
+      footEvents(ctx);
+      if (v.mode !== MODE_FAIL) checkGiveUp(ctx);
+      if (v.mode === MODE_STAND) standLogic(ctx);
+      else if (v.mode === MODE_SHIFT) shiftLogic(ctx);
+      else if (v.mode === MODE_SWING) swingLogic(ctx);
+      if (v.mode !== MODE_FAIL) {
+        buildSupport();
+        computeCop(ctx.dt);
+        computeLean(ctx.dt);
+        computePelvisCmd(ctx);
+        writeLegs(ctx);
+        writeTrunk(ctx);
+        writeTones(ctx);
+        feedForward(ctx);
+        writeArms(ctx);
+        lastPose.set(ctx.out.pose);
+        lastTone.set(ctx.out.tone);
+      } else {
+        writeFail(ctx);
+        writeArms(ctx);
+      }
+      updateDebug();
+      if (v.mode === MODE_FAIL && v.failT >= params.failRampTime - 1e-9) return 'failed';
+      return 'running';
+    },
+  };
+  return ctrl;
+}
+
+const RECOVERED = Object.freeze({});

@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Active ragdoll sandbox</title>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <div id="banner" hidden></div>
+
+    <div id="panel">
+      <h1>Active ragdoll sandbox</h1>
+
+      <table id="hud">
+        <tr><td>world</td><td id="hud-source">real (src/world)</td></tr>
+        <tr><td>characters / bodies</td><td id="hud-counts">-</td></tr>
+        <tr><td>sim time</td><td id="hud-time">-</td></tr>
+        <tr><td>step() mean</td><td id="hud-step">-</td></tr>
+        <tr><td>render FPS</td><td id="hud-fps">-</td></tr>
+      </table>
+      <div class="row" hidden>
+        <label for="sel-char">Selected</label>
+        <select id="sel-char"></select>
+      </div>
+      <pre id="hud-sensors" class="mono"></pre>
+      <pre id="hud-timings" class="mono"></pre>
+      <pre id="hud-diag" class="mono"></pre>
+      <canvas id="strip" width="300" height="92" title="last 10 s: stability margin, COM speed, COM height, assist force"></canvas>
+      <pre id="hud-events" class="mono"></pre>
+      <h2>Behaviours</h2>
+      <div id="layers"></div>
+      <div class="row wrap">
+        <select id="sel-behaviour"></select>
+        <button id="btn-start-beh">Start</button>
+        <button id="btn-stop-all">Stop all</button>
+      </div>
+      <div id="params"></div>
+
+      <div class="row">
+        <button id="btn-pause" title="Space">Pause</button>
+        <button id="btn-step" title=".">Step</button>
+        <button id="btn-reset" title="R">Reset</button>
+      </div>
+      <div class="row">
+        <label for="sel-speed">Speed</label>
+        <select id="sel-speed">
+          <option value="1">1x</option>
+          <option value="0.5">0.5x</option>
+          <option value="0.25">0.25x</option>
+          <option value="0.1">0.1x</option>
+        </select>
+        <label class="inline"><input type="checkbox" id="chk-follow" /> Follow (F)</label>
+      </div>
+      <div class="row">
+        <label for="rng-impulse">Impulse</label>
+        <input type="range" id="rng-impulse" min="1" max="300" step="1" value="40" />
+        <span id="val-impulse">40</span><span class="unit">N&middot;s</span>
+      </div>
+      <div class="row">
+        <label for="rng-force">Hold force</label>
+        <input type="range" id="rng-force" min="10" max="400" step="5" value="120" />
+        <span id="val-force">120</span><span class="unit">N</span>
+      </div>
+      <div class="row">
+        <label for="sel-terrain">Terrain</label>
+        <select id="sel-terrain"></select>
+      </div>
+      <div class="row">
+        <label for="sel-balance">Balance</label>
+        <select id="sel-balance" title="balance implementation: A = bodyBalance, B = bodyBalanceB, off = none (reloads)">
+          <option value="A">A (bodyBalance)</option>
+          <option value="B">B (bodyBalanceB)</option>
+          <option value="0">off</option>
+        </select>
+      </div>
+      <div class="row">
+        <label for="rng-tone">Tone</label>
+        <input type="range" id="rng-tone" min="0" max="2" step="0.05" value="1" />
+        <span id="val-tone">1.00</span>
+      </div>
+      <div class="row">
+        <label class="inline"><input type="checkbox" id="chk-pin" /> Pin pelvis</label>
+      </div>
+      <div class="row wrap">
+        <label class="inline"><input type="checkbox" id="chk-ov-com" checked /> COM</label>
+        <label class="inline"><input type="checkbox" id="chk-ov-capture" checked /> Capture pt</label>
+        <label class="inline"><input type="checkbox" id="chk-ov-support" checked /> Support</label>
+        <label class="inline"><input type="checkbox" id="chk-ov-feet" checked /> Feet</label>
+      </div>
+      <div class="row wrap">
+        <button id="btn-record">Record</button>
+        <span id="rec-actions" hidden>
+          <button id="btn-rec-replay">Replay</button>
+          <button id="btn-rec-download">Download .rec</button>
+        </span>
+        <span id="rec-note" class="unit"></span>
+      </div>
+      <div class="row wrap">
+        <label for="sel-scenario">Scenario</label>
+        <select id="sel-scenario"></select>
+        <input type="number" id="inp-seed" value="1" min="1" step="1" title="seed" />
+        <button id="btn-run">Run</button>
+        <span id="run-status" class="unit"></span>
+      </div>
+      <p class="hint">Click a body to shoot it along the view ray; press on a body and drag to aim (arrow), release to push; hold Shift for a sustained force while the button is down. Drag elsewhere to orbit, right-drag to pan, wheel to zoom.<br />
+        Space pause &middot; . step &middot; R reset &middot; F follow &middot; drop a .rec file to replay it<br />
+        Tone 0 = muscles off (a 2 N&middot;s chest nudge is added: a symmetric limp body can balance).</p>
+    </div>
+
+    <!-- Replay mode (shown instead of #panel when a .rec file is loaded) -->
+    <div id="replay-panel" hidden>
+      <h1 id="rp-title">Replay</h1>
+      <table id="rp-info">
+        <tr><td>file</td><td id="rp-file">-</td></tr>
+        <tr><td>seed</td><td id="rp-seed">-</td></tr>
+        <tr><td>length</td><td id="rp-len">-</td></tr>
+        <tr><td>bodies</td><td id="rp-bodies">-</td></tr>
+        <tr><td>events</td><td id="rp-events">-</td></tr>
+        <tr><td>posture</td><td id="rp-posture">-</td></tr>
+      </table>
+      <div class="row">
+        <label for="rp-track">Chart</label>
+        <select id="rp-track"></select>
+      </div>
+      <canvas id="rp-chart"></canvas>
+      <pre id="rp-meta" class="mono"></pre>
+      <ul id="rp-checks"></ul>
+      <ul id="rp-eventlist"></ul>
+      <div class="row">
+        <label class="inline"><input type="checkbox" id="rp-follow" checked /> Follow (F)</label>
+        <button id="rp-live">Back to live</button>
+      </div>
+      <p class="hint">Space play/pause &middot; &larr; &rarr; step (Shift: 10) &middot; Home/End &middot; R restart<br />
+        1-4 speed (1x, 0.5x, 0.25x, 0.1x) &middot; F follow &middot; drop a .rec file to load another</p>
+    </div>
+    <div id="replay-bar" hidden>
+      <div class="row">
+        <button id="rp-prev" title="Left arrow">&lt; Step</button>
+        <button id="rp-play" title="Space">Play</button>
+        <button id="rp-next" title="Right arrow">Step &gt;</button>
+        <select id="rp-speed">
+          <option value="1">1x</option>
+          <option value="0.5">0.5x</option>
+          <option value="0.25">0.25x</option>
+          <option value="0.1">0.1x</option>
+        </select>
+        <span id="rp-time">-</span>
+        <span id="rp-step">-</span>
+      </div>
+      <canvas id="rp-timeline"></canvas>
+    </div>
+    <div id="drop-overlay" hidden>Drop a .rec file to replay it</div>
+
+    <div id="tooltip" hidden></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

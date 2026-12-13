@@ -1,0 +1,18 @@
+import { Session } from 'node:inspector/promises';
+import { createBehaviourStack, createRng } from '../../../src/behaviours/index.js';
+import { buildRig, neutralSensors, noWorld, DT } from '../fixtures.js';
+const v = process.argv[2]!;
+const mod = await import(`./b${v}.ts`);
+const rig = buildRig();
+const s = createBehaviourStack(rig, createRng(30));
+s.start(mod[`breathe${v}`], {}, {});
+const sens = neutralSensors(rig);
+const run = (n: number) => { for (let i = 0; i < n; i++) s.update(sens, noWorld, 12.5, DT); };
+run(6000);
+const ses = new Session(); ses.connect();
+await ses.post('HeapProfiler.startSampling', { samplingInterval: 16, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
+run(20000);
+const { profile } = await ses.post('HeapProfiler.stopSampling') as any;
+let tot = 0; const walk = (n: any, inB: boolean) => { const b = inB || /_scratch\/b[A-E]\.ts|upperBody|signals|anatomy|pose/.test(n.callFrame.url); if (b) tot += n.selfSize; for (const c of n.children) walk(c, b); };
+walk(profile.head, false);
+console.log(v, (tot / 20000).toFixed(1), 'B/update in behaviour code');

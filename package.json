@@ -1,0 +1,30 @@
+{
+  "name": "active-ragdoll",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Physically simulated, behaviour-driven humanoid characters for browser games (working name).",
+  "type": "module",
+  "scripts": {
+    "dev": "vite sandbox --port 5173",
+    "build:sandbox": "vite build sandbox",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "spike:report": "tsx scripts/spike-report.ts",
+    "core:report": "tsx scripts/core-report.ts",
+    "scenarios": "tsx scripts/run-scenarios.ts",
+    "phase2:report": "tsx scripts/phase2-report.ts",
+    "phase2:compare": "tsx scripts/phase2-compare.ts"
+  },
+  "dependencies": {
+    "jolt-physics": "1.1.2"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/three": "^0.187.0",
+    "three": "^0.187.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2"
+  }
+}

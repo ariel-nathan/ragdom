@@ -1,0 +1,643 @@
+/**
+ * The phase 2 judge: measures what happened in a recording, without any knowledge of how the
+ * balance controller works. Inputs are poses, sensor tracks and behaviour events only.
+ *
+ * `analyseRun(rec)` returns a `RunAnalysis` (plain data, JSON-safe); scenario `evaluate`
+ * functions turn it into `Check`s with the numbers from `targets.ts`.
+ *
+ * Time conventions: sample i is the state after the (i+1)-th step; times are `i * dt`.
+ * Sensor-based tracks (contacts, margins, speeds) are the sensor frame of the same step,
+ * which the world computes before it integrates: they lag the poses by one frame (1/60 s).
+ *
+ * Meta keys the scenarios write (`Recording.meta`): `tFirst` / `tLast` (first / last
+ * disturbance time, s; 0 when there is none), plus descriptive keys (`p2kind`, `dir`, `J`, `part`...).
+ */
+import { POSE_STRIDE } from '../../../core/types.js';
+import { bodyIndex, barePartName, durationOf } from '../../metrics.js';
+import type { Recording } from '../../types.js';
+import { CLEAN_FALL, MOTION, RECOVERY_COM_SPEED, RECOVERY_HOLD, SANITY, STEP_CLASS } from './targets.js';
+
+// ---- small helpers ------------------------------------------------------------------
+
+const rad2deg = 180 / Math.PI;
+
+function track(rec: Recording, name: string): Float32Array | undefined {
+  const std = (rec.tracks as unknown as Record<string, unknown>)[name];
+  if (std instanceof Float32Array) return std;
+  return rec.tracks.extra[name];
+}
+
+function need(rec: Recording, name: string): Float32Array {
+  const t = track(rec, name);
+  if (!t) throw new Error(`phase2 judge: recording lacks the "${name}" track (run the scenario with phase2Probe)`);
+  return t;
+}
+
+function metaNum(rec: Recording, key: string, fallback: number): number {
+  const v = rec.meta?.[key];
+  return typeof v === 'number' ? v : fallback;
+}
+
+export function percentile(values: readonly number[], p: number): number {
+  if (values.length === 0) return Number.NaN;
+  const s = [...values].sort((a, b) => a - b);
+  const idx = Math.min(s.length - 1, Math.max(0, Math.ceil((p / 100) * s.length) - 1));
+  return s[idx]!;
+}
+
+// ---- geometry: segment distance for the leg-leg proxy ------------------------------------
+
+type V3 = readonly [number, number, number];
+
+/** Closest distance between segments p1-q1 and p2-q2. */
+export function segmentDistance(p1: V3, q1: V3, p2: V3, q2: V3): number {
+  const d1: V3 = [q1[0] - p1[0], q1[1] - p1[1], q1[2] - p1[2]];
+  const d2: V3 = [q2[0] - p2[0], q2[1] - p2[1], q2[2] - p2[2]];
+  const r: V3 = [p1[0] - p2[0], p1[1] - p2[1], p1[2] - p2[2]];
+  const dot = (a: V3, b: V3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const a = dot(d1, d1);
+  const e = dot(d2, d2);
+  const f = dot(d2, r);
+  const clamp = (x: number): number => Math.min(1, Math.max(0, x));
+  let s: number;
+  let t: number;
+  if (a <= 1e-12 && e <= 1e-12) {
+    s = 0;
+    t = 0;
+  } else if (a <= 1e-12) {
+    s = 0;
+    t = clamp(f / e);
+  } else {
+    const c = dot(d1, r);
+    if (e <= 1e-12) {
+      t = 0;
+      s = clamp(-c / a);
+    } else {
+      const b = dot(d1, d2);
+      const denom = a * e - b * b;
+      s = denom > 1e-12 ? clamp((b * f - c * e) / denom) : 0;
+      t = (b * s + f) / e;
+      if (t < 0) {
+        t = 0;
+        s = clamp(-c / a);
+      } else if (t > 1) {
+        t = 1;
+        s = clamp((b - c) / a);
+      }
+    }
+  }
+  const c1: V3 = [p1[0] + d1[0] * s, p1[1] + d1[1] * s, p1[2] + d1[2] * s];
+  const c2: V3 = [p2[0] + d2[0] * t, p2[1] + d2[1] * t, p2[2] + d2[2] * t];
+  return Math.hypot(c1[0] - c2[0], c1[1] - c2[1], c1[2] - c2[2]);
+}
+
+interface Capsule {
+  readonly index: number;
+  readonly half: V3; // half segment vector in local space
+  readonly radius: number;
+}
+
+/** Capsule proxy of a body: capsules exactly, boxes as a rounded segment along their longest axis, spheres as points. */
+function capsuleOf(rec: Recording, index: number): Capsule | undefined {
+  const sh = rec.bodies[index]?.shape;
+  if (!sh) return undefined;
+  if (sh.kind === 'capsule') return { index, half: [0, sh.halfHeight, 0], radius: sh.radius };
+  if (sh.kind === 'sphere') return { index, half: [0, 0, 0], radius: sh.radius };
+  if (sh.kind === 'box') {
+    const h = sh.halfExtents;
+    const axis = h[0] >= h[1] && h[0] >= h[2] ? 0 : h[1] >= h[2] ? 1 : 2;
+    const others = [0, 1, 2].filter((k) => k !== axis).map((k) => h[k]!);
+    const r = Math.max(...others);
+    const half: [number, number, number] = [0, 0, 0];
+    half[axis] = Math.max(0, h[axis]! - r);
+    return { index, half, radius: r };
+  }
+  return undefined;
+}
+
+function rotate(q: readonly [number, number, number, number], v: V3): V3 {
+  const [x, y, z, w] = q;
+  const tx = 2 * (y * v[2] - z * v[1]);
+  const ty = 2 * (z * v[0] - x * v[2]);
+  const tz = 2 * (x * v[1] - y * v[0]);
+  return [v[0] + w * tx + (y * tz - z * ty), v[1] + w * ty + (z * tx - x * tz), v[2] + w * tz + (x * ty - y * tx)];
+}
+
+function endpoints(rec: Recording, c: Capsule, i: number): readonly [V3, V3] {
+  const o = (i * rec.bodies.length + c.index) * POSE_STRIDE;
+  const p = rec.poses;
+  const q: [number, number, number, number] = [p[o + 3]!, p[o + 4]!, p[o + 5]!, p[o + 6]!];
+  const h = rotate(q, c.half);
+  const c0: V3 = [p[o]!, p[o + 1]!, p[o + 2]!];
+  return [[c0[0] - h[0], c0[1] - h[1], c0[2] - h[2]], [c0[0] + h[0], c0[1] + h[1], c0[2] + h[2]]];
+}
+
+// ---- analysis ----------------------------------------------------------------------
+
+export interface StepRecordLike {
+  readonly foot: 'l' | 'r';
+  /** Step index of lift-off and touchdown (touchdown -1 when the foot never came down). */
+  readonly liftStep: number;
+  readonly downStep: number;
+  /** Swing duration (s), step length (m, horizontal, lift-off to touchdown position). */
+  readonly swing: number;
+  readonly length: number;
+  /** 'step': counted (air time and clearance reach STEP_CLASS); 'shuffle': the foot moved > 3 cm without that. */
+  readonly kind: 'step' | 'shuffle';
+  /** Longest contiguous time (s) without any real foot contact, and the peak sole clearance (m) of the span. */
+  readonly airTime: number;
+  readonly peakClearance: number;
+  /** Horizontal distance (m) from before the span to after it. */
+  readonly displacement: number;
+  /** Meets the recovery-step quality target (air time and clearance, STEP_CLASS.target). */
+  readonly meetsQuality: boolean;
+}
+
+export type Outcome = 'recovered' | 'fell-clean' | 'fell-unclean' | 'unsettled';
+
+export interface RunAnalysis {
+  readonly scenario: string;
+  readonly seed: number;
+  readonly dt: number;
+  readonly duration: number;
+  readonly tFirst: number;
+  readonly tLast: number;
+  /** Standing pelvis height above the lower foot (m). */
+  readonly standingPelvis: number;
+  readonly outcome: Outcome;
+  /** Human-readable one-liner, e.g. "fell, 0 steps, no balanceLost". */
+  readonly summary: string;
+  readonly recovered: boolean;
+  /** Time (s) at which the first qualifying stable window starts, or NaN. */
+  readonly recoveredAt: number;
+  /** recoveredAt - tLast (s), NaN when not recovered. */
+  readonly recoveryTime: number;
+  /** Time (s) the pelvis first dropped below the fall fraction, or NaN. */
+  readonly fellAt: number;
+  readonly balanceLostAt: number;
+  readonly balanceLostReason: string;
+  readonly balanceRecoveredEvents: number;
+  /** Steps from `step` events (after tFirst) and from foot contacts (independent). */
+  readonly stepsEvents: number;
+  /** Steps counted from the raw foot contact (air time >= 0.1 s and peak clearance >= 2 cm). */
+  readonly stepsContacts: number;
+  /** ... of which meet the quality target (air time >= 0.25 s and clearance >= 4 cm). */
+  readonly stepsQuality: number;
+  /** Foot relocations > 3 cm that do not count as steps. */
+  readonly shuffles: number;
+  readonly steps: readonly StepRecordLike[];
+  readonly phantomSteps: number;
+  readonly unreportedSteps: number;
+  readonly landingErrors: readonly number[];
+  readonly stance: { readonly width: number; readonly foreAft: number; readonly crossed: boolean; readonly valid: boolean };
+  readonly motion: {
+    readonly supportSlideP95: number;
+    readonly stanceCount: number;
+    readonly stepLengthMin: number;
+    readonly stepLengthMax: number;
+    readonly swingMin: number;
+    readonly swingMax: number;
+    /** Smallest air time (s) and peak clearance (m) among counted steps. */
+    readonly airTimeMin: number;
+    readonly clearanceMin: number;
+    readonly legGapMin: number;
+    readonly pelvisVertAccPeak: number;
+    readonly trunkTiltPeakDeg: number;
+    readonly timeToStill: number;
+  };
+  /** Assist budget: NET external wrench when the diagnostics provide it (`assistNet`), else the sums of magnitudes. */
+  readonly assist: { readonly forcePeakFraction: number; readonly forceMeanFraction: number; readonly torquePeak: number; readonly torqueMean: number };
+  readonly assistNet: boolean;
+  /** Sums of assist magnitudes (include internal joint-torque pairs): information, not judged. */
+  readonly assistInternal: { readonly forcePeakFraction: number; readonly forceMeanFraction: number; readonly torquePeak: number; readonly torqueMean: number };
+  readonly behavioursMsMean: number;
+  readonly bodyWeightN: number;
+  /** Largest part speed (m/s) and the speed bound applied for this run's impulse. */
+  readonly maxPartSpeed: number;
+}
+
+/** Position (x, y, z) of body `index` at sample `i`. */
+function pos(rec: Recording, index: number, i: number): V3 {
+  const o = (i * rec.bodies.length + index) * POSE_STRIDE;
+  return [rec.poses[o]!, rec.poses[o + 1]!, rec.poses[o + 2]!];
+}
+
+/** Total character-0 weight (N) from recorded masses. */
+export function bodyWeight(rec: Recording): number {
+  let m = 0;
+  for (const b of rec.bodies) if (b.role === 'character' && b.character === 0) m += b.mass;
+  return m * 9.81;
+}
+
+/** Mass (kg) of a character-0 part by (bare) name, NaN if unknown. */
+export function partMass(rec: Recording, part: string): number {
+  for (const b of rec.bodies) if (b.role === 'character' && b.character === 0 && barePartName(b.name) === part) return b.mass;
+  return Number.NaN;
+}
+
+/** Speed bound (m/s) for an impulse `J` on `part`: max(base, factor * J / mass) (a raw 60 N·s on a 0.46 kg hand legitimately gives 130 m/s). */
+export function speedBound(rec: Recording, part: string | undefined, impulse: number, base: number = SANITY.maxPartSpeed): number {
+  if (!part || !(impulse > 0)) return base;
+  const m = partMass(rec, part);
+  return Number.isFinite(m) && m > 0 ? Math.max(base, (SANITY.speedFactor * impulse) / m) : base;
+}
+
+/**
+ * Independent step detection from the raw foot contact (`footTouch*`, falling back to the supporting flag for old
+ * recordings), the sole clearance and the foot pose. See STEP_CLASS for the definitions. Returns counted steps and shuffles.
+ */
+export function detectContactSteps(rec: Recording, from: number, footIndex: { l: number; r: number }): StepRecordLike[] {
+  const out: StepRecordLike[] = [];
+  const n = rec.steps;
+  const dt = rec.dt;
+  const C = STEP_CLASS;
+  for (const foot of ['l', 'r'] as const) {
+    const L = foot === 'l';
+    const touch = track(rec, L ? 'footTouchL' : 'footTouchR') ?? need(rec, L ? 'footContactL' : 'footContactR');
+    const clear = track(rec, L ? 'footClearL' : 'footClearR');
+    const fi = footIndex[foot];
+    const air = new Uint8Array(n);
+    const active = new Uint8Array(n);
+    for (let i = Math.max(1, from); i < n; i++) {
+      air[i] = touch[i]! < 0.5 ? 1 : 0;
+      const p = pos(rec, fi, i);
+      const q = pos(rec, fi, i - 1);
+      active[i] = air[i] || Math.hypot(p[0] - q[0], p[2] - q[2]) / dt > C.moveSpeed ? 1 : 0;
+    }
+    let i = Math.max(1, from);
+    while (i < n) {
+      if (!active[i]) {
+        i++;
+        continue;
+      }
+      const s0 = i;
+      let e = i;
+      let k = i + 1;
+      while (k < n) {
+        if (active[k]) {
+          e = k;
+          k++;
+        } else {
+          let next = -1;
+          for (let g = k; g <= Math.min(n - 1, k + C.mergeFrames - 1); g++) if (active[g]) { next = g; break; }
+          if (next < 0) break;
+          k = next;
+        }
+      }
+      i = e + 1;
+      // evaluate the span [s0, e]
+      let run = 0;
+      let longest = 0;
+      let peak = 0;
+      const y0 = pos(rec, fi, s0 - 1)[1];
+      for (let j = s0; j <= e; j++) {
+        run = air[j] ? run + 1 : 0;
+        if (run > longest) longest = run;
+        const c = clear ? clear[j]! : pos(rec, fi, j)[1] - y0;
+        if (Number.isFinite(c) && c > peak) peak = c;
+      }
+      const down = e + 1 < n ? e + 1 : -1;
+      const p0 = pos(rec, fi, s0 - 1);
+      const p1 = pos(rec, fi, down >= 0 ? down : n - 1);
+      const displacement = Math.hypot(p1[0] - p0[0], p1[2] - p0[2]);
+      const airTime = longest * dt;
+      const counted = airTime >= C.airTime - 1e-9 && peak >= C.clearance;
+      if (!counted && displacement <= C.shuffleDistance) continue; // jitter
+      out.push({
+        foot,
+        liftStep: s0,
+        downStep: down,
+        swing: down >= 0 ? (counted ? airTime : (e - s0 + 1) * dt) : Number.NaN,
+        length: down >= 0 ? displacement : Number.NaN,
+        kind: counted ? 'step' : 'shuffle',
+        airTime,
+        peakClearance: peak,
+        displacement,
+        meetsQuality: counted && airTime >= C.target.airTime - 1e-9 && peak >= C.target.clearance,
+      });
+    }
+  }
+  return out.sort((a, b) => a.liftStep - b.liftStep);
+}
+
+interface BalanceEvent {
+  readonly step: number;
+  readonly type: string;
+  readonly data?: Readonly<Record<string, number | string | boolean>>;
+}
+
+function balanceEvents(rec: Recording): BalanceEvent[] {
+  return rec.events.filter((e) => e.source.startsWith('char0:') && /balance/i.test(e.source)).map((e) => ({ step: e.step, type: e.type, data: e.data }));
+}
+
+/** Analyse a recording of a phase 2 scenario. Throws when the probe tracks are missing. */
+export function analyseRun(rec: Recording): RunAnalysis {
+  const n = rec.steps;
+  const dt = rec.dt;
+  const tFirst = metaNum(rec, 'tFirst', 0);
+  const tLast = metaNum(rec, 'tLast', tFirst);
+  const iFirst = Math.max(0, Math.round(tFirst / dt));
+  const iLast = Math.max(0, Math.round(tLast / dt));
+  const pelvisI = bodyIndex(rec, 'pelvis');
+  const footI = { l: bodyIndex(rec, 'foot_l'), r: bodyIndex(rec, 'foot_r') };
+  const contactL = need(rec, 'footContactL');
+  const contactR = need(rec, 'footContactR');
+  const facX = need(rec, 'facingX');
+  const facZ = need(rec, 'facingZ');
+  const comSpeed = rec.tracks.comSpeed;
+  const margin = rec.tracks.stabilityMargin;
+  const weight = bodyWeight(rec);
+
+  // standing pelvis height above the lower foot, before the first disturbance
+  const pelvisAbove = new Float32Array(n);
+  for (let i = 0; i < n; i++) pelvisAbove[i] = pos(rec, pelvisI, i)[1] - Math.min(pos(rec, footI.l, i)[1], pos(rec, footI.r, i)[1]);
+  const refEnd = tFirst > 0.5 ? iFirst : Math.min(n, Math.round(0.5 / dt));
+  const refStart = Math.max(0, tFirst > 0.5 ? iFirst - Math.round(0.5 / dt) : 0);
+  const refVals: number[] = [];
+  for (let i = refStart; i < Math.max(refStart + 1, refEnd); i++) if (i < n) refVals.push(pelvisAbove[i]!);
+  const standingPelvis = percentile(refVals, 50);
+
+  // events
+  const ev = balanceEvents(rec);
+  const stepEvents = ev.filter((e) => e.type === 'step' && e.step >= iFirst);
+  const downEvents = ev.filter((e) => e.type === 'footDown' && e.step >= iFirst);
+  const lost = ev.find((e) => e.type === 'balanceLost');
+  const balanceLostAt = lost ? lost.step * dt : Number.NaN;
+  const balanceLostReason = lost?.data?.reason !== undefined ? String(lost.data.reason) : '';
+  const balanceRecoveredEvents = ev.filter((e) => e.type === 'balanceRecovered').length;
+
+  // independent steps from contacts
+  const allContactSteps = detectContactSteps(rec, iFirst, footI);
+
+  // Once the pelvis is falling, feet leaving the ground is the fall, not stepping.
+  const fallStart = (() => {
+    for (let i = iFirst; i < n; i++) if (pelvisAbove[i]! < CLEAN_FALL.pelvisFraction * standingPelvis) return i;
+    return -1;
+  })();
+  const contactSteps = fallStart >= 0 ? allContactSteps.filter((s) => s.liftStep < fallStart) : allContactSteps;
+
+  // phantom / unreported steps and landing errors
+  let phantom = 0;
+  const landing: number[] = [];
+  const matched = new Set<StepRecordLike>();
+  for (const e of stepEvents) {
+    const foot = e.data?.foot === 'r' ? 'r' : 'l';
+    const win = Math.round(MOTION.eventLiftWindow / dt);
+    const hit = contactSteps.find((s) => s.foot === foot && !matched.has(s) && s.liftStep >= e.step - 3 && s.liftStep <= e.step + win);
+    if (!hit) {
+      phantom++;
+      continue;
+    }
+    matched.add(hit);
+    const tx = e.data?.x;
+    const tz = e.data?.z;
+    if (hit.downStep >= 0 && typeof tx === 'number' && typeof tz === 'number') {
+      const p = pos(rec, footI[foot], hit.downStep);
+      // The foot body origin is the centre of the foot box, i.e. the sole centre horizontally when the foot is flat.
+      landing.push(Math.hypot(p[0] - tx, p[2] - tz));
+    }
+  }
+  const realSteps = contactSteps.filter((s) => s.kind === 'step');
+  const shuffleSteps = contactSteps.filter((s) => s.kind === 'shuffle');
+  const unreported = realSteps.filter((s) => !matched.has(s)).length;
+
+  // stable window
+  const hold = Math.max(1, Math.round(RECOVERY_HOLD / dt));
+  const stable = (i: number): boolean => rec.posture[i] === 'upright' && margin[i]! > 0 && comSpeed[i]! < RECOVERY_COM_SPEED && contactL[i]! > 0.5 && contactR[i]! > 0.5;
+  let recoveredStep = -1;
+  let run = 0;
+  for (let i = iLast; i < n; i++) {
+    run = stable(i) ? run + 1 : 0;
+    if (run >= hold) {
+      recoveredStep = i - hold + 1;
+      break;
+    }
+  }
+  const recovered = recoveredStep >= 0;
+
+  // fall
+  let fellStep = -1;
+  for (let i = iFirst; i < n; i++) {
+    if (pelvisAbove[i]! < CLEAN_FALL.pelvisFraction * standingPelvis) {
+      fellStep = i;
+      break;
+    }
+  }
+
+  // stance over the recovery window (or the last 0.5 s when not recovered)
+  const w0 = recovered ? recoveredStep : Math.max(0, n - hold);
+  const w1 = recovered ? recoveredStep + hold : n;
+  let sw = 0;
+  let sf = 0;
+  let cnt = 0;
+  for (let i = w0; i < w1; i++) {
+    const fl = pos(rec, footI.l, i);
+    const fr = pos(rec, footI.r, i);
+    let fx = facX[i]!;
+    let fz = facZ[i]!;
+    const m = Math.hypot(fx, fz);
+    if (m < 1e-6) {
+      fx = 0;
+      fz = 1;
+    } else {
+      fx /= m;
+      fz /= m;
+    }
+    const dx = fl[0] - fr[0];
+    const dz = fl[2] - fr[2];
+    sw += dx * fz - dz * fx; // lateral: left axis = (fz, -fx)
+    sf += Math.abs(dx * fx + dz * fz);
+    cnt++;
+  }
+  const lateral = cnt > 0 ? sw / cnt : Number.NaN;
+  const stance = { width: Math.abs(lateral), foreAft: cnt > 0 ? sf / cnt : Number.NaN, crossed: lateral < 0.02, valid: cnt > 0 };
+
+  // outcome
+  const stepsEv = stepEvents.length;
+  const stepsReal = realSteps.length;
+  const attempted = Math.max(stepsEv, stepsReal + shuffleSteps.length);
+  let outcome: Outcome;
+  let summary: string;
+  const stepsText = `${stepsEv} step${stepsEv === 1 ? '' : 's'}`;
+  if (recovered) {
+    outcome = 'recovered';
+    summary = `recovered in ${(recoveredStep * dt - tLast).toFixed(2)} s, ${stepsText}${stepsReal !== stepsEv || shuffleSteps.length > 0 ? ` (${stepsReal} counted by foot contacts${shuffleSteps.length ? `, ${shuffleSteps.length} shuffle${shuffleSteps.length === 1 ? '' : 's'}` : ''})` : ''}`;
+  } else if (fellStep >= 0) {
+    const lostBefore = Number.isFinite(balanceLostAt) && Math.round(balanceLostAt / dt) <= fellStep;
+    const sanityOk =
+      maxOf(rec.tracks.maxJointSeparation) <= CLEAN_FALL.maxJointSeparation && maxOf(rec.tracks.maxLimitViolationDeg) <= CLEAN_FALL.maxLimitViolationDeg && maxOf(rec.tracks.maxPartSpeed) <= CLEAN_FALL.maxPartSpeed;
+    const clean = attempted >= CLEAN_FALL.minStepsAttempted && lostBefore && sanityOk;
+    outcome = clean ? 'fell-clean' : 'fell-unclean';
+    const why: string[] = [];
+    if (attempted < CLEAN_FALL.minStepsAttempted) why.push(`${attempted} steps attempted`);
+    if (!Number.isFinite(balanceLostAt)) why.push('no balanceLost');
+    else if (!lostBefore) why.push('balanceLost after the fall began');
+    if (!sanityOk) why.push('sanity limits exceeded');
+    summary = clean ? `fell cleanly, ${stepsText}, balanceLost at ${balanceLostAt.toFixed(2)} s` : `fell, ${stepsText}${why.length ? ', ' + why.join(', ') : ''}`;
+  } else {
+    outcome = 'unsettled';
+    const last = n - 1;
+    summary = `not recovered by the end (posture ${rec.posture[last]}, COM speed ${comSpeed[last]!.toFixed(2)} m/s, margin ${margin[last]!.toFixed(3)} m), ${stepsText}`;
+  }
+
+  // motion quality (over stepping runs; values are NaN when nothing stepped)
+  const slides: number[] = [];
+  let stanceCount = 0;
+  for (const foot of ['l', 'r'] as const) {
+    const contact = foot === 'l' ? contactL : contactR;
+    let i = Math.max(1, iFirst);
+    while (i < n) {
+      if (contact[i]! > 0.5 && contact[i - 1]! < 0.5) {
+        let j = i;
+        while (j < n && contact[j]! > 0.5) j++;
+        const start = i + Math.round(MOTION.slideSettle / dt);
+        if (start < j) {
+          const p0 = pos(rec, footI[foot], start);
+          let worst = 0;
+          for (let k = start; k < j; k++) {
+            const p = pos(rec, footI[foot], k);
+            worst = Math.max(worst, Math.hypot(p[0] - p0[0], p[2] - p0[2]));
+          }
+          slides.push(worst);
+          stanceCount++;
+        }
+        i = j;
+      } else i++;
+    }
+  }
+  const complete = realSteps.filter((s) => s.downStep >= 0);
+  const lens = complete.map((s) => s.length);
+  const swings = complete.map((s) => s.swing);
+  const airs = realSteps.map((s) => s.airTime);
+  const clears = realSteps.map((s) => s.peakClearance);
+
+  // leg clearance proxy
+  const legParts = ['shin_l', 'shin_r', 'foot_l', 'foot_r'];
+  const caps = legParts
+    .map((p) => {
+      try {
+        return capsuleOf(rec, bodyIndex(rec, p));
+      } catch {
+        return undefined; // rigs without shins (test fixtures): no leg proxy
+      }
+    })
+    .filter((c): c is Capsule => c !== undefined);
+  let legGap = Number.POSITIVE_INFINITY;
+  const pairs: [Capsule, Capsule][] = [];
+  const find = (name: string): Capsule | undefined => caps.find((c) => barePartName(rec.bodies[c.index]!.name) === name);
+  for (const [a, b] of [['shin_l', 'shin_r'], ['shin_l', 'foot_r'], ['foot_l', 'shin_r'], ['foot_l', 'foot_r']] as const) {
+    const ca = find(a);
+    const cb = find(b);
+    if (ca && cb) pairs.push([ca, cb]);
+  }
+  const gapEnd = fellStep >= 0 ? fellStep : n; // once it is falling, legs tangling is not a stepping fault
+  for (let i = iFirst; i < gapEnd; i++) {
+    for (const [a, b] of pairs) {
+      const [pa, qa] = endpoints(rec, a, i);
+      const [pb, qb] = endpoints(rec, b, i);
+      legGap = Math.min(legGap, segmentDistance(pa, qa, pb, qb) - a.radius - b.radius);
+    }
+  }
+  if (!Number.isFinite(legGap)) legGap = Number.NaN;
+
+  // pelvis vertical acceleration (central difference), trunk tilt
+  let accPeak = 0;
+  for (let i = Math.max(1, iFirst); i < n - 1; i++) {
+    const a = (pos(rec, pelvisI, i + 1)[1] - 2 * pos(rec, pelvisI, i)[1] + pos(rec, pelvisI, i - 1)[1]) / (dt * dt);
+    if (Math.abs(a) > accPeak) accPeak = Math.abs(a);
+  }
+  let tiltPeak = 0;
+  for (let i = iFirst; i < (fellStep >= 0 ? fellStep : n); i++) tiltPeak = Math.max(tiltPeak, Math.acos(Math.min(1, Math.max(-1, rec.tracks.uprightness[i]!))) * rad2deg);
+
+  // time to still
+  let stillStep = -1;
+  const maxPart = rec.tracks.maxPartSpeed;
+  for (let i = n - 1; i >= iLast; i--) {
+    if (!(comSpeed[i]! < RECOVERY_COM_SPEED && maxPart[i]! < 0.15)) break;
+    stillStep = i;
+  }
+  const timeToStill = stillStep >= 0 ? stillStep * dt - tLast : Number.NaN;
+
+  // assist: sums of magnitudes (include internal joint-torque pairs) and, when available, the net external wrench
+  const af = rec.tracks.assistForce;
+  const at = track(rec, 'assistTorque');
+  const nf = track(rec, 'assistNetForce');
+  const nt = track(rec, 'assistNetTorque');
+  const hasNet = !!nf && Array.from(nf).some((v) => Number.isFinite(v));
+  const agg = (f: Float32Array | undefined): { peak: number; mean: number } => {
+    if (!f) return { peak: 0, mean: 0 };
+    let peak = 0;
+    let sum = 0;
+    let cnt = 0;
+    for (let i = 0; i < n; i++) {
+      const v = f[i]!;
+      if (!Number.isFinite(v)) continue;
+      if (v > peak) peak = v;
+      sum += v;
+      cnt++;
+    }
+    return { peak, mean: cnt ? sum / cnt : Number.NaN };
+  };
+  const sumF = agg(af);
+  const sumT = agg(at);
+  const netF = hasNet ? agg(nf) : sumF;
+  const netT = hasNet ? agg(nt) : sumT;
+  const mean = (a: readonly number[]): number => (a.length === 0 ? Number.NaN : a.reduce((x, y) => x + y, 0) / a.length);
+  const bms = need(rec, 'behavioursMs');
+  const bmsMean = mean(Array.from(bms).filter((v) => Number.isFinite(v)));
+
+  return {
+    scenario: rec.scenario,
+    seed: rec.seed,
+    dt,
+    duration: durationOf(rec),
+    tFirst,
+    tLast,
+    standingPelvis,
+    outcome,
+    summary,
+    recovered,
+    recoveredAt: recovered ? recoveredStep * dt : Number.NaN,
+    recoveryTime: recovered ? recoveredStep * dt - tLast : Number.NaN,
+    fellAt: fellStep >= 0 ? fellStep * dt : Number.NaN,
+    balanceLostAt,
+    balanceLostReason,
+    balanceRecoveredEvents,
+    stepsEvents: stepsEv,
+    stepsContacts: stepsReal,
+    stepsQuality: realSteps.filter((s) => s.meetsQuality).length,
+    shuffles: shuffleSteps.length,
+    steps: contactSteps,
+    phantomSteps: phantom,
+    unreportedSteps: unreported,
+    landingErrors: landing,
+    stance,
+    motion: {
+      supportSlideP95: percentile(slides, 95),
+      stanceCount,
+      stepLengthMin: lens.length ? Math.min(...lens) : Number.NaN,
+      stepLengthMax: lens.length ? Math.max(...lens) : Number.NaN,
+      swingMin: swings.length ? Math.min(...swings) : Number.NaN,
+      swingMax: swings.length ? Math.max(...swings) : Number.NaN,
+      airTimeMin: airs.length ? Math.min(...airs) : Number.NaN,
+      clearanceMin: clears.length ? Math.min(...clears) : Number.NaN,
+      legGapMin: legGap,
+      pelvisVertAccPeak: accPeak,
+      trunkTiltPeakDeg: tiltPeak,
+      timeToStill,
+    },
+    assist: { forcePeakFraction: netF.peak / weight, forceMeanFraction: netF.mean / weight, torquePeak: netT.peak, torqueMean: netT.mean },
+    assistNet: hasNet,
+    assistInternal: { forcePeakFraction: sumF.peak / weight, forceMeanFraction: sumF.mean / weight, torquePeak: sumT.peak, torqueMean: sumT.mean },
+    behavioursMsMean: bmsMean,
+    bodyWeightN: weight,
+    maxPartSpeed: maxOf(rec.tracks.maxPartSpeed),
+  };
+}
+
+function maxOf(a: Float32Array): number {
+  let m = Number.NEGATIVE_INFINITY;
+  for (let i = 0; i < a.length; i++) if (a[i]! > m) m = a[i]!;
+  return a.length ? m : Number.NaN;
+}
+

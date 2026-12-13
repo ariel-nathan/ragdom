@@ -1,0 +1,30 @@
+export { holdPose, createHoldPose, type HoldPoseFactoryOptions } from './holdPose.js';
+export { relax } from './relax.js';
+export { limp } from './limp.js';
+export { bodyBalance, BALANCE_PARAMS, type BalanceController, type BalanceDebug } from './balance/index.js';
+export { armReach } from './armReach.js';
+export { headLook } from './headLook.js';
+export { flinch } from './flinch.js';
+export { armsCounterbalance } from './armsCounterbalance.js';
+export { breathe } from './breathe.js';
+
+import type { BehaviourDef } from '../types.js';
+import { holdPose as _holdPose } from './holdPose.js';
+import { relax as _relax } from './relax.js';
+import { limp as _limp } from './limp.js';
+import { bodyBalance as _bodyBalance } from './balance/index.js';
+import { armReach as _armReach } from './armReach.js';
+import { headLook as _headLook } from './headLook.js';
+import { flinch as _flinch } from './flinch.js';
+import { armsCounterbalance as _armsCounterbalance } from './armsCounterbalance.js';
+import { breathe as _breathe } from './breathe.js';
+
+/**
+ * Every library behaviour definition, for tools (the sandbox's behaviour panel
+ * builds its sliders from describeBehaviour(def)). Order: balance and overrides,
+ * then upper body.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export const LIBRARY: readonly BehaviourDef<any>[] = Object.freeze([
+  _bodyBalance, _holdPose, _relax, _limp, _breathe, _armsCounterbalance, _headLook, _armReach, _flinch,
+]);

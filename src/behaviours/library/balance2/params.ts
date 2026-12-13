@@ -1,0 +1,131 @@
+/**
+ * Tunable parameters of bodyBalanceB. Every value has a unit, a range and a doc
+ * line; defaults are tuned for the 75 kg / 1.78 m humanoid on the reference Jolt
+ * world.
+ */
+export const BALANCE_B_PARAMS = {
+  strength: {
+    default: 1, min: 0, max: 1,
+    doc: 'Overall vigour (injured / exhausted below 1): scales leg tone, feed-forward torque, step reach and the give-up limits; weaker characters step earlier, take more steps and fall sooner. Multiplied by the leg toneScale/torqueScale of the layers below.',
+  },
+  legStiffness: {
+    default: 1.3, min: 0.3, max: 4, unit: 'tone',
+    doc: 'Muscle tone of the supporting legs (PD stiffness multiple). Gravity and balance torques are fed forward, so this mostly sets how firmly posture errors are corrected.',
+  },
+  swingStiffness: {
+    default: 2.2, min: 0.3, max: 4, unit: 'tone',
+    doc: 'Muscle tone of the swinging leg.',
+  },
+  legStrength: {
+    default: 1, min: 0.1, max: 1, unit: 'x',
+    doc: 'Peak leg torque multiple (torqueScale on hip, knee and ankle; also bounds the feed-forward torques).',
+  },
+  trunkStiffness: {
+    default: 1.3, min: 0.3, max: 4, unit: 'tone',
+    doc: 'Muscle tone of the lumbar and thoracic joints.',
+  },
+  armTone: {
+    default: 0.45, min: 0, max: 2, unit: 'tone',
+    doc: 'Tone of the relaxed arm hang, neck and head (upper-body layers usually override these regions).',
+  },
+  feedForward: {
+    default: 1, min: 0, max: 1.5, unit: 'x',
+    doc: 'Scale of the internal feed-forward joint torques (gravity compensation, centre-of-pressure control, swing inertia). 0 = plain pose tracking.',
+  },
+  kneeBend: {
+    default: 8, min: 0, max: 35, unit: 'deg',
+    doc: 'Knee flexion of the relaxed stance (sets the standing pelvis height).',
+  },
+  stanceWidth: {
+    default: 0.2, min: 0.12, max: 0.4, unit: 'm',
+    doc: 'Preferred distance between the sole centres when standing (closing steps restore it).',
+  },
+  comForward: {
+    default: 0.03, min: -0.05, max: 0.1, unit: 'm',
+    doc: 'Standing centre of mass ahead of the ankles (centres it over the soles, which reach further forward than back).',
+  },
+  balanceGain: {
+    default: 1.2, min: 0, max: 4, unit: 'x',
+    doc: 'Capture-point feedback gain of the centre of pressure while standing (cop = ξ + k·(ξ − ξref)).',
+  },
+  stepTrigger: {
+    default: 0.085, min: 0.03, max: 0.25, unit: 'm',
+    doc: 'Step when the capture point moves further than this from its standing position (while the body moves), or comes within edgeMargin of the edge of the feet.',
+  },
+  edgeMargin: {
+    default: 0.015, min: -0.05, max: 0.08, unit: 'm',
+    doc: 'Step when the predicted capture point comes closer than this to the edge of the support polygon.',
+  },
+  predictionTime: {
+    default: 0.1, min: 0, max: 0.4, unit: 's',
+    doc: 'How far ahead the capture point is extrapolated (centre of pressure at the edge of the feet) for the edge test.',
+  },
+  stepHeight: {
+    default: 0.08, min: 0.03, max: 0.2, unit: 'm',
+    doc: 'Peak sole clearance of a step (above the higher of start and landing ground).',
+  },
+  stepDuration: {
+    default: 0.36, min: 0.22, max: 0.7, unit: 's',
+    doc: 'Nominal swing time of a recovery step.',
+  },
+  minStepDuration: {
+    default: 0.27, min: 0.18, max: 0.5, unit: 's',
+    doc: 'Shortest swing time (urgent and desperate steps).',
+  },
+  stepOvershoot: {
+    default: 0.05, min: 0, max: 0.2, unit: 'm',
+    doc: 'Land the sole this far beyond the predicted capture point, so the new foot can stop the motion.',
+  },
+  maxStepLength: {
+    default: 0.75, min: 0.3, max: 1.1, unit: 'm',
+    doc: 'Longest step: distance of the landing point from the supporting foot.',
+  },
+  swingLead: {
+    default: 0.035, min: 0, max: 0.1, unit: 's',
+    doc: 'Time lead of the swing-leg pose targets (compensates the lag of the damped drives).',
+  },
+  maxSteps: {
+    default: 8, min: 1, max: 40,
+    doc: 'Give up after this many recovery steps without recovering (stagger limit).',
+  },
+  maxStaggerTime: {
+    default: 5, min: 0.5, max: 30, unit: 's',
+    doc: 'Give up after staggering this long without recovering.',
+  },
+  staggerDecay: {
+    default: 0.08, min: 0, max: 0.5, unit: '1/step',
+    doc: 'Fraction of leg strength lost per desperate step while staggering.',
+  },
+  staggerLean: {
+    default: 0.18, min: 0, max: 0.5, unit: 'rad',
+    doc: 'Trunk pitch toward the direction of travel at full stagger desperation.',
+  },
+  giveUpHeight: {
+    default: 0.72, min: 0.6, max: 0.95, unit: 'x',
+    doc: 'Give up when the pelvis is below this fraction of its standing height above the feet.',
+  },
+  giveUpTilt: {
+    default: 45, min: 15, max: 89, unit: 'deg',
+    doc: 'Give up when the trunk leans further than this from vertical.',
+  },
+  giveUpDistance: {
+    default: 1.1, min: 0.4, max: 3, unit: 'm',
+    doc: 'Give up when the capture point is further than this from the nearest foot.',
+  },
+  failRampTime: {
+    default: 0.5, min: 0.05, max: 2, unit: 's',
+    doc: 'After giving up: time over which leg and trunk tone ramp down before the layer reports failed.',
+  },
+  failTone: {
+    default: 0.2, min: 0, max: 1, unit: 'tone',
+    doc: 'Leg and trunk tone at the end of the give-up ramp.',
+  },
+  swayAmplitude: {
+    default: 0.003, min: 0, max: 0.03, unit: 'm',
+    doc: 'Amplitude of the seeded postural sway of the capture-point reference while standing.',
+  },
+  recentre: {
+    default: true,
+    doc: 'After a recovery, take a small closing step to restore a normal stance.',
+  },
+} as const;
