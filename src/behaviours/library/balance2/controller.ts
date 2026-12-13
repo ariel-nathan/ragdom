@@ -145,7 +145,7 @@ export const BALANCE_B_TUNING = {
   crossVia: 0.22,
   ncConfRes: 0.8, ncConfK: 2,
   // trailGo (standLogic): 1 recovery step only, 2 also the closing step; trailing load below trailLoad, active for trailAct s, within trailWin s of the landing, ξ beyond the landed foot by trailOut m
-  unplHold: 0.2, annLate: 0.11,
+  unplHold: 0.2, annLate: 0.11, eventActiveLevel: 0, closeOffLevel: 1, levelTol: 0.02, // (eventActiveLevel 0.03 fixes push-135-45 but takes ledge recovered to 0)
   // flatPick (rough ground): on/off, patch half-size, unevenness tolerance, search radius, minimum gain (m)
   // (round 7, off: rough-push pass 9 -> 7 (flatR 0.05) / 3 (0.08) of 40, recovered 24 -> 23)
   flat: 0, flatPatch: 0.06, flatTol: 0.015, flatR: 0.05, flatGain: 0.01,
@@ -161,7 +161,7 @@ export const BALANCE_B_TUNING = {
   // not capturable (plan.notCapturable): plan the step with the accurate reach table (REACH_TABLE_ACC)
   // (ncScale: on that table; at push 100 the falling body lands its first step at about half the accurate reach)
   ncAcc: 1, ncScale: 0.55,
-  closeEarly: 0.03, closeOff: 0, // closeOff: s off the ground (0 = off)
+  closeEarly: 0.03, closeOff: 0.03, // (round 8, level ground only: push 30 pass 70 -> 80, push 75 7 -> 18; on slopes it cost slope-up pass) closeOff: closeOff: s off the ground (0 = off)
   // planner capturability test: longest step sequence (0 = off); see planner.ts and BalanceBDebug.notCapturable
   // capMargin (m): notCapturable only beyond this residual (push 60-75 recoveries miss by <= 1.1 m in the model, falls at
   // push 75-100 by >= 1.8 m: the residual grows exponentially once the sequence falls behind)
@@ -686,6 +686,16 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     profN = hi - lo > BALANCE_B_TUNING.profMin ? PROFILE_N : 0;
   }
 
+  /** Level ground under both feet: sole normals within levelTol (tan) of vertical and ground heights within 3 cm. */
+  function levelGround(): boolean {
+    const t = BALANCE_B_TUNING.levelTol;
+    for (let k = 0; k < 2; k++) {
+      const h = Math.sqrt(sNrm[3 * k]! * sNrm[3 * k]! + sNrm[3 * k + 2]! * sNrm[3 * k + 2]!) / Math.max(0.3, sNrm[3 * k + 1]!);
+      if (!(h < t)) return false;
+    }
+    return Math.abs(groundH[0]! - groundH[1]!) < 0.03;
+  }
+
   /** Ground height under (x, z) from above the pelvis; NaN on a miss. */
   function groundAt(ctx: BehaviourContext, x: number, z: number): number {
     rayO[0] = x; rayO[1] = P[1]! + 0.3; rayO[2] = z;
@@ -939,7 +949,9 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       // a planned swing is announced eventDelay s after its start (the judge accepts a lift up to 0.1 s before
       // the event), so the early replanning, where the target moves fastest, is already in the announced point
       // (sooner when the foot was already sliding before its swing: the judge's lift-off is the start of that)
-      const planned = swinging && !v.air && (v.swingT >= BALANCE_B_TUNING.eventDelay || activeF[k]! * ctx.dt >= BALANCE_B_TUNING.eventActive);
+      // (eventActiveLevel: on level ground the active foot is announced sooner; slopes and steps keep eventActive)
+      const evA = BALANCE_B_TUNING.eventActiveLevel > 0 && levelGround() && profN === 0 ? BALANCE_B_TUNING.eventActiveLevel : BALANCE_B_TUNING.eventActive;
+      const planned = swinging && !v.air && (v.swingT >= BALANCE_B_TUNING.eventDelay || activeF[k]! * ctx.dt >= evA);
       // once the pelvis is low the body is falling: feet leaving the ground are the fall, not steps
       const falling = P[1]! - Math.min(footPos[1]!, footPos[4]!) < BALANCE_B_TUNING.fallFrac * standPelvisH;
       // unplanned: off the ground (or sliding, then lifting) without a planned swing. The judge's lift-off is the
@@ -1141,7 +1153,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     const trOff = v.lastFoot >= 0 && touching[1 - v.lastFoot] === 0 && load[1 - v.lastFoot]! < 0.1;
     const closeAfter = BALANCE_B_TUNING.closeEarly > 0 && trOff ? BALANCE_B_TUNING.closeEarly : 0.12;
     // closeOff: a trailing foot that is off the ground follows at once, without waiting for the body to be over the new foot
-    const offGo = (BALANCE_B_TUNING.closeOff > 0 && trOff && BALANCE_B_TUNING.closeEarly > 0
+    const offGo = (BALANCE_B_TUNING.closeOff > 0 && trOff && (BALANCE_B_TUNING.closeOffLevel === 0 || levelGround()) && BALANCE_B_TUNING.closeEarly > 0
       && touchOff[1 - v.lastFoot]! * dt >= BALANCE_B_TUNING.closeOff && clearance[1 - v.lastFoot]! > 0.006) || (trailAct && TG.trailGo === 2);
     if (params.recentre && (v.refHold || offGo) && v.lastFoot >= 0 && sinceLand > closeAfter && v.speed < 0.8 && stance[0] === 1 && stance[1] === 1) {
       const tr = 1 - v.lastFoot, ld = v.lastFoot;
