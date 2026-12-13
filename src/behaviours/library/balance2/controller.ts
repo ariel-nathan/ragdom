@@ -164,7 +164,7 @@ export const BALANCE_B_TUNING = {
   crossVia: 0.22,
   ncConfRes: 0.8, ncConfK: 2,
   // trailGo (standLogic): 1 recovery step only, 2 also the closing step; trailing load below trailLoad, active for trailAct s, within trailWin s of the landing, ξ beyond the landed foot by trailOut m
-  unplHold: 0.2, annLate: 0.11, eventActiveLevel: 0, sameWait: 0, anchorLate: 0, reannounce: 0, reannTol: 0.03, ikAnn: 1, efPlan: 0, efPlanMax: 3,
+  unplHold: 0.2, annLate: 0.11, eventActiveLevel: 0, sameWait: 0, anchorLate: 0, reannounce: 0, reannTol: 0.03, ikAnn: 1, efPlan: 1, efPlanMax: 3, // (efPlan, round 10: shove recovered 10 -> 40 of 40, double push unchanged)
   // (round 9, off: hit 60 pass 66 -> 88 but push 45 69 -> 50 and ledge 8 -> 0; gating on foot speed or COM speed removes both)
   // thrown foot (swing): on/off, speed (m/s), lead time (s), detection window from lift (s), settle wait before re-stepping it (s)
   thrown: 0, thrownV: 2, thrownTau: 0.07, thrownMix: 0.3, thrownCom: 0, thrownWin: 0.08, thrownWait: 0.15, closeOffLevel: 1, levelTol: 0.02, // (eventActiveLevel 0.03 fixes push-135-45 but takes ledge recovered to 0)
