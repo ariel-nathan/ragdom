@@ -57,10 +57,9 @@ export const BALANCE_B_TUNING = {
   reanchor: 0.006, followLegs: 0, heightKp: 12000, heightKd: 1500,
   swingOuter: 0.6,
   hipLeadExtra: 0.02,
-  angMom: 0,
   overLat: 0.07, replanTolLon: 0.04, replanTolLat: 0.02, tdFrac: 0.88, loadPenalty: 0.15, evalFeet: 1,
   settle: 1, settleMargin: 0.04, settleGlide: 0.03, closeLon: 0.28, closeLatMin: 0.12, closeLatMax: 0.4, seqMargin: 0, seqLag: 0.08,
-  fextClamp: 250, fextTau: 0.2, fextDead: 40, fextGain: 0, fextCop: 0, fextPersist: 0.2, reachDown: 0.15, reachRate: 0.6, nrmFilter: 0.08, nrmSnap: 0.05, nrmMaxTilt: 0.27, unplT: 0.03, unplClr: 0.01, downQuiet: 3, fallFrac: 0.66,
+  reachDown: 0.15, reachRate: 0.6, nrmFilter: 0.08, nrmSnap: 0.05, nrmMaxTilt: 0.27, unplT: 0.03, unplClr: 0.01, downQuiet: 3, fallFrac: 0.66,
   lightLoad: 0.2,
   shiftInset: 0.02,
   stanceRamp: 0.1, pelvisRise: 0.25,
@@ -68,9 +67,6 @@ export const BALANCE_B_TUNING = {
   liftHip: 2, liftKnee: 0.4,
   eventDelay: 0.1, eventActive: 0.06,
 };
-// DEVTUNE-BEGIN (temporary dev hook)
-{ const e = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.B2TUNE; if (e) Object.assign(BALANCE_B_TUNING, JSON.parse(e)); }
-// DEVTUNE-END
 
 
 export interface StepRequest {
@@ -108,10 +104,8 @@ export interface BalanceBDebug {
   /** Sum over joints of |feed-forward torque| last step (N·m). */
   ffTorque: number;
   readonly xi: Float64Array;
-  /** Planning capture point (ξ plus the angular-momentum term). */
+  /** Planning capture point (currently equal to ξ). */
   readonly xiP: Float64Array;
-  /** Estimated sustained external force (x, z; N). */
-  readonly fExt: Float64Array;
   readonly xiRef: Float64Array;
   readonly copDes: Float64Array;
   /** Swing sole reference at the current time (no lead) and target (world). */
@@ -182,11 +176,11 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     startYaw: 0.5, targetYaw: 0.5, heading: 0.5, omega: 3.2, groundY: 0.5, weakness: 1.5,
     desperation: 0.5, legDecay: 1.5, staggerT: 0.5, calmT: 0.5, lastLand: -10.5, failT: 0.5, bothOff: 0.5, bodyT: 0.5,
     time: 0.5, dt: 0.016, recoverySteps: 0, totalSteps: 0, closeSteps: 0, marginNow: 0.5, marginPred: 0.5, speed: 0.5,
-    shortfall: 0.5, pelvisCmdY: 0.9, pelvisPoseY: 0.9, ffSum: 0.5, refGlide: 0.5, lastFoot: -1, calmLand: false, refHold: false, pickFoot: -1, pickT: 0.5, settleHold: false, fPersist: 0.5,
+    shortfall: 0.5, pelvisCmdY: 0.9, pelvisPoseY: 0.9, ffSum: 0.5, refGlide: 0.5, lastFoot: -1, calmLand: false, refHold: false, pickFoot: -1, pickT: 0.5, settleHold: false,
   };
   // (the 0.5 literals above only give V8 a double field representation; real initial values here)
   v.desperation = 0; v.legDecay = 1; v.staggerT = 0; v.calmT = 0; v.bothOff = 0; v.bodyT = 0; v.failT = 0;
-  v.swingT = 0; v.swingHold = 0; v.shiftT = 0; v.fPersist = 0; v.time = 0; v.shortfall = 0; v.ffSum = 0;
+  v.swingT = 0; v.swingHold = 0; v.shiftT = 0; v.time = 0; v.shortfall = 0; v.ffSum = 0;
   let failReason = '';
   const stance = new Uint8Array(2);
   const planted = new Float64Array(6);
@@ -209,7 +203,6 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   const tmpRect = makeRect(footHX, footHZ);
   const P = new Float64Array(3), Q = new Float64Array(4);
   const com = new Float64Array(3), vel = new Float64Array(3);
-  const fExt = new Float64Array(2), fOff = new Float64Array(2), fDir = new Float64Array(2);
   const xiP = new Float64Array(2), xiDot = new Float64Array(2), xiPrev = new Float64Array(2);
   const xi = new Float64Array(2), xiRef = new Float64Array(2), copDes = new Float64Array(2);
   const swingStart = new Float64Array(3), swingTarget = new Float64Array(3), swingNormal = Float64Array.of(0, 1, 0);
@@ -241,7 +234,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   const debug: BalanceBDebug = {
     mode: 0, swingSide: -1, swingPhase: 0, swingDur: 0, shortfall: 0, recoverySteps: 0, totalSteps: 0, desperation: 0, legDecay: 1, disturbed: false, closing: false,
     failReason: '', weakness: 1, ffClamp: 1, ffTorque: 0,
-    xi, xiP, fExt, xiRef, copDes, swingRef, swingTarget, pelvisCmd, copEst, copI, ffJoint: tq.joint,
+    xi, xiP, xiRef, copDes, swingRef, swingTarget, pelvisCmd, copEst, copI, ffJoint: tq.joint,
   };
 
   const hfx = (): number => Math.sin(v.heading);
@@ -310,31 +303,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     copEst[0] = copEst[0]! + (com[0]! - ax / w2 - copEst[0]!) * 0.2;
     copEst[1] = copEst[1]! + (com[2]! - az / w2 - copEst[1]!) * 0.2;
     v.speed = Math.sqrt((vel[0]! - gx) * (vel[0]! - gx) + (vel[2]! - gz) * (vel[2]! - gz));
-    // external force observer (sustained shoves): F = m·(c̈ − ω²(c − p)) with p the commanded centre of pressure;
-    // per-frame values clamped (impulses are single-frame spikes), low-passed
-    if (v.started && (contact[0] === 1 || contact[1] === 1) && v.mode !== MODE_FAIL) {
-      const lim = BALANCE_B_TUNING.fextClamp, a = Math.min(1, ctx.dt / BALANCE_B_TUNING.fextTau);
-      const rx = Math.min(Math.max(M * (ax - w2 * (com[0]! - copDes[0]!)), -lim), lim);
-      const rz = Math.min(Math.max(M * (az - w2 * (com[2]! - copDes[1]!)), -lim), lim);
-      fExt[0] = fExt[0]! + (rx - fExt[0]!) * a; fExt[1] = fExt[1]! + (rz - fExt[1]!) * a;
-    } else { fExt[0] = fExt[0]! * 0.95; fExt[1] = fExt[1]! * 0.95; }
-    // planning capture point
-    {
-      // the trunk's angular momentum about the COM ends up in the COM motion once the hips stop the rotation
-      // (flywheel model: Δξ = L / (m h ω))
-      const L = s.angularMomentum, kL = BALANCE_B_TUNING.angMom / (M * h * v.omega);
-      xiP[0] = xi[0]! - L[2]! * kL; xiP[1] = xi[1]! + L[0]! * kL;
-      // a sustained external force F shifts the capture point dynamics by F / (m ω²) (dead band for noise)
-      const fl = Math.sqrt(fExt[0]! * fExt[0]! + fExt[1]! * fExt[1]!), db = BALANCE_B_TUNING.fextDead;
-      // only a force that persists in one direction counts (impulses and stepping transients flip around)
-      if (fl > db && fExt[0]! * fDir[0]! + fExt[1]! * fDir[1]! > 0.85 * fl) v.fPersist += ctx.dt;
-      else v.fPersist = 0;
-      if (fl > 1e-6) { fDir[0] = fExt[0]! / fl; fDir[1] = fExt[1]! / fl; }
-      const gate = smooth01((v.fPersist - BALANCE_B_TUNING.fextPersist) / 0.15);
-      if (fl > db && gate > 0) { const k = gate * BALANCE_B_TUNING.fextGain * (fl - db) / fl / (M * w2); fOff[0] = fExt[0]! * k; fOff[1] = fExt[1]! * k; }
-      else { fOff[0] = 0; fOff[1] = 0; }
-      xiP[0] = xiP[0]! + fOff[0]!; xiP[1] = xiP[1]! + fOff[1]!;
-    }
+    // planning capture point (kept separate from ξ: the place for model terms such as angular momentum)
+    xiP[0] = xi[0]!; xiP[1] = xi[1]!;
   }
 
   function computeWeakness(ctx: BehaviourContext): void {
@@ -966,8 +936,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     }
     if (k > 0) integrateCop(xi[0]! - rx, xi[1]! - rz, dt);
     else { copI[0] = copI[0]! * 0.97; copI[1] = copI[1]! * 0.97; }
-    copDes[0] = xi[0]! + k * (xi[0]! - rx) + fOff[0]! * BALANCE_B_TUNING.fextCop;
-    copDes[1] = xi[1]! + k * (xi[1]! - rz) + fOff[1]! * BALANCE_B_TUNING.fextCop;
+    copDes[0] = xi[0]! + k * (xi[0]! - rx);
+    copDes[1] = xi[1]! + k * (xi[1]! - rz);
     if (swingNow) (ga[0] = copDes[0]!, ga[1] = copDes[1]!, ga[2] = COP_MARGIN, clampToRectA(rect[st]!, ga, copDes));
     else if (polyN >= 3) (ga[0] = copDes[0]!, ga[1] = copDes[1]!, ga[2] = COP_MARGIN, polygonClampA(poly, polyN, ga, copDes));
     // the integral is the bias between the commanded and the realised COP: added after the clamp
