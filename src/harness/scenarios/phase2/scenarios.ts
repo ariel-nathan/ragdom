@@ -24,11 +24,14 @@ import {
 // ---- building blocks -----------------------------------------------------------------
 
 const cache = new WeakMap<Recording, RunAnalysis>();
+/** Terrain builder per scenario name: `analyse` resolves the analytic ground height of a recording from it. */
+const TERRAIN_OF = new Map<string, (world: World) => Terrain>();
 /** `analyseRun` memoised per recording (the CLI worker analyses the same recording it judges). */
 export function analyse(rec: Recording): RunAnalysis {
   let a = cache.get(rec);
   if (!a) {
-    a = analyseRun(rec);
+    const terrain = TERRAIN_OF.get(rec.scenario);
+    a = analyseRun(rec, terrain ? terrain(STUB_WORLD).heightAt : undefined);
     cache.set(rec, a);
   }
   return a;
@@ -97,6 +100,7 @@ interface Spec {
 let restoreTune: (() => void) | undefined;
 
 function make(spec: Spec): Scenario {
+  if (spec.terrain) TERRAIN_OF.set(spec.name, spec.terrain);
   const tFirst = spec.pushes.length ? Math.min(...spec.pushes.map((p) => p.t)) : 0;
   const tLast = spec.pushes.length ? Math.max(...spec.pushes.map((p) => p.t + (p.sustain ?? 0))) : 0;
   const meta: Meta = { ...spec.meta, tFirst, tLast, J: spec.impulse ?? 0, part: spec.part ?? '', heading: spec.heading ?? 0 };

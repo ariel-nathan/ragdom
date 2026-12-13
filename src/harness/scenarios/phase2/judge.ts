@@ -441,7 +441,7 @@ function balanceEvents(rec: Recording): BalanceEvent[] {
 }
 
 /** Analyse a recording of a phase 2 scenario. Throws when the probe tracks are missing. */
-export function analyseRun(rec: Recording): RunAnalysis {
+export function analyseRun(rec: Recording, heightAt: (x: number, z: number) => number = () => 0): RunAnalysis {
   const n = rec.steps;
   const dt = rec.dt;
   const tFirst = metaNum(rec, 'tFirst', 0);
@@ -651,8 +651,19 @@ export function analyseRun(rec: Recording): RunAnalysis {
     const touchT = track(rec, L ? 'footTouchL' : 'footTouchR') ?? (L ? contactL : contactR);
     const loadT = track(rec, L ? 'footLoadL' : 'footLoadR');
     const clearT = track(rec, L ? 'footClearL' : 'footClearR');
-    // loaded = carrying load AND touching; without load tracks (old recordings) fall back to the supporting flag
-    const contact: ArrayLike<number> = loadT ? Float32Array.from({ length: n }, (_v, k) => (touchT[k]! > 0.5 && loadT[k]! >= LOAD.loaded ? 1 : 0)) : L ? contactL : contactR;
+    // loaded = carrying load AND touching; without load tracks (old recordings) fall back to the supporting flag.
+    // The sensor frame at index k is read at the START of step k, i.e. it describes the state after step k - 1 = pose k - 1: the sensors lag the
+    // recorded poses by one frame (sensors -> behaviours -> muscles -> physics, poses recorded after). So the sensor frame that belongs to pose k is
+    // k + 1: a foot that has already left the ground in pose k still reads its old load at index k.
+    const contact: ArrayLike<number> = loadT ? Float32Array.from({ length: n }, (_v, k) => (k + 1 < n && touchT[k + 1]! > 0.5 && loadT[k + 1]! >= LOAD.loaded ? 1 : 0)) : L ? contactL : contactR;
+    // lowest corner height above the local ground (analytic terrain) at pose k; 0 for a body that is not a box
+    const above = (k: number): number => {
+      const c = soleCorners(rec, footI[foot], k);
+      if (!c) return 0;
+      let m = Infinity;
+      for (let q = 0; q < 4; q++) m = Math.min(m, c[q * 3 + 1]! - heightAt(c[q * 3]!, c[q * 3 + 2]!));
+      return m;
+    };
     if (loadT) {
       for (const sp of contactSteps) {
         if (sp.foot !== foot) continue;
@@ -685,11 +696,15 @@ export function analyseRun(rec: Recording): RunAnalysis {
         if (start < j) {
           const p0 = pos(rec, footI[foot], start);
           const c0 = soleCorners(rec, footI[foot], start);
+          const planted = above(start); // the foot's own height above the ground while planted (contact penetration varies with load)
           let worst = 0;
           let worstOrigin = 0;
           for (let k = start; k < j; k++) {
             const p = pos(rec, footI[foot], k);
             worstOrigin = Math.max(worstOrigin, Math.hypot(p[0] - p0[0], p[2] - p0[2]));
+            // sliding is sole motion while in ground contact: a frame whose sole is already more than SOLE_CONTACT_TOL above where it stood
+            // (over the local ground) has left it, however the load reads
+            if (above(k) - planted > SOLE_CONTACT_TOL) continue;
             worst = Math.max(worst, soleTravel(rec, footI[foot], k, c0, p0));
           }
           slides.push(worst);

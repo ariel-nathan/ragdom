@@ -515,6 +515,66 @@ describe('judge: classification of synthetic runs', () => {
   });
 });
 
+describe('judge: loaded slide needs ground contact', () => {
+  /** A planted loaded left foot (re-planted at 1.1 s), then `edit` rewrites its poses and loads from frame F = 1.5 s. */
+  function planted(edit: (set: (k: number, dy: number, dz: number) => void, load: Float32Array, F: number) => void) {
+    const rec = withMeta(synth({ moves: [{ foot: 'l', t0: 1.0, t1: 1.1, dz: 0 }], stillAt: 2.5, loads: true }), META);
+    const nb = rec.bodies.length;
+    const set = (k: number, dy: number, dz: number): void => {
+      const o = (k * nb + 1) * POSE_STRIDE;
+      rec.poses[o + 1] = rec.poses[o + 1]! + dy;
+      rec.poses[o + 2] = rec.poses[o + 2]! + dz;
+    };
+    edit(set, rec.tracks.extra.footLoadL!, frames(1.5));
+    return analyseRun(rec);
+  }
+
+  it('foot on the ground, loaded, moving along it is a slide (also when it is the last stance frame, still 93 % loaded)', () => {
+    const a = planted((set, load, F) => {
+      for (let k = F; k < F + 6; k++) { set(k, 0, 0.024 * (k - F + 1)); load[k] = 0.93; }
+      for (let k = F + 6; k < load.length; k++) set(k, 0, 0.144);
+    });
+    expect(a.motion.supportSlideP95).toBeGreaterThan(0.1);
+    // one fast frame before the foot clears: 2.4 cm in 1/60 s = 1.4 m/s, sole on the ground, load 0.93
+    const b = planted((set, load, F) => {
+      for (let k = F; k < load.length; k++) { set(k, 0, k === F ? 0.024 : 0.024); load[k] = k <= F + 1 ? 0.93 : 0; }
+    });
+    expect(b.motion.supportSlideP95).toBeGreaterThan(0.02);
+  });
+
+  it('foot already in the air with a stale load is not a slide', () => {
+    const a = planted((set, load, F) => {
+      // lifts 3 cm and moves 6 cm and stays there while the recorded load still reads 0.5
+      for (let k = F; k < load.length; k++) set(k, 0.03, 0.06);
+    });
+    expect(a.motion.supportSlideP95).toBeLessThan(0.01);
+  });
+
+  it('the sensors lag the poses by one frame: the frame the foot leaves still reads its old load, the next one reads 0', () => {
+    const a = planted((set, load, F) => {
+      set(F, 0.02, 0.04); // pose F: already 2 cm up and 4 cm along; load[F] is the old value, load[F + 1] already 0
+      for (let k = F + 1; k < load.length; k++) { set(k, 0.02, 0.04); load[k] = 0; }
+    });
+    expect(a.motion.supportSlideP95).toBeLessThan(0.01);
+  });
+
+  it('on a slope the ground under a sliding foot rises: the contact test uses the local ground, not the starting height', () => {
+    // 10 degrees up in +z: a foot that slides 0.2 m while staying on the surface rises 3.5 cm and is still sliding
+    const slope = (_x: number, z: number): number => z * Math.tan((10 * Math.PI) / 180);
+    const rec = withMeta(synth({ moves: [{ foot: 'l', t0: 1.0, t1: 1.1, dz: 0 }], stillAt: 2.5, loads: true }), META);
+    const nb = rec.bodies.length;
+    const F = frames(1.5);
+    for (let k = F; k < rec.steps; k++) {
+      const dz = Math.min(0.2, 0.025 * (k - F + 1));
+      const o = (k * nb + 1) * POSE_STRIDE;
+      rec.poses[o + 2] = rec.poses[o + 2]! + dz;
+      rec.poses[o + 1] = rec.poses[o + 1]! + dz * Math.tan((10 * Math.PI) / 180);
+    }
+    expect(analyseRun(rec, slope).motion.supportSlideP95).toBeGreaterThan(0.1);
+    expect(analyseRun(rec).motion.supportSlideP95).toBeLessThan(0.1); // flat ground assumed: the rising foot looks airborne
+  });
+});
+
 describe('judge: event matching window, slide split', () => {
   const mv = (t0: number): Synth => ({ moves: [{ foot: 'l', t0, t1: t0 + 0.33, dz: 0.26 }], stillAt: 2.2 });
   it('a step event 0.08 s before the lift-off (the decision) matches; one 0.4 s before does not', () => {
