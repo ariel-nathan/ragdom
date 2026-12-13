@@ -73,6 +73,10 @@ export const BALANCE_B_TUNING = {
   hopelessDist: 0.4, hopelessSpeed: 1.8, toeLift: 0, toeLiftMax: 0.06,
   toeRef: 0, toeRefMax: 0.6, swingPelvisLead: 0,
   ankleFF: 1, failLegDown: 0,
+  // footEvents' 'on the ground': 0 = raw touch flag; 1 = lowest sole corner <= groundClr and force >= groundF;
+  // 2 = that test only for 'off the ground' (unplanned lift-off timer); foot activity and footDown from the raw flag
+  // (the touch flag also holds 2-4 cm up at speed: speculative contacts)
+  groundTest: 0, groundClr: 0.01, groundF: 20,
 };
 
 
@@ -213,7 +217,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   const sNrm = Float64Array.of(0, 1, 0, 0, 1, 0);
   const sNrmAge = new Float64Array(2);
   const footPos = new Float64Array(6), footVel = new Float64Array(6), footNrm = new Float64Array(6), footFwd = new Float64Array(4);
-  const contact = new Uint8Array(2), touching = new Uint8Array(2);
+  const contact = new Uint8Array(2), touching = new Uint8Array(2), onGround = new Uint8Array(2);
   const groundH = new Float64Array(2);
   const clearance = new Float64Array(2), ftilt = new Float64Array(2), load = new Float64Array(2);
   const rect: Rect[] = [makeRect(footHX, footHZ), makeRect(footHX, footHZ)];
@@ -289,6 +293,13 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         sNrm[3 * k] = nx / l; sNrm[3 * k + 1] = ny / l; sNrm[3 * k + 2] = nz / l;
       } else sNrmAge[k] = 0;
       touching[k] = f.touching ? 1 : 0;
+      if (BALANCE_B_TUNING.groundTest >= 1) {
+        const cc = f.cornerClearance;
+        let cmin = Number.POSITIVE_INFINITY;
+        if (cc) for (let j = 0; j < 4; j++) { const c = cc[j]!; if (c < cmin) cmin = c; }
+        if (!Number.isFinite(cmin)) cmin = Number.isFinite(f.clearance) ? f.clearance : 1;
+        onGround[k] = touching[k] === 1 && cmin <= BALANCE_B_TUNING.groundClr && (f.force ?? 0) >= BALANCE_B_TUNING.groundF ? 1 : 0;
+      } else onGround[k] = touching[k]!;
       clearance[k] = Number.isFinite(f.clearance) ? f.clearance : 1;
       groundH[k] = Number.isFinite(f.groundHeight) ? f.groundHeight : footPos[3 * k + 1]! - clearance[k]!;
       ftilt[k] = f.tilt;
@@ -594,15 +605,16 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   function footEvents(ctx: BehaviourContext): void {
     for (let k = 0; k < 2; k++) {
       const swinging = v.mode === MODE_SWING && v.swingSide === k;
-      if (touching[k] === 1) { touchOff[k] = 0; everTouched[k] = 1; }
+      if (onGround[k] === 1) { touchOff[k] = 0; everTouched[k] = 1; }
       else touchOff[k] = touchOff[k]! + 1;
       const hv2 = footVel[3 * k]! * footVel[3 * k]! + footVel[3 * k + 2]! * footVel[3 * k + 2]!;
-      activeF[k] = touching[k] === 0 || hv2 > 0.01 ? activeF[k]! + 1 : 0;
+      const gA = BALANCE_B_TUNING.groundTest === 2 ? touching : onGround;
+      activeF[k] = gA[k] === 0 || hv2 > 0.01 ? activeF[k]! + 1 : 0;
       quietF[k] = activeF[k] === 0 ? quietF[k]! + 1 : 0;
       if (stepOpen[k] === 1) {
         // a step ends when its foot is down and still, as the judge sees it (a landing foot that slides or
         // bounces is still the same step: re-announcing it would be a step without foot motion)
-        if (touching[k] === 1 && !swinging && quietF[k]! >= BALANCE_B_TUNING.downQuiet) {
+        if (gA[k] === 1 && !swinging && quietF[k]! >= BALANCE_B_TUNING.downQuiet) {
           stepOpen[k] = 0;
           ctx.emit('footDown', { foot: k === 0 ? 'l' : 'r', x: footPos[3 * k]!, z: footPos[3 * k + 2]! });
         }

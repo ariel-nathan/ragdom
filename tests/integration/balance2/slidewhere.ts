@@ -16,7 +16,7 @@ const pats = opt('scen', 'push-*-60').split(',').map((p) => new RegExp(`^${p.rep
 const seeds = opt('seeds', '1,2,3').split(',').map(Number);
 const verbose = args.includes('--v');
 const tot: Record<string, number> = {};
-let runs = 0, slideFail = 0, ph = 0, un = 0, lsw = 0, pass = 0, rec = 0;
+let lde = 0, runs = 0, slideFail = 0, ph = 0, un = 0, lsw = 0, pass = 0, rec = 0;
 for (const sc of ALL_SCENARIOS.filter((s) => pats.some((p) => p.test(s.name)))) {
   for (const seed of seeds) {
     let k = 0;
@@ -44,14 +44,15 @@ for (const sc of ALL_SCENARIOS.filter((s) => pats.some((p) => p.test(s.name)))) 
       },
     });
     runs++;
-    const fail = r.checks.filter((x) => !x.pass && /slide|without|swing duration/.test(x.name)).map((x) => `${x.name.split(' ').slice(0, 4).join(' ')}=${x.value.toFixed(3)}`);
+    const fail = r.checks.filter((x) => !x.pass && /slide|without|swing duration|landing error/.test(x.name)).map((x) => `${x.name.split(' ').slice(0, 4).join(' ')}=${x.value.toFixed(3)}`);
     if (fail.some((x) => x.startsWith('loaded'))) slideFail++;
     if (fail.some((x) => x.startsWith('step events'))) ph++;
     if (fail.some((x) => x.startsWith('foot lift-offs'))) un++;
     if (fail.some((x) => x.startsWith('longest swing'))) lsw++;
+    if (fail.some((x) => x.startsWith('landing error'))) lde++;
     if (r.pass) pass++;
     if (r.analysis?.recovered) rec++;
     if (verbose) console.log(`${sc.name}/${seed} ${r.pass ? 'PASS' : 'fail'} ${JSON.stringify(cls)} ${fail.join('; ')}`);
   }
 }
-console.log(`runs ${runs} pass ${pass} recovered ${rec}; fails: loaded-slide ${slideFail}, phantom ${ph}, unreported ${un}, longest swing ${lsw}; sliding loaded-foot frames by state:`, JSON.stringify(Object.entries(tot).sort((a, b) => b[1] - a[1])));
+console.log(`runs ${runs} pass ${pass} recovered ${rec}; fails: loaded-slide ${slideFail}, phantom ${ph}, unreported ${un}, longest swing ${lsw}, landing error ${lde}; sliding loaded-foot frames by state:`, JSON.stringify(Object.entries(tot).sort((a, b) => b[1] - a[1])));
