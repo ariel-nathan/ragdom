@@ -72,6 +72,7 @@
  * replans from the current hand positions; moving the point or offset just moves
  * the end of the current path (so a target updated every frame is tracked smoothly).
  */
+import { writeJointDofs } from '../anatomy.js';
 import { HUMANOID } from '../../rig/humanoid.js';
 import type { RigInfo } from '../../rig/types.js';
 import { partPointToWorld, partRestDirToWorld, partRestRotationDelta, partRestToWorld, worldDirToPartRest, worldToPartRest } from '../bodyFrame.js';
@@ -133,7 +134,9 @@ export const armReach = defineBehaviour({
     swivel: { default: 0, min: -2, max: 2, unit: 'rad', doc: 'Elbow swivel bias (positive = elbow up/out).' },
     clavicle: { default: 0.5, min: 0, max: 1, doc: 'Clavicle (shoulder girdle) contribution.' },
     trunk: { default: 1, min: 0, max: 1.5, doc: 'Trunk assistance (spine flexion / rotation / lateral bend toward far targets); 0 = arm only.' },
-    legs: { default: false, doc: "Apply the hip / knee flexion reported by 'assistNeeded' to bring a leg target within reach." },
+    legs: { default: false, doc: "Let the legs cooperate even when they bear weight (standing): the leg posture that brings a leg target within reach is applied (with legWeight) instead of only reported by 'assistNeeded'." },
+    cooperate: { default: true, doc: "Whole-body cooperation: the target arm comes forward, the trunk curls / turns, and for leg targets an unloaded leg (lying, or its foot off the ground) is brought toward the hand (hip flexion / abduction / rotation, knee flexion). A loaded leg moves only with 'legs'; otherwise 'assistNeeded' reports the posture." },
+    legWeight: { default: 1, min: 0, max: 1, doc: 'Pose weight of the leg targets written by leg cooperation (below 1 a balance layer underneath keeps a share of the legs).' },
     approach: { default: 0.1, min: 0, max: 0.4, unit: 'm', doc: 'Final approach distance along the surface normal (part targets).' },
     contact: { default: 'site', options: ['site', 'palm', 'fingers'], doc: "Part of the hand that touches a part target: 'palm' (palm centre), 'fingers' (finger pads, the distal end of the hand), or 'site' (the site's own choice, palm by default)." },
     correction: { default: 2, min: 0, max: 10, unit: '1/s', doc: 'Closed-loop sag correction gain (0 = open loop).' },
@@ -152,6 +155,9 @@ export const armReach = defineBehaviour({
     const thoracicChild = UJ.thoracic >= 0 ? rig.jointChild[UJ.thoracic]! : -1;
     const hipJ = [rig.jointIndex('hip_l'), rig.jointIndex('hip_r')];
     const kneeJ = [rig.jointIndex('knee_l'), rig.jointIndex('knee_r')];
+    const ankleJ = [rig.jointIndex('ankle_l'), rig.jointIndex('ankle_r')];
+    // target leg (hip, knee, ankle) in chest rest space at planning: the path keeps clear of it
+    const LP = new Float64Array(9);
     const inSubtree = (p: number, root: number): boolean => {
       for (let q = p; q >= 0; q = rig.partParent[q]!) if (q === root) return true;
       return false;
@@ -204,8 +210,18 @@ export const armReach = defineBehaviour({
     const lateral = new Float64Array(2); // 'both': side-by-side shift along the surface (m)
     // trunk rotation vector (parent rest axes), tracked: 3 × (value, velocity, target)
     const TR = new Float64Array(9);
-    // leg assist: hip flexion, knee flexion, tracked (value, velocity, target)
-    const LG = new Float64Array(6);
+    // leg cooperation: hip flexion, abduction, rotation, knee flexion, ankle dorsiflexion, tracked (value, velocity, target)
+    const LG = new Float64Array(15);
+    /** Ankle plantarflexion for a target on the top of the foot: the toes point, so the foot's top
+     *  runs on from the shin instead of making a corner with it that traps the hand. */
+    const FOOT_POINT = -40 * DEG;
+    const A3 = new Float64Array(3);
+    let footTarget = false;
+    const LQ = new Float64Array(4 * 15 + 12); // knee quaternions of the search grid, scratch
+    const LS = new Float32Array(rig.jointCount * 4);
+    const H3 = new Float64Array(3), K1 = new Float64Array(1);
+    let legsOn = false; // leg targets applied (cooperation allowed and useful)
+    let legsPlanned = false; // leg cooperation decided for the current target
     const hipAng = { flexion: 0, abduction: 0, rotation: 0 };
     const kneeAng = { flexion: 0 };
     // scalars: 0 planTime, 1 duration
@@ -261,7 +277,7 @@ export const armReach = defineBehaviour({
       // only a change of WHAT is reached (target kind, site, part, hand, approach) replans; moving
       // the point / offset just moves the live end of the current path (graceful moving targets)
       const key = params.target + '|' + params.site + '|' + params.part + '|' + params.hand + '|' + params.approach;
-      if (key !== lastKey) { lastKey = key; needPlan = true; }
+      if (key !== lastKey) { lastKey = key; needPlan = true; legsPlanned = false; }
       const site = params.target === 'part' && params.site !== '' ? BODY_SITES[params.site] : undefined;
       if (params.target === 'part' && params.site !== '' && !site) throw new RangeError(`armReach: unknown site '${params.site}'`);
       const partName = site ? site.part : params.part;
@@ -278,7 +294,7 @@ export const armReach = defineBehaviour({
       else if (part >= 0 && lumbarChild >= 0 && inSubtree(part, lumbarChild)) { pivots = UJ.thoracic >= 0 ? 1 : 0; pivotParent = lumbarChild; }
       else { pivots = UJ.lumbar >= 0 && UJ.thoracic >= 0 ? 2 : 0; pivotParent = UJ.lumbar >= 0 ? rig.partParent[lumbarChild]! : -1; }
       fingerContact = part >= 0 && (params.contact === 'fingers' || (params.contact === 'site' && site?.contact === 'fingers'));
-      targetLeg = -1; kneeBelow = false;
+      targetLeg = -1; kneeBelow = false; footTarget = false;
       innerThigh = !!site && params.site.startsWith('thigh_inner');
       for (let s = 0; s < 2; s++) {
         const hj = hipJ[s]!;
@@ -286,6 +302,8 @@ export const armReach = defineBehaviour({
           targetLeg = s;
           const kj = kneeJ[s]!;
           kneeBelow = kj >= 0 && inSubtree(part, rig.jointChild[kj]!);
+          const aj = ankleJ[s]!;
+          footTarget = aj >= 0 && inSubtree(part, rig.jointChild[aj]!);
         }
       }
     };
@@ -359,6 +377,27 @@ export const armReach = defineBehaviour({
       path[o + 2] = (rz / k) * ROUTE_R;
     };
 
+    /** Distance² from (x, y, z) to segment LP[a..a+2] → LP[b..b+2]. */
+    const segDist2 = (x: number, y: number, z: number, a: number, b: number): number => {
+      const ux = LP[b]! - LP[a]!, uy = LP[b + 1]! - LP[a + 1]!, uz = LP[b + 2]! - LP[a + 2]!;
+      const wx = x - LP[a]!, wy = y - LP[a + 1]!, wz = z - LP[a + 2]!;
+      const uu = ux * ux + uy * uy + uz * uz;
+      let t = uu > 1e-12 ? (wx * ux + wy * uy + wz * uz) / uu : 0;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const dx = wx - t * ux, dy = wy - t * uy, dz = wz - t * uz;
+      return dx * dx + dy * dy + dz * dz;
+    };
+    /** True when the segment a → b (chest rest space) passes through the target leg (thigh, shin + hand radius). */
+    const legBlocked = (ax: number, ay: number, az: number, bx: number, by: number, bz: number): boolean => {
+      const rt = 0.07 + HAND_RADIUS, rs = 0.05 + HAND_RADIUS;
+      for (let k = 1; k < 16; k++) {
+        const t = k / 16;
+        const x = ax + (bx - ax) * t, y = ay + (by - ay) * t, z = az + (bz - az) * t;
+        if (segDist2(x, y, z, 0, 3) < rt * rt || segDist2(x, y, z, 3, 6) < rs * rs) return true;
+      }
+      return false;
+    };
+
     /** Plan hand h from its current position. Returns the path length (m). */
     const plan = (ctx: BehaviourContext, h: number): number => {
       const st = ctx.sensors.states;
@@ -401,6 +440,31 @@ export const armReach = defineBehaviour({
           routePoint(o + 3 * n, ex, 0.5 * (sy + ey), ez, sideHint);
         }
         n++;
+      }
+      if (targetLeg >= 0 && n < 4) {
+        // the target leg (where it is now, after it came up) in chest rest space
+        const st2 = ctx.sensors.states, an = cache.anchor;
+        const js = [hipJ[targetLeg]!, kneeJ[targetLeg]!, ankleJ[targetLeg]!];
+        for (let k = 0; k < 3; k++) {
+          const j = js[k]!;
+          if (j < 0) continue;
+          W[36] = an[3 * j]!; W[37] = an[3 * j + 1]!; W[38] = an[3 * j + 2]!;
+          partRestToWorld(rig, st2, rig.jointChild[j]!, W_36_39, W_33_36);
+          worldToPartRest(rig, st2, chestPart, W_33_36, W_36_39);
+          LP[3 * k] = W[36]!; LP[3 * k + 1] = W[37]!; LP[3 * k + 2] = W[38]!;
+        }
+        const bx2 = path[o + 3 * (n - 1)]!, by2 = path[o + 3 * (n - 1) + 1]!, bz2 = path[o + 3 * (n - 1) + 2]!;
+        if (legBlocked(bx2, by2, bz2, ex, ey, ez)) {
+          // come in from the site's side of the leg: a point well out along the surface normal
+          const fx = W[0]! + 0.3 * NR[0]!, fy = W[1]! + 0.3 * NR[1]!, fz = W[2]! + 0.3 * NR[2]!;
+          if (legBlocked(bx2, by2, bz2, fx, fy, fz) && n < 3) {
+            // still across the leg: lift clear in front of the body first
+            path[o + 3 * n] = bx2; path[o + 3 * n + 1] = by2; path[o + 3 * n + 2] = Math.max(bz2, fz, 0.3) + 0.1;
+            n++;
+          }
+          path[o + 3 * n] = fx; path[o + 3 * n + 1] = fy; path[o + 3 * n + 2] = fz;
+          n++;
+        }
       }
       if (ownArm !== 0 && !riseFirst && n < 4) {
         // the other arm lies across the front: rise on the own side above it before the approach
@@ -498,51 +562,139 @@ export const armReach = defineBehaviour({
       out.poseWeight[j] = 1;
     };
 
+    /** Rotate vector (x, y, z) by the quaternion at q[qi] → LQ[60..62]. */
+    const rotQ = (q: ArrayLike<number>, qi: number, x: number, y: number, z: number): void => {
+      const qx = q[qi]!, qy = q[qi + 1]!, qz = q[qi + 2]!, qw = q[qi + 3]!;
+      const tx = 2 * (qy * z - qz * y), ty = 2 * (qz * x - qx * z), tz = 2 * (qx * y - qy * x);
+      LQ[60] = x + qw * tx + (qy * tz - qz * ty);
+      LQ[61] = y + qw * ty + (qz * tx - qx * tz);
+      LQ[62] = z + qw * tz + (qx * ty - qy * tx);
+    };
+
     /**
-     * Hip / knee flexion of the target leg that brings the target within reach of hand h's
-     * shoulder (searched in the pelvis rest space, measured shoulder). Writes LG targets and
-     * fills evAssist.
+     * Leg posture that brings the target (on the target leg) within reach of hand h: searched
+     * over hip flexion / abduction / rotation and knee flexion inside the anatomical ranges, in
+     * the pelvis rest space with the measured shoulder (FK: hip + Dh·(knee − hip) + Dh·Dk·(p −
+     * knee)). Cost: distance beyond 75 % of the arm's length, the site facing away from the
+     * shoulder or too close to it, the knee / ankle inside the trunk, hip flexion beyond what the
+     * hamstrings allow at that knee flexion, and 1 cm per rad of motion (the least motion
+     * that does it). Writes the LG targets, fills evAssist and returns the cost it saves over
+     * the leg as it is (m).
      */
-    const legAssist = (ctx: BehaviourContext, h: number): void => {
+    const legAssist = (ctx: BehaviourContext, h: number): number => {
       const st = ctx.sensors.states, s = targetLeg;
       const hj = hipJ[s]!, kj = kneeJ[s]!;
       const pelvis = rig.partParent[rig.jointChild[hj]!]!;
       const an = cache.anchor;
-      // target (rest coordinates of its own part) and shoulder (pelvis rest space, measured)
+      // contact centre and its normal in the target part's rest coordinates
       worldToPartRest(rig, st, part, CW, W_30_33);
+      const px = W[30]!, py = W[31]!, pz = W[32]!;
+      W[36] = CW[0]! + 0.1 * N[0]!; W[37] = CW[1]! + 0.1 * N[1]!; W[38] = CW[2]! + 0.1 * N[2]!;
+      worldToPartRest(rig, st, part, W_36_39, W_33_36);
+      const nx = (W[33]! - px) * 10, ny = (W[34]! - py) * 10, nz = (W[35]! - pz) * 10;
+      // shoulder (pelvis rest space, measured)
       const sj = JOINTS[4 * h + 1]!;
       W[36] = an[3 * sj]!; W[37] = an[3 * sj + 1]!; W[38] = an[3 * sj + 2]!;
       partRestToWorld(rig, st, chestPart, W_36_39, W_33_36);
       worldToPartRest(rig, st, pelvis, W_33_36, W_36_39);
-      const D = 0.8 * armLen[h]!;
-      let best = Infinity, bA = 0, bB = 0;
-      const kMax = kneeBelow && kj >= 0 ? 130 : 0;
-      for (let kb = 0; kb <= kMax; kb += 5) {
-        const B = kb * DEG;
-        // knee flexion: rotation about +X by +B around the knee (foot goes back)
-        let py = W[31]!, pz = W[32]!;
-        if (kb > 0) {
-          const ky = an[3 * kj + 1]!, kz = an[3 * kj + 2]!;
-          const dy = py - ky, dz = pz - kz;
-          py = ky + dy * Math.cos(B) - dz * Math.sin(B);
-          pz = kz + dy * Math.sin(B) + dz * Math.cos(B);
-        }
-        for (let ha = -10; ha <= 120; ha += 2) {
-          const A = -ha * DEG; // hip flexion = rotation about +X by −A
-          const hy = an[3 * hj + 1]!, hz = an[3 * hj + 2]!;
-          const dy = py - hy, dz = pz - hz;
-          const qy = hy + dy * Math.cos(A) - dz * Math.sin(A);
-          const qz = hz + dy * Math.sin(A) + dz * Math.cos(A);
-          const d = Math.sqrt((W[30]! - W[36]!) ** 2 + (qy - W[37]!) ** 2 + (qz - W[38]!) ** 2);
-          const cost = Math.max(0, d - D) + 0.005 * (Math.abs(ha) + kb) * DEG; // 5 mm per rad: least flexion that reaches
-          if (cost < best) { best = cost; bA = ha; bB = kb; }
+      const shx = W[36]!, shy = W[37]!, shz = W[38]!;
+      const D = 0.75 * armLen[h]!;
+      const hx = an[3 * hj]!, hy = an[3 * hj + 1]!, hz = an[3 * hj + 2]!;
+      const kx = kj >= 0 ? an[3 * kj]! : hx, ky = kj >= 0 ? an[3 * kj + 1]! : hy, kz = kj >= 0 ? an[3 * kj + 2]! : hz;
+      const aj = ankleJ[s]!;
+      const ay = aj >= 0 ? an[3 * aj + 1]! : kj >= 0 ? 2 * ky - hy : hy;
+      const aax = aj >= 0 ? an[3 * aj]! : kx, aaz = aj >= 0 ? an[3 * aj + 2]! : kz;
+      if (footTarget) { A3[0] = FOOT_POINT; A3[1] = 0; A3[2] = 0; writeJointDofs(rig, LS, aj, A3); }
+      const nK = kj >= 0 ? 14 : 1;
+      for (let i = 0; i < nK; i++) {
+        if (kj >= 0) {
+          K1[0] = i * 10 * DEG;
+          writeJointDofs(rig, LS, kj, K1);
+          const o = 4 * kj;
+          LQ[4 * i] = LS[o]!; LQ[4 * i + 1] = LS[o + 1]!; LQ[4 * i + 2] = LS[o + 2]!; LQ[4 * i + 3] = LS[o + 3]!;
+        } else { LQ[4 * i] = 0; LQ[4 * i + 1] = 0; LQ[4 * i + 2] = 0; LQ[4 * i + 3] = 1; }
+      }
+      let best = Infinity, bF = 0, bA = 0, bR = 0, bK = 0, zero = Infinity;
+      for (let fl = -10; fl <= 120; fl += 10) {
+        // the leg stays medial to the arm (an abducted leg would come down over the reaching arm,
+        // which lies at the side); only the inner thigh is opened outward
+        const abMax = innerThigh ? 45 : 15;
+        for (let ab = 0; ab <= abMax; ab += 15) {
+          for (let ro = -45; ro <= 45; ro += 15) {
+            H3[0] = fl * DEG; H3[1] = ab * DEG; H3[2] = ro * DEG;
+            writeJointDofs(rig, LS, hj, H3);
+            const ho = 4 * hj;
+            // knee point: hip + Dh (knee − hip)
+            rotQ(LS, ho, kx - hx, ky - hy, kz - hz);
+            const kpx = hx + LQ[60]!, kpy = hy + LQ[61]!, kpz = hz + LQ[62]!;
+            const kneeIn = kpy > TORSO_Y0 && kpx > -TORSO_X && kpx < TORSO_X && kpz < TORSO_Z + 0.07 && kpz > -TORSO_Z - 0.07;
+            for (let i = 0; i < nK; i++) {
+              if (!kneeBelow && i > 0) break; // a thigh target: the knee stays as it is
+              mulInto(LQ, 64, LS, ho, LQ, 4 * i); // Dh · Dk
+              let cx: number, cy: number, cz: number, mx: number, my: number, mz: number;
+              if (footTarget) {
+                rotQ(LQ, 64, aax - kx, ay - ky, aaz - kz);
+                const apx = kpx + LQ[60]!, apy = kpy + LQ[61]!, apz = kpz + LQ[62]!;
+                mulInto(LQ, 68, LQ, 64, LS, 4 * aj); // Dh · Dk · Da
+                rotQ(LQ, 68, px - aax, py - ay, pz - aaz); cx = apx + LQ[60]!; cy = apy + LQ[61]!; cz = apz + LQ[62]!;
+                rotQ(LQ, 68, nx, ny, nz); mx = LQ[60]!; my = LQ[61]!; mz = LQ[62]!;
+              } else if (kneeBelow) {
+                rotQ(LQ, 64, px - kx, py - ky, pz - kz); cx = kpx + LQ[60]!; cy = kpy + LQ[61]!; cz = kpz + LQ[62]!;
+                rotQ(LQ, 64, nx, ny, nz); mx = LQ[60]!; my = LQ[61]!; mz = LQ[62]!;
+              } else {
+                rotQ(LS, ho, px - hx, py - hy, pz - hz); cx = hx + LQ[60]!; cy = hy + LQ[61]!; cz = hz + LQ[62]!;
+                rotQ(LS, ho, nx, ny, nz); mx = LQ[60]!; my = LQ[61]!; mz = LQ[62]!;
+              }
+              rotQ(LQ, 64, aax - kx, ay - ky, aaz - kz);
+              const fx = kpx + LQ[60]!, fy = kpy + LQ[61]!, fz = kpz + LQ[62]!;
+              const vx = shx - cx, vy = shy - cy, vz = shz - cz;
+              const d = Math.sqrt(vx * vx + vy * vy + vz * vz);
+              const facing = d > 1e-6 ? (mx * vx + my * vy + mz * vz) / d : 1;
+              let cost = Math.max(0, d - D) + Math.max(0, 0.3 - d) + 0.15 * Math.max(0, 0.3 - facing);
+              // hamstrings: a straight knee lets the hip flex to about 70° (straight-leg raise);
+              // a bent knee frees it (Norkin & White: hip flexion 120° with the knee flexed)
+              const hamstring = fl - 70 - 0.6 * 10 * i;
+              if (hamstring > 0) cost += 0.004 * hamstring;
+              if (kneeIn) cost += 0.2;
+              if (fy > TORSO_Y0 && fx > -TORSO_X && fx < TORSO_X && fz < TORSO_Z + 0.06 && fz > -TORSO_Z - 0.06) cost += 0.2;
+              if (fl === 0 && ab === 0 && ro === 0 && i === 0) zero = cost;
+              cost += 0.01 * (Math.abs(fl) + ab + Math.abs(ro) + 10 * i) * DEG;
+              if (cost < best) { best = cost; bF = fl; bA = ab; bR = ro; bK = 10 * i; }
+            }
+          }
         }
       }
-      LG[2] = bA * DEG; LG[5] = bB * DEG;
+      LG[2] = bF * DEG; LG[5] = bA * DEG; LG[8] = bR * DEG; LG[11] = bK * DEG; LG[14] = footTarget ? FOOT_POINT : 0;
       evAssist.hand = h === 0 ? 'left' : 'right';
       evAssist.leg = s === 0 ? 'left' : 'right';
-      evAssist.hipFlexion = bA;
-      evAssist.kneeFlexion = bB;
+      evAssist.hipFlexion = bF;
+      evAssist.kneeFlexion = bK;
+      return zero - best;
+    };
+
+    /** Track the leg cooperation targets and write them (additive on below, clamped, legWeight). */
+    const applyLegs = (ctx: BehaviourContext): void => {
+      const dt = ctx.dt, out = ctx.out;
+      trackDof(LG, 0, dt, 6, VL, AL); trackDof(LG, 1, dt, 6, VL, AL); trackDof(LG, 2, dt, 6, VL, AL); trackDof(LG, 3, dt, 6, VL, AL); trackDof(LG, 4, dt, 6, VL, AL);
+      const hj = hipJ[targetLeg]!, kj = kneeJ[targetLeg]!, aj = ankleJ[targetLeg]!;
+      if (aj >= 0 && footTarget) {
+        A3[0] = LG[12]!; A3[1] = 0; A3[2] = 0;
+        addJointDofs(rig, ctx.below, out, scratch, aj, A3);
+        clampJointInto(cache, out.pose, aj);
+        out.poseWeight[aj] = params.legWeight;
+      }
+      if (hj >= 0) {
+        hipAng.flexion = LG[0]!; hipAng.abduction = LG[3]!; hipAng.rotation = LG[6]!;
+        addJointDofs(rig, ctx.below, out, scratch, hj, shoulderD(hipAng));
+        clampJointInto(cache, out.pose, hj);
+        out.poseWeight[hj] = params.legWeight;
+      }
+      if (kj >= 0) {
+        kneeAng.flexion = LG[9]!;
+        addJointDofs(rig, ctx.below, out, scratch, kj, hingeD(kneeAng));
+        clampJointInto(cache, out.pose, kj);
+        out.poseWeight[kj] = params.legWeight;
+      }
     };
 
     /** Measured rotation D of joint j (A_parent⁻¹ · A_child) into dst at 4j. */
@@ -686,7 +838,7 @@ export const armReach = defineBehaviour({
 
     return {
       onStart(ctx) {
-        TR.fill(0); LG.fill(0); assistSent = false;
+        TR.fill(0); LG.fill(0); assistSent = false; legsPlanned = false; legsOn = false;
         SC[2] = ctx.elapsed;
       },
       onParams() {
@@ -706,6 +858,30 @@ export const armReach = defineBehaviour({
           PV[0] = PRESENT[3]! * up;
           addJointDofs(rig, ctx.below, out, scratch, elJ[a]!, PV);
           if (pt < 0.6) { needPlan = true; return 'running'; }
+        }
+        if (needPlan && !legsPlanned) {
+          legsPlanned = true;
+          LG[2] = 0; LG[5] = 0; LG[8] = 0; LG[11] = 0; LG[14] = 0;
+          legsOn = false;
+          if (targetLeg >= 0 && (kneeBelow || innerThigh) && params.cooperate) {
+            // leg cooperation: an unloaded leg (no foot support, or not on the feet) comes toward
+            // the hand; a loaded one only with `legs` (else assistNeeded reports the posture)
+            const sn = ctx.sensors, foot = targetLeg === 0 ? sn.footL : sn.footR;
+            const loaded = foot.contact && (sn.posture === 'upright' || sn.posture === 'crouched');
+            if (params.legs || !loaded) {
+              chooseHands(ctx);
+              const h0 = active[0] ? 0 : 1;
+              contactRest(ctx, h0);
+              legsOn = legAssist(ctx, h0) > 0.02;
+              if (!legsOn) { LG[2] = 0; LG[5] = 0; LG[8] = 0; LG[11] = 0; LG[14] = 0; }
+            }
+          }
+        }
+        if (needPlan && legsOn) {
+          // the leg comes first (as a person draws the foot up, then reaches): the arm plans once
+          // it is nearly there, so the path is laid out round the leg where it will be
+          applyLegs(ctx);
+          if (Math.abs(LG[0]! - LG[2]!) + Math.abs(LG[3]! - LG[5]!) + Math.abs(LG[6]! - LG[8]!) + Math.abs(LG[9]! - LG[11]!) + Math.abs(LG[12]! - LG[14]!) > 15 * DEG) return 'running';
         }
         if (needPlan) {
           chooseHands(ctx);
@@ -732,7 +908,6 @@ export const armReach = defineBehaviour({
           SC[1] = Math.max(0.3, (1.875 * L) / (params.speed * Math.min(2, 0.6 + 0.8 * L)));
           SC[0] = ctx.elapsed - dt;
           assistSent = false;
-          LG[2] = 0; LG[5] = 0;
           needPlan = false;
         }
         const duration = SC[1]!;
@@ -755,19 +930,8 @@ export const armReach = defineBehaviour({
             trackDof(TR, 0, dt, 8, VT, AT); trackDof(TR, 1, dt, 8, VT, AT); trackDof(TR, 2, dt, 8, VT, AT);
             if (pivots === 2) { applyTrunk(ctx, UJ.lumbar, 0.55); applyTrunk(ctx, UJ.thoracic, 0.45); }
             else if (pivots === 1) applyTrunk(ctx, UJ.thoracic, 1);
-            // leg assist (only with `legs`, after 'assistNeeded' set its targets)
-            if (targetLeg >= 0 && params.legs) {
-              trackDof(LG, 0, dt, 6, VL, AL); trackDof(LG, 1, dt, 6, VL, AL);
-              const hj = hipJ[targetLeg]!, kj = kneeJ[targetLeg]!;
-              if (hj >= 0 && (LG[0]! > 1e-4 || LG[2]! > 0 || innerThigh)) {
-                hipAng.flexion = LG[0]!; hipAng.abduction = innerThigh ? LEG_ABD * u : 0; hipAng.rotation = 0;
-                addJointDofs(rig, ctx.below, out, scratch, hj, shoulderD(hipAng));
-              }
-              if (kj >= 0 && (LG[3]! > 1e-4 || LG[5]! > 0)) {
-                kneeAng.flexion = LG[3]!;
-                addJointDofs(rig, ctx.below, out, scratch, kj, hingeD(kneeAng));
-              }
-            }
+            // leg cooperation (targets set at planning), tracked smoothly, weighted
+            if (targetLeg >= 0 && legsOn) applyLegs(ctx);
             // the trunk moved the chest frame since contactRest: recompute (cheap)
             contactRest(ctx, h);
           }
@@ -811,7 +975,7 @@ export const armReach = defineBehaviour({
           }
           sv.writePose(qc, out.pose);
           const residual = sv.out[0]!;
-          const DBG = (globalThis as { __reachDebug?: (h: number, u: number, out: Float64Array, path: Float64Array, n: number, w: Float64Array) => void }).__reachDebug; if (DBG) { (globalThis as { __corr?: Float64Array }).__corr = corr; DBG(h, u, sv.out, path, pathCount[h]!, W); } // DEBUG-REMOVE
+          const DBG = (globalThis as { __reachDebug?: (h: number, u: number, out: Float64Array, path: Float64Array, n: number, w: Float64Array) => void }).__reachDebug; if (DBG) { (globalThis as { __corr?: Float64Array; __hc?: number }).__corr = corr; (globalThis as { __cw?: Float64Array; __svh?: Float64Array }).__cw = CW; { for (let k = 0; k < 4; k++) measureJoint(st, JOINTS[4 * h + k]!, measPose); sv.readPose(measPose, qTmp[h]!); sv.evaluate(qTmp[h]!, qr, WTRACK); (globalThis as { __svh?: Float64Array }).__svh = Float64Array.from(sv.hand); sv.solve(qc, qr, WTRACK, 0); } (globalThis as { __hc?: number }).__hc = Math.hypot(sv.hand[0]! - CW[0]!, sv.hand[1]! - CW[1]!, sv.hand[2]! - CW[2]!) + 1000 * Math.hypot(W[4]! - CW[0]!, W[5]! - CW[1]!, W[6]! - CW[2]!); DBG(h, u, sv.out, path, pathCount[h]!, W); } // DEBUG-REMOVE
           res.hand[0] = sv.hand[0]!; res.hand[1] = sv.hand[1]!; res.hand[2] = sv.hand[2]!;
           const maxStep = params.maxJointSpeed * DEG * dt;
           for (let k = 0; k < 4; k++) {
@@ -878,12 +1042,12 @@ export const armReach = defineBehaviour({
                   e.residual = residual;
                   ctx.emit('unreachable', e);
                 }
-                if (!assistSent && targetLeg >= 0 && dist > 0.04) {
+                if (!assistSent && targetLeg >= 0 && !legsOn && dist > 0.04) {
                   assistSent = true;
                   legAssist(ctx, h);
                   evAssist.residual = dist;
                   ctx.emit('assistNeeded', evAssist);
-                  if (!params.legs) { LG[2] = 0; LG[5] = 0; }
+                  LG[2] = 0; LG[5] = 0; LG[8] = 0; LG[11] = 0; LG[14] = 0; // reported, not applied
                 }
               }
             } else {
