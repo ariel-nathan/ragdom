@@ -60,7 +60,7 @@ export const BALANCE_B_TUNING = {
   angMom: 0,
   overLat: 0.07, replanTolLon: 0.04, replanTolLat: 0.02, tdFrac: 0.88, loadPenalty: 0.15, evalFeet: 1,
   settle: 1, settleMargin: 0.04, settleGlide: 0.03, closeLon: 0.28, closeLatMin: 0.12, closeLatMax: 0.4, seqMargin: 0, seqLag: 0.08,
-  fextClamp: 250, fextTau: 0.2, fextDead: 40, fextGain: 0, fextCop: 0, fextPersist: 0.2, reachDown: 0.15, reachRate: 0.6, nrmFilter: 0.08, nrmSnap: 0.05, nrmMaxTilt: 0.27,
+  fextClamp: 250, fextTau: 0.2, fextDead: 40, fextGain: 0, fextCop: 0, fextPersist: 0.2, reachDown: 0.15, reachRate: 0.6, nrmFilter: 0.08, nrmSnap: 0.05, nrmMaxTilt: 0.27, unplT: 0.03, unplClr: 0.01, downQuiet: 3, fallFrac: 0.66,
   lightLoad: 0.2,
   shiftInset: 0.02,
   stanceRamp: 0.1, pelvisRise: 0.25,
@@ -195,6 +195,10 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   /** Consecutive frames each foot has been "active" the way the judge sees it (off the ground or moving > 0.1 m/s). */
   const activeF = new Int32Array(2);
   const stepOpen = new Uint8Array(2);
+  /** Whether each foot has touched the ground since the start (a foot that spawned in the air has not left it). */
+  const everTouched = new Uint8Array(2);
+  /** Consecutive frames each foot has been still on the ground (not active). */
+  const quietF = new Int32Array(2);
   const sNrm = Float64Array.of(0, 1, 0, 0, 1, 0);
   const sNrmAge = new Float64Array(2);
   const footPos = new Float64Array(6), footVel = new Float64Array(6), footNrm = new Float64Array(6), footFwd = new Float64Array(4);
@@ -614,12 +618,15 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   function footEvents(ctx: BehaviourContext): void {
     for (let k = 0; k < 2; k++) {
       const swinging = v.mode === MODE_SWING && v.swingSide === k;
-      if (touching[k] === 1) touchOff[k] = 0;
+      if (touching[k] === 1) { touchOff[k] = 0; everTouched[k] = 1; }
       else touchOff[k] = touchOff[k]! + 1;
       const hv2 = footVel[3 * k]! * footVel[3 * k]! + footVel[3 * k + 2]! * footVel[3 * k + 2]!;
       activeF[k] = touching[k] === 0 || hv2 > 0.01 ? activeF[k]! + 1 : 0;
+      quietF[k] = activeF[k] === 0 ? quietF[k]! + 1 : 0;
       if (stepOpen[k] === 1) {
-        if (touching[k] === 1 && !swinging) {
+        // a step ends when its foot is down and still, as the judge sees it (a landing foot that slides or
+        // bounces is still the same step: re-announcing it would be a step without foot motion)
+        if (touching[k] === 1 && !swinging && quietF[k]! >= BALANCE_B_TUNING.downQuiet) {
           stepOpen[k] = 0;
           ctx.emit('footDown', { foot: k === 0 ? 'l' : 'r', x: footPos[3 * k]!, z: footPos[3 * k + 2]! });
         }
@@ -629,7 +636,9 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       // the event), so the early replanning, where the target moves fastest, is already in the announced point
       // (sooner when the foot was already sliding before its swing: the judge's lift-off is the start of that)
       const planned = swinging && !v.air && (v.swingT >= BALANCE_B_TUNING.eventDelay || activeF[k]! * ctx.dt >= BALANCE_B_TUNING.eventActive);
-      if (planned || ((!swinging || v.air) && touchOff[k]! >= 2 && clearance[k]! > 0.01)) {
+      // once the pelvis is low the body is falling: feet leaving the ground are the fall, not steps
+      const falling = P[1]! - Math.min(footPos[1]!, footPos[4]!) < BALANCE_B_TUNING.fallFrac * standPelvisH;
+      if (planned || ((!swinging || v.air) && !falling && everTouched[k] === 1 && touchOff[k]! * ctx.dt >= BALANCE_B_TUNING.unplT && clearance[k]! > BALANCE_B_TUNING.unplClr)) {
         stepOpen[k] = 1;
         if (planned) { announced[0] = swingTarget[0]!; announced[1] = swingTarget[2]!; }
         const x = planned ? swingTarget[0]! : footPos[3 * k]!, z = planned ? swingTarget[2]! : footPos[3 * k + 2]!;
