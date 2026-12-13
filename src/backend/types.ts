@@ -279,6 +279,17 @@ export interface PhysicsBackend {
    * around violent events (hard impulses, fast falls about to hit the ground).
    */
   boostSubsteps(substeps: number, frames: number): void;
+  /**
+   * Raise the base for the NEXT step only: it uses at least `substeps`
+   * substeps, as if the base were max(base, substeps), without the extra
+   * settings a boost brings (e.g. Jolt's boost position iterations). A boost
+   * still applies on top (the larger wins). Several calls before one step keep
+   * the largest. Used by the world for behaviours' substep requests
+   * (ControlFrame.minSubsteps). The Jolt backend always provides it; optional
+   * only so that older hand-made backends still type-check (callers fall back
+   * to `boostSubsteps(substeps, 1)`).
+   */
+  requestSubsteps?(substeps: number): void;
   /** Substeps the last `step` actually used. */
   readonly lastSubsteps: number;
 

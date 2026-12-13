@@ -189,8 +189,14 @@ export interface World {
   /** Which character/part a body belongs to; null for non-character bodies. */
   partOf(body: BodyId): { character: Character; part: number } | null;
 
-  /** Time spent in the last `step`, split by phase (ms). */
-  readonly timings: { sensors: number; behaviours: number; muscles: number; physics: number; total: number };
+  /**
+   * Time spent in the last `step`, split by phase (ms), plus its substeps:
+   * `substeps` = what the physics step used (base, behaviour request and boosts
+   * combined by max); `requestedSubsteps` = the largest ControlFrame.minSubsteps
+   * of the characters that step (0 = no request). Both always filled by the
+   * built-in world; optional only for hand-made worlds.
+   */
+  readonly timings: { sensors: number; behaviours: number; muscles: number; physics: number; total: number; substeps?: number; requestedSubsteps?: number };
 
   dispose(): void;
 }

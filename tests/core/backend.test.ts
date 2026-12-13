@@ -367,4 +367,32 @@ describe('jolt backend: queries and stepping', () => {
     expect(b.lastSubsteps).toBe(3);
     b.dispose();
   });
+
+  it('requestSubsteps raises the base for the next step only; largest call wins; a boost applies on top as a max', async () => {
+    const b = await createJoltBackend({ substeps: 2 });
+    const seen: number[] = [];
+    const stepOnce = (): void => {
+      b.step(FIXED_DT);
+      seen.push(b.lastSubsteps);
+    };
+    b.requestSubsteps!(3);
+    stepOnce(); // 3
+    stepOnce(); // back to 2
+    b.requestSubsteps!(5);
+    b.requestSubsteps!(4);
+    stepOnce(); // 5
+    b.requestSubsteps!(1);
+    stepOnce(); // below base: 2
+    b.requestSubsteps!(NaN);
+    b.requestSubsteps!(-4);
+    stepOnce(); // ignored: 2
+    b.boostSubsteps(8, 2);
+    b.requestSubsteps!(3);
+    stepOnce(); // boost wins: 8
+    b.requestSubsteps!(12);
+    stepOnce(); // request wins: 12
+    stepOnce(); // nothing left: 2
+    expect(seen).toEqual([3, 2, 5, 2, 2, 8, 12, 2]);
+    b.dispose();
+  });
 });

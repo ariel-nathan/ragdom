@@ -77,6 +77,8 @@ export const BALANCE_B_TUNING = {
   // 2 = that test only for 'off the ground' (unplanned lift-off timer); foot activity and footDown from the raw flag
   // (the touch flag also holds 2-4 cm up at speed: speculative contacts)
   groundTest: 0, groundClr: 0.01, groundF: 20,
+  // physics substeps requested for the step after each update (ControlFrame.minSubsteps; 0 = no request)
+  substeps: 4,
 };
 
 
@@ -1477,6 +1479,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       if (!v.started) ctrl.onStart!(ctx);
       v.time = ctx.time;
       v.dt = ctx.dt;
+      ctx.out.minSubsteps = BALANCE_B_TUNING.substeps;
       readState(ctx);
       computeWeakness(ctx);
       countAir();

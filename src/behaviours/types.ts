@@ -43,6 +43,18 @@ export interface ControlFrame {
   readonly torqueScale: Float32Array;
   readonly dampingRatio: Float32Array;
   readonly assists: AssistBuffer;
+  /**
+   * Physics substeps this layer asks for in the step that follows the
+   * behaviour update (a request for accuracy, e.g. stiff balance control).
+   * 0 = no request. Blending takes the maximum over the layers whose effective
+   * weight is > 0 (sanitised: NaN/negative → 0, fractions rounded up); the
+   * world then steps with max(quality-policy base, the largest request of its
+   * characters), and impact/fast-motion boosts still apply on top as a max.
+   * Frames made by the framework always carry it (createControlFrame /
+   * clearToNeutral set 0); optional only so that older hand-made frames still
+   * type-check.
+   */
+  minSubsteps?: number;
 }
 
 /**

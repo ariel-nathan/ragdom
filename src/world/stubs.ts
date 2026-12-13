@@ -145,6 +145,7 @@ export const createStubBehaviourStack: CreateBehaviourStack = (rig: RigInfo, _rn
     reset(): void {
       stack.updates = 0;
       resetControlFrame(frame);
+      frame.minSubsteps = 0;
     },
   };
   return stack;

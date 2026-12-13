@@ -334,6 +334,8 @@ class JoltBackend implements PhysicsBackend {
   private curPosIter: number;
   private boostSub = 0;
   private boostFrames = 0;
+  /** One-step base raise from requestSubsteps (0 = none); cleared by step(). */
+  private reqSub = 0;
   lastSubsteps = 0;
   private lastDt = 0;
   private disposed = false;
@@ -1398,9 +1400,16 @@ class JoltBackend implements PhysicsBackend {
     }
   }
 
+  requestSubsteps(substeps: number): void {
+    const s = Math.floor(substeps);
+    if (s > this.reqSub) this.reqSub = s; // NaN/negative: no effect
+  }
+
   step(dt: number): void {
     this.alive();
     let sub = this.baseSubsteps;
+    if (this.reqSub > sub) sub = this.reqSub;
+    this.reqSub = 0;
     let boosted = false;
     if (this.boostFrames > 0) {
       sub = Math.max(sub, this.boostSub);

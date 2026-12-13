@@ -244,7 +244,7 @@ export interface SensorFrame {
   // ---- contacts -------------------------------------------------------------
   /** Per part: 1 if touching the world or a prop this step. */
   readonly partContact: Uint8Array;
-  /** Per part: largest contact approach speed this step (m/s); 0 without contact. */
+  /** Per part: largest contact approach speed this step (m/s; PartContacts.closingSpeed when provided, else data slot 7); 0 without contact. */
   readonly partImpactSpeed: Float32Array;
   /** Per part: mean contact normal (xyz); zero without contact. */
   readonly partContactNormal: Float32Array;
@@ -308,6 +308,13 @@ export interface PartContacts {
    * physics engine reports before contact are left out.
    */
   readonly separation?: Float32Array;
+  /**
+   * Optional (world provides when available): speed (m/s) at which the surfaces were closing at
+   * the START of the step (ContactBuffer.closingSpeed), > 0 approaching. Unlike data slot 7 it is
+   * not inflated by forces of the step itself (a drive pressing a planted foot into the ground).
+   * The sensors' per-part impact speed uses it when present.
+   */
+  readonly closingSpeed?: Float32Array;
 }
 
 /**

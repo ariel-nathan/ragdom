@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  createBehaviourStack, createRng, defineBehaviour, holdPose, type BehaviourContext, type BehaviourStatus,
+  blendLayer, clearToNeutral, copyFrame, createControlFrame, createBehaviourStack, createRng, defineBehaviour, holdPose, type BehaviourContext, type BehaviourStatus,
 } from '../../src/behaviours/index.js';
 import { buildRig, DT, neutralSensors, noWorld } from './fixtures.js';
 
@@ -396,5 +396,95 @@ describe('pooling and identity', () => {
     run(stack, 2);
     expect(b.log.ctxs[0]).toBe(ctx); // pooled slot reused
     expect(b.log.ctxs[0]!.out).toBe(out);
+  });
+});
+
+describe('substep request (ControlFrame.minSubsteps)', () => {
+  /** Requests `n` substeps (value read every update, so tests can change it). */
+  function subReq(id: string, req: { n: number }) {
+    return defineBehaviour({
+      id,
+      doc: 'test: substep request',
+      params: {},
+      create() {
+        return {
+          update(ctx): BehaviourStatus {
+            ctx.out.minSubsteps = req.n;
+            return 'running';
+          },
+        };
+      },
+    });
+  }
+
+  it('frames start at 0; the blend takes the max over layers with weight > 0; removal returns to 0', () => {
+    const stack = createBehaviourStack(rig, createRng(1));
+    expect(run(stack, 1).minSubsteps).toBe(0);
+    const ra = { n: 3 }, rb = { n: 2 };
+    const ha = stack.start(subReq('a', ra), {}, { fadeIn: 0, fadeOut: 0 });
+    const hb = stack.start(subReq('b', rb), {}, { fadeIn: 0, fadeOut: 0, priority: 1 });
+    expect(run(stack, 1).minSubsteps).toBe(3); // max, not the top layer's value
+    rb.n = 5;
+    expect(run(stack, 1).minSubsteps).toBe(5);
+    hb.setWeight(0);
+    expect(run(stack, 1).minSubsteps).toBe(3); // weight 0: no request
+    hb.setWeight(0.01);
+    expect(run(stack, 1).minSubsteps).toBe(5); // any weight > 0 requests in full
+    hb.stop();
+    ha.stop();
+    expect(run(stack, 2).minSubsteps).toBe(0);
+    expect(stack.layers.length).toBe(0);
+  });
+
+  it('fading in counts from its first weighted frame; a layer fading out keeps requesting until removed', () => {
+    const stack = createBehaviourStack(rig, createRng(1));
+    const h = stack.start(subReq('a', { n: 4 }), {}, { fadeIn: 0.1, fadeOut: 0.1 });
+    expect(run(stack, 1).minSubsteps).toBe(4); // first frame of the fade-in already has weight > 0
+    run(stack, 20); // fully in
+    h.stop();
+    let f = run(stack, 1);
+    expect(f.minSubsteps).toBe(4);
+    f = run(stack, 20);
+    expect(stack.layers.length).toBe(0);
+    expect(f.minSubsteps).toBe(0);
+  });
+
+  it('sanitises: NaN / negative -> no request, fractions round up', () => {
+    const stack = createBehaviourStack(rig, createRng(1));
+    const r = { n: NaN };
+    stack.start(subReq('a', r), {}, { fadeIn: 0 });
+    expect(run(stack, 1).minSubsteps).toBe(0);
+    r.n = -3;
+    expect(run(stack, 1).minSubsteps).toBe(0);
+    r.n = 2.2;
+    expect(run(stack, 1).minSubsteps).toBe(3);
+  });
+
+  it('frame helpers: createControlFrame / clearToNeutral give 0, copyFrame copies, blendLayer takes the max when weight > 0', () => {
+    const a = createControlFrame(J), b = createControlFrame(J), o = createControlFrame(J);
+    expect(a.minSubsteps).toBe(0);
+    a.minSubsteps = 2;
+    b.minSubsteps = 7;
+    blendLayer(a, b, 0, o);
+    expect(o.minSubsteps).toBe(2);
+    blendLayer(a, b, 0.3, o);
+    expect(o.minSubsteps).toBe(7);
+    b.minSubsteps = 1;
+    blendLayer(a, b, 1, o);
+    expect(o.minSubsteps).toBe(2);
+    copyFrame(b, o);
+    expect(o.minSubsteps).toBe(1);
+    clearToNeutral(o);
+    expect(o.minSubsteps).toBe(0);
+  });
+
+  it('a layer that does not write it requests nothing (cleared to 0 before every update)', () => {
+    const stack = createBehaviourStack(rig, createRng(1));
+    const r = { n: 6 };
+    stack.start(subReq('a', r), {}, { fadeIn: 0 });
+    stack.start(probe('p').def, {}, { fadeIn: 0, priority: 1 });
+    expect(run(stack, 1).minSubsteps).toBe(6);
+    r.n = 0;
+    expect(run(stack, 1).minSubsteps).toBe(0);
   });
 });
