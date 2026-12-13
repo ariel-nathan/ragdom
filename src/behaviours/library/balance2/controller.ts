@@ -1958,8 +1958,9 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         // the pose targets are joint angles: solved from where the pelvis will be when the drives have followed
         // (a pushed body carries the foot along by its velocity times the drive lag otherwise)
         const pl = v.accSw === 1 ? BALANCE_B_TUNING.swingPelvisLead : 0;
-        pSw[0] = P[0]! + vel[0]! * pl; pSw[1] = P[1]! + vel[1]! * BALANCE_B_TUNING.swYLead; pSw[2] = P[2]! + vel[2]! * pl;
-        {
+        pSw[0] = P[0]! + vel[0]! * pl; pSw[1] = BALANCE_B_TUNING.swYLead > 0 ? P[1]! + vel[1]! * BALANCE_B_TUNING.swYLead : P[1]!; pSw[2] = P[2]! + vel[2]! * pl;
+        if (BALANCE_B_TUNING.swQLead === 0) { Qsw[0] = Q[0]!; Qsw[1] = Q[1]!; Qsw[2] = Q[2]!; Qsw[3] = Q[3]!; }
+        else {
           const ql = BALANCE_B_TUNING.swQLead, po = pelvis * S, sst = ctx.sensors.states;
           const wx = sst[po + 10]! * ql * 0.5, wy = sst[po + 11]! * ql * 0.5, wz = sst[po + 12]! * ql * 0.5;
           const x = Q[0]!, y = Q[1]!, z = Q[2]!, w = Q[3]!;
