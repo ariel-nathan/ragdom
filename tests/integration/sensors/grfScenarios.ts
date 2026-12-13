@@ -267,8 +267,15 @@ export async function lean(label: string, flexion: number, lateralBend: number):
       });
       c.behaviours.start(def, { tone: 3 }, { fadeIn: 0.5 });
     }
-    runRec(w, c, Math.round(2 / DT));
-    const r = runRec(w, c, Math.round(0.5 / DT));
+    // Steady state: the pose's 0.5 s fade-in starts a whole-body sway (about 1.3 Hz) that the default
+    // solver (2 substeps x 40 velocity iterations) damps only slowly with stiff drives (tone 3: COM x
+    // 31 mm peak-to-peak in the first second, 6 mm at 5 s; at 2 x 80 or 4 x 40 it is gone by 3-4 s).
+    // A 0.5 s mean taken at 2 s sampled that transient (angle error up to ~100 degrees); 4 s of settling and
+    // a 2 s mean (about 2.6 sway periods) measure the statics this check is about.
+    // No solver change for it: a balancing character damps the sway itself; only a held pose without a
+    // balancer shows it.
+    runRec(w, c, Math.round(4 / DT));
+    const r = runRec(w, c, Math.round(2 / DT));
     w.dispose();
     return r;
   };

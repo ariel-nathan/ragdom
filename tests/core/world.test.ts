@@ -2,10 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { POSE_STRIDE, STATE_STRIDE } from '../../src/core/types.js';
 import { qAxisAngle, qRotate } from '../../src/core/math.js';
 import { loadJolt } from '../../src/backend/jolt/index.js';
-import type { QueryHit } from '../../src/backend/types.js';
+import { DEFAULT_VELOCITY_ITERATIONS, type QueryHit } from '../../src/backend/types.js';
 import { createWorldWith } from '../../src/world/createWorld.js';
 import { createWorld as createRealWorld } from '../../src/world/index.js';
-import { defineBehaviour, type BehaviourStatus } from '../../src/behaviours/index.js';
+import { defineBehaviour, limp, type BehaviourStatus } from '../../src/behaviours/index.js';
 import { createStubBehaviourStack, createStubRng, createStubSensorSystem, type StubBehaviourStack } from '../../src/world/stubs.js';
 import type { Character, World } from '../../src/world/types.js';
 
@@ -428,28 +428,30 @@ describe('world: behaviour substep request (ControlFrame.minSubsteps)', () => {
     w.dispose();
   });
 
-  it('stub behaviours: velocity-iteration request -> max(base 20, requests) for the next step, reported in timings', async () => {
+  it('stub behaviours: velocity-iteration request -> max(base DEFAULT_VELOCITY_ITERATIONS = 40, requests) for the next step, reported in timings', async () => {
+    expect(DEFAULT_VELOCITY_ITERATIONS).toBe(40);
     const w = await groundWorld();
     const a = w.spawnCharacter({ position: [0, 0.95, 0] });
     const b = w.spawnCharacter({ position: [2, 0.95, 0] });
     w.step();
-    expect(w.timings.velocityIterations).toBe(20);
+    expect(w.timings.velocityIterations).toBe(40); // the default, with no request
     expect(w.timings.requestedVelocityIterations).toBe(0);
-    frameOf(a).minVelocityIterations = 30;
-    frameOf(b).minVelocityIterations = 40;
+    frameOf(a).minVelocityIterations = 50;
+    frameOf(b).minVelocityIterations = 60;
     w.step();
-    expect(w.backend.lastVelocityIterations).toBe(40);
-    expect(w.timings.velocityIterations).toBe(40);
-    expect(w.timings.requestedVelocityIterations).toBe(40);
+    expect(w.backend.lastVelocityIterations).toBe(60);
+    expect(w.timings.velocityIterations).toBe(60);
+    expect(w.timings.requestedVelocityIterations).toBe(60);
     frameOf(b).minVelocityIterations = 0;
     w.step();
-    expect(w.timings.velocityIterations).toBe(30);
-    frameOf(a).minVelocityIterations = 10; // below base
+    expect(w.timings.velocityIterations).toBe(50);
+    frameOf(a).minVelocityIterations = 20; // below the default: no effect, but reported as requested
     w.step();
-    expect(w.timings.velocityIterations).toBe(20);
+    expect(w.timings.velocityIterations).toBe(40);
+    expect(w.timings.requestedVelocityIterations).toBe(20);
     frameOf(a).minVelocityIterations = 0;
     w.step();
-    expect(w.timings.velocityIterations).toBe(20);
+    expect(w.timings.velocityIterations).toBe(40);
     w.dispose();
   });
 
@@ -512,6 +514,111 @@ describe('world: behaviour substep request (ControlFrame.minSubsteps)', () => {
       w.step();
       expect(w.backend.lastSubsteps).toBe(5);
     }
+    w.dispose();
+  });
+});
+
+describe('world: sleep policy (only limp characters sleep) and wake on command change', () => {
+  it('a toned statue never sleeps; a limp one comes to rest and sleeps; tone again wakes it and disallows sleep', async () => {
+    const w = await groundWorld();
+    const c = w.spawnCharacter({ position: [0, 0, 0] });
+    const frame = (c.behaviours as StubBehaviourStack).frame;
+    const awake = (): number => Array.from(c.bodies).filter((b) => w.backend.isActive(b)).length;
+    for (let i = 0; i < 600; i++) {
+      w.step();
+      expect(awake()).toBe(c.bodies.length); // live muscles: never asleep (it slept after ~1 s before the policy)
+    }
+    frame.tone.fill(0); // limp: falls, comes to rest, may sleep
+    let steps = 0;
+    while (awake() > 0 && steps < 900) { w.step(); steps++; }
+    expect(awake()).toBe(0);
+    for (let i = 0; i < 30; i++) w.step();
+    expect(awake()).toBe(0); // same command: keeps sleeping
+    frame.pose[4 * c.rig.jointIndex('elbow_l') + 0] = 0.2; // changed command (motors still off): wakes, may sleep again
+    w.step();
+    expect(awake()).toBe(c.bodies.length);
+    steps = 0;
+    while (awake() > 0 && steps < 900) { w.step(); steps++; }
+    expect(awake()).toBe(0);
+    frame.tone.fill(0.5); // tone again: wakes, and stays awake
+    w.step();
+    expect(awake()).toBe(c.bodies.length);
+    for (let i = 0; i < 300; i++) {
+      w.step();
+      expect(awake()).toBe(c.bodies.length);
+    }
+    w.dispose();
+  });
+
+  it('assists count as active: a limp character with an assist force does not sleep', async () => {
+    const w = await groundWorld();
+    const c = w.spawnCharacter({ position: [0, 0, 0] });
+    const frame = (c.behaviours as StubBehaviourStack).frame;
+    frame.tone.fill(0);
+    for (let i = 0; i < 600; i++) w.step(); // collapsed and asleep
+    expect(Array.from(c.bodies).some((b) => w.backend.isActive(b))).toBe(false);
+    frame.assists.addForce(c.rig.partIndex('pelvis'), [0, 1e-3, 0]); // negligible force, applied every step
+    for (let i = 0; i < 300; i++) {
+      w.step();
+      expect(Array.from(c.bodies).every((b) => w.backend.isActive(b))).toBe(true);
+    }
+    w.dispose();
+  });
+});
+
+describe('world: foot load across a sleep onset', () => {
+  it('a limp body coming to rest: no CoP spike in the step the engine puts it to sleep (velocities zeroed), statics after', async () => {
+    const w = await createRealWorld({ seed: 1 });
+    w.addStatic({ name: 'ground', shape: { kind: 'box', halfExtents: [50, 1, 50] }, position: [0, -1, 0], friction: 1 });
+    const c = w.spawnCharacter({ position: [0, 0, 0], heading: 0.4 });
+    c.behaviours.start(limp, {});
+    const awake = (): number => Array.from(c.bodies).filter((b) => w.backend.isActive(b)).length;
+    let onset = -1, maxJump = 0, maxForceErr = 0;
+    let prevX = 0, prevZ = 0;
+    const Mg = c.rig.totalMass * 9.81;
+    for (let i = 0; i < 900; i++) {
+      const wasAwake = awake() > 0;
+      w.step();
+      const s = c.sensors;
+      if (onset < 0 && wasAwake && awake() === 0) onset = i;
+      if (onset >= 0 && i <= onset + 10) {
+        // the CoP of a body at rest must not move when the engine zeroes its velocities
+        maxJump = Math.max(maxJump, Math.hypot(s.cop![0]! - prevX, s.cop![2]! - prevZ));
+        maxForceErr = Math.max(maxForceErr, Math.abs(s.groundForce! - Mg) / Mg);
+      }
+      prevX = s.cop![0]!;
+      prevZ = s.cop![2]!;
+    }
+    expect(onset).toBeGreaterThan(0); // it does fall asleep
+    expect(maxJump).toBeLessThan(0.005);
+    expect(maxForceErr).toBeLessThan(0.01);
+    w.dispose();
+  });
+
+  it('a toned statue the engine is allowed to put to sleep: no CoP spike at the onset (the worst case: velocities zeroed under load)', async () => {
+    const w = await createRealWorld({ seed: 1 });
+    w.addStatic({ name: 'ground', shape: { kind: 'box', halfExtents: [50, 1, 50] }, position: [0, -1, 0], friction: 1 });
+    const c = w.spawnCharacter({ position: [0, 0, 0], heading: 0.4 });
+    w.step(); // the policy disallows sleep for a toned character; re-allow it underneath (applied again only when it goes limp)
+    for (const b of c.bodies) w.backend.setAllowSleep!(b, true);
+    const awake = (): number => Array.from(c.bodies).filter((b) => w.backend.isActive(b)).length;
+    let onset = -1, maxOff = 0, minMargin = Infinity, maxForceErr = 0;
+    const Mg = c.rig.totalMass * 9.81;
+    for (let i = 0; i < 400; i++) {
+      const wasAwake = awake() > 0;
+      w.step();
+      if (onset < 0 && wasAwake && awake() === 0) onset = i;
+      if (onset >= 0 && i <= onset + 10) {
+        const s = c.sensors;
+        maxOff = Math.max(maxOff, Math.hypot(s.cop![0]! - s.com[0]!, s.cop![2]! - s.com[2]!));
+        minMargin = Math.min(minMargin, s.copMargin!);
+        maxForceErr = Math.max(maxForceErr, Math.abs(s.groundForce! - Mg) / Mg);
+      }
+    }
+    expect(onset).toBeGreaterThan(0);
+    expect(maxOff).toBeLessThan(0.01); // was 49 mm in the onset step before the fix
+    expect(minMargin).toBeGreaterThan(0.02);
+    expect(maxForceErr).toBeLessThan(0.01);
     w.dispose();
   });
 });
