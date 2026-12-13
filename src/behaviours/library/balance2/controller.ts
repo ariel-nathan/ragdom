@@ -103,9 +103,16 @@ export const BALANCE_B_TUNING = {
   // backward COM speed (m/s) above which the plain swing is used in the slow regime too (0 = off)
   accBack: 0,
   // step-and-close may start this soon after landing (s) when the trailing foot is already off the ground and unloaded (0 = 0.12 always)
+  // backward reach from the swing-leg IK (ikReachClamp): on/off and the hip limit correction allowed (rad)
+  ikReach: 0, ikReachTol: 0.05,
+  // not capturable (plan.notCapturable): plan the step with the accurate reach table (REACH_TABLE_ACC)
+  // (ncScale: on that table; at push 100 the falling body lands its first step at about half the accurate reach)
+  ncAcc: 1, ncScale: 0.55,
   closeEarly: 0.03, closeOff: 0, // closeOff: s off the ground (0 = off)
   // planner capturability test: longest step sequence (0 = off); see planner.ts and BalanceBDebug.notCapturable
-  capSteps: 3,
+  // capMargin (m): notCapturable only beyond this residual (push 60-75 recoveries miss by <= 1.1 m in the model, falls at
+  // push 75-100 by >= 1.8 m: the residual grows exponentially once the sequence falls behind)
+  capSteps: 3, capMargin: 1.4,
   // friction governor on the swing clock (swingRate): on/off, usable friction, swing leg mass (kg), slowest rate, rate slew per frame
   fricGov: 0, fricMu: 0.7, fricMass: 6, fricRateMin: 0.5, fricSlew: 0.15,
   // physics substeps / solver velocity iterations requested for the step after each update
@@ -149,6 +156,8 @@ export interface BalanceBDebug {
    */
   notCapturable: number;
   capSteps: number;
+  /** How far (m) the capture point stays outside the last foot of that sequence when it is not caught, else 0. */
+  capResidual: number;
   recoverySteps: number;
   totalSteps: number;
   desperation: number;
@@ -241,11 +250,11 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     startYaw: 0.5, targetYaw: 0.5, heading: 0.5, omega: 3.2, groundY: 0.5, weakness: 1.5,
     desperation: 0.5, legDecay: 1.5, staggerT: 0.5, calmT: 0.5, lastLand: -10.5, failT: 0.5, bothOff: 0.5, bodyT: 0.5,
     time: 0.5, dt: 0.016, recoverySteps: 0, totalSteps: 0, closeSteps: 0, marginNow: 0.5, marginPred: 0.5, speed: 0.5,
-    shortfall: 0.5, notCapturable: 0, capSteps: 0, pelvisCmdY: 0.9, pelvisPoseY: 0.9, ffSum: 0.5, refGlide: 0.5, lastFoot: -1, calmLand: false, refHold: false, pickFoot: -1, pickT: 0.5, settleHold: false, fixed: false,
+    shortfall: 0.5, notCapturable: 0, capSteps: 0, capResidual: 0.5, pelvisCmdY: 0.9, pelvisPoseY: 0.9, ffSum: 0.5, refGlide: 0.5, lastFoot: -1, calmLand: false, refHold: false, pickFoot: -1, pickT: 0.5, settleHold: false, fixed: false,
   };
   // (the 0.5 literals above only give V8 a double field representation; real initial values here)
   v.desperation = 0; v.legDecay = 1; v.staggerT = 0; v.calmT = 0; v.bothOff = 0; v.bodyT = 0; v.failT = 0;
-  v.swingT = 0; v.swingHold = 0; v.shiftT = 0; v.time = 0; v.shortfall = 0; v.notCapturable = 0; v.capSteps = 0; v.ffSum = 0;
+  v.swingT = 0; v.swingHold = 0; v.shiftT = 0; v.time = 0; v.shortfall = 0; v.notCapturable = 0; v.capSteps = 0; v.capResidual = 0; v.ffSum = 0;
   let failReason = '';
   const stance = new Uint8Array(2);
   const planted = new Float64Array(6);
@@ -291,6 +300,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   const v2 = new Float64Array(2), v2b = new Float64Array(2), cand = new Float64Array(2), candBest = new Float64Array(2);
   /** Numeric call arguments for the geometry helpers (see geometry.ts: no boxed doubles on the hot path). */
   const ga = new Float64Array(8);
+  const pPred = new Float64Array(3), ikUp = new Float64Array(3), ikFwd = new Float64Array(3), ikPt = new Float64Array(3), ikFootQ = new Float64Array(4);
+  const ikPose = new Float32Array(4 * J);
   const footQ = new Float64Array(4), mat = new Float64Array(9), nrm = new Float64Array(3), fwd = new Float64Array(3), kneeDir = new Float64Array(3);
   const hipW = new Float64Array(3), solePt = new Float64Array(3), hipQ = new Float64Array(4), swingAcc2 = new Float64Array(3), pVirt = new Float64Array(3);
   const spineDofs = new Float64Array(3), headDofs = new Float64Array(3);
@@ -303,7 +314,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   let reqPending = false;
 
   const debug: BalanceBDebug = {
-    mode: 0, swingSide: -1, swingPhase: 0, swingDur: 0, shortfall: 0, notCapturable: 0, capSteps: 0, recoverySteps: 0, totalSteps: 0, desperation: 0, legDecay: 1, disturbed: false, closing: false,
+    mode: 0, swingSide: -1, swingPhase: 0, swingDur: 0, shortfall: 0, notCapturable: 0, capSteps: 0, capResidual: 0, recoverySteps: 0, totalSteps: 0, desperation: 0, legDecay: 1, disturbed: false, closing: false,
     failReason: '', weakness: 1, ffClamp: 1, ffTorque: 0, marginNow: 0, marginPred: 0,
     xi, xiP, xiRef, copDes, swingRef, swingTarget, pelvisCmd, copEst, copI, ffJoint: tq.joint, swingIk: new Float64Array(4),
   };
@@ -492,10 +503,48 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     planIn.copMargin = COP_MARGIN; planIn.predMargin = BALANCE_B_TUNING.predMargin; planIn.tdFrac = TD ? 1 : BALANCE_B_TUNING.tdFrac;
     planIn.overshoot = params.stepOvershoot; planIn.overLat = BALANCE_B_TUNING.overLat;
     planIn.maxStepLength = params.maxStepLength;
-    planIn.capSteps = BALANCE_B_TUNING.capSteps; planIn.capT = params.minStepDuration;
+    planIn.capSteps = BALANCE_B_TUNING.capSteps; planIn.capT = params.minStepDuration; planIn.capMargin = BALANCE_B_TUNING.capMargin;
     planFoothold(planIn, plan);
+    if (plan.notCapturable === 1 && BALANCE_B_TUNING.ncAcc > 0 && planIn.Tswing > 0) {
+      // not capturable: the one step that lands where it is announced (the accurate swing's reach), not the longest
+      planIn.reachTable = 1; planIn.capSteps = 0; planIn.reachScale *= BALANCE_B_TUNING.ncScale;
+      planFoothold(planIn, plan);
+      plan.notCapturable = 1;
+    }
+    if (BALANCE_B_TUNING.ikReach > 0) ikReachClamp(sw, planIn.T * planIn.tdFrac + planIn.delay);
     cand[0] = plan.x; cand[1] = plan.z;
-    v.shortfall = plan.shortfall; v.notCapturable = plan.notCapturable; v.capSteps = plan.capSteps;
+    v.shortfall = plan.shortfall; v.notCapturable = plan.notCapturable; v.capSteps = plan.capSteps; v.capResidual = plan.capResidual;
+  }
+
+  /**
+   * Backward reach from the leg's joint limits: a step landing behind the pelvis needs hip extension (limit about
+   * 25 deg), and in a backward fall the pelvis is pitched back, so the first backward step can land only a little
+   * behind the body (measured: 0.25 m short of plans at push 60). Solve the swing leg for the landing point from
+   * the pelvis predicted at touchdown (current orientation) and move the landing point toward the pelvis until the
+   * hip needs no more than ikReachTol rad of limit correction: the announced target is where the foot can land.
+   */
+  function ikReachClamp(sw: number, ttd: number): void {
+    const fx = hfx(), fz = hfz();
+    pPred[0] = P[0]! + vel[0]! * ttd; pPred[1] = P[1]!; pPred[2] = P[2]! + vel[2]! * ttd;
+    const lon = (plan.x - pPred[0]!) * fx + (plan.z - pPred[2]!) * fz;
+    if (lon > -0.05) return;
+    ikUp[0] = 0; ikUp[1] = 1; ikUp[2] = 0; ikFwd[0] = fx; ikFwd[1] = 0; ikFwd[2] = fz;
+    footRotation(ikUp, 0, ikFwd, 0, mat, ikFootQ, 0);
+    const y = footPos[3 * (1 - sw) + 1]!;
+    if (ikReachOk(sw, 1, lon, y, fx, fz)) return;
+    let lo = 0, hi = 1;
+    for (let i = 0; i < 6; i++) { const m = 0.5 * (lo + hi); if (ikReachOk(sw, m, lon, y, fx, fz)) lo = m; else hi = m; }
+    const back = (1 - lo) * lon;
+    plan.x -= fx * back; plan.z -= fz * back;
+    plan.shortfall += Math.abs(back);
+  }
+
+  /** ikReachClamp's test: t = 1 the plan, t = 0 level with the predicted pelvis along the heading. */
+  function ikReachOk(sw: number, t: number, lon: number, y: number, fx: number, fz: number): boolean {
+    const back = (1 - t) * lon;
+    ikPt[0] = plan.x - fx * back; ikPt[1] = y; ikPt[2] = plan.z - fz * back;
+    const r = ik[sw]!.solve(pPred, 0, Q, 0, ikPt, 0, ikFootQ, 0, ikFwd, 0, ikPose, true);
+    return r.hipCorrection <= BALANCE_B_TUNING.ikReachTol && r.shortfall <= 0.03;
   }
 
   /** Ground under (x, z): swingTarget[1] and swingNormal. */
@@ -541,7 +590,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
    */
   function pickStep(): void {
     const T0 = stepTime(urgency()), T1 = accRegime() && v.speed >= BALANCE_B_TUNING.durSpeedMin ? Math.max(BALANCE_B_TUNING.durFloor, params.minStepDuration * BALANCE_B_TUNING.durScale) : params.minStepDuration;
-    let best = Infinity, nc = 0, ncs = 0;
+    let best = Infinity, nc = 0, ncs = 0, ncr = 0;
     v.pickFoot = -1;
     for (let k = 0; k < 2; k++) {
       if (stance[k] !== 1 || stance[1 - k] !== 1) continue;
@@ -552,12 +601,12 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         if (i === 1 && T1 >= T0 - 1e-6) break;
         planTarget(k, T + shift);
         const sc = v.shortfall + pen + (i === 1 ? 0.01 : 0);
-        if (sc < best) { best = sc; v.pickFoot = k; v.pickT = T; candBest[0] = cand[0]!; candBest[1] = cand[1]!; nc = v.notCapturable; ncs = v.capSteps; }
+        if (sc < best) { best = sc; v.pickFoot = k; v.pickT = T; candBest[0] = cand[0]!; candBest[1] = cand[1]!; nc = v.notCapturable; ncs = v.capSteps; ncr = v.capResidual; }
         if (v.shortfall < 0.02) break;
       }
     }
     if (v.pickFoot < 0) { v.pickFoot = chooseFoot(); v.pickT = T0; planTarget(v.pickFoot, T0); return; }
-    cand[0] = candBest[0]!; cand[1] = candBest[1]!; v.notCapturable = nc; v.capSteps = ncs;
+    cand[0] = candBest[0]!; cand[1] = candBest[1]!; v.notCapturable = nc; v.capSteps = ncs; v.capResidual = ncr;
   }
 
   function beginStep(ctx: BehaviourContext, sw: number, T: number, closing: boolean, voluntary: boolean): void {
@@ -1544,7 +1593,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     debug.mode = v.mode;
     debug.swingSide = v.swingSide;
     debug.swingDur = v.swingDur;
-    debug.shortfall = v.shortfall; debug.notCapturable = v.notCapturable; debug.capSteps = v.capSteps;
+    debug.shortfall = v.shortfall; debug.notCapturable = v.notCapturable; debug.capSteps = v.capSteps; debug.capResidual = v.capResidual;
     debug.swingPhase = v.mode === MODE_SWING ? v.swingT / (v.swingDur + v.swingHold) : v.mode === MODE_SHIFT ? -v.shiftT : 0;
     debug.recoverySteps = v.recoverySteps;
     debug.totalSteps = v.totalSteps;

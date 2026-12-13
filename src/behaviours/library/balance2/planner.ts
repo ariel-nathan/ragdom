@@ -8,7 +8,10 @@
  *   plan.notCapturable  1 when no sequence of at most capSteps reach-capped steps (this one included) brings the
  *                       capture point back inside the support foot (sole half extents + CAPTURE_TOL), 0 otherwise
  *                       (and always 0 when capSteps is 0);
- *   plan.capSteps       the number of steps that do catch it (1 = this step alone), 0 when not capturable.
+ *   plan.capSteps       the number of steps that do catch it (1 = this step alone), 0 when not capturable;
+ *   plan.capResidual    when the sequence does not catch it: how far the capture point stays outside the last
+ *                       foot; notCapturable is 1 only when this exceeds StepPlanInput.capMargin (the model is
+ *                       pessimistic: recovered pushes at 60-75 N·s often miss by a little).
  *
  * notCapturable = 1 means: take this step (it is still the best achievable one, and its target is truthful), but do
  * not chain further recovery steps after it in the hope of catching the fall; the fall cannot be caught by stepping.
@@ -92,6 +95,8 @@ export interface StepPlanInput {
   /** Capturability test: longest step sequence considered (0 disables it) and the swing time of the later steps (s). */
   capSteps: number;
   capT: number;
+  /** notCapturable only when the sequence misses by more than this (m). */
+  capMargin: number;
 }
 
 /** Planner result: the landing point, the predicted capture point at touchdown and how far the landing falls short. */
@@ -116,6 +121,8 @@ export interface StepPlan {
   notCapturable: number;
   /** Steps that catch the capture point (1 = this one), 0 when not capturable or the test is off. */
   capSteps: number;
+  /** When not caught within input.capSteps steps: how far (m) the capture point is outside the last foot, else 0. */
+  capResidual: number;
 }
 
 export function createStepPlanInput(hx: number, hz: number): StepPlanInput {
@@ -124,12 +131,12 @@ export function createStepPlanInput(hx: number, hz: number): StepPlanInput {
     stance: makeRect(hx, hz), sx: 0.5, sz: 0.5, xix: 0.5, xiz: 0.5, omega: 3.2, T: 0.36, hfx: 0.5, hfz: 0.5, side: 1,
     speed: 0.5, weakness: 1.5, copMargin: 0.02, predMargin: 0.035, tdFrac: 0.88, delay: 1 / 60, overshoot: 0.02, overLat: 0.07,
     wx: 0.5, wz: 0.5, Tswing: 0, reachScale: 1, reachTable: 0, crossMax: 0, crossNeed: 0.05, crossLon: 0.2, minWidth: 0.14, maxWidth: 0.7, maxStepLength: 0.75,
-    capSteps: 0, capT: 0.27,
+    capSteps: 0, capT: 0.27, capMargin: 0,
   };
 }
 
 export function createStepPlan(): StepPlan {
-  return { x: 0.5, z: 0.5, tdx: 0.5, tdz: 0.5, copx: 0.5, copz: 0.5, shortfall: 0.5, cross: 0, notCapturable: 0, capSteps: 0 };
+  return { x: 0.5, z: 0.5, tdx: 0.5, tdz: 0.5, copx: 0.5, copz: 0.5, shortfall: 0.5, cross: 0, notCapturable: 0, capSteps: 0, capResidual: 0 };
 }
 
 /**
@@ -171,19 +178,23 @@ export function planFoothold(p: StepPlanInput, out: StepPlan): void {
       else { out.x = px; out.z = pz; out.cross = 0; }
     }
   }
-  out.notCapturable = 0; out.capSteps = 0;
+  out.notCapturable = 0; out.capSteps = 0; out.capResidual = 0;
   if (p.capSteps > 0) capturability(p, out);
 }
 
 /** Capture point inside the support sole within its half extents plus this (m) counts as caught. */
 export const CAPTURE_TOL = 0.03;
 const simIn = createStepPlanInput(0.05, 0.1);
-const simOut: StepPlan = { x: 0.5, z: 0.5, tdx: 0.5, tdz: 0.5, copx: 0.5, copz: 0.5, shortfall: 0.5, cross: 0, notCapturable: 0, capSteps: 0 };
+const simOut: StepPlan = { x: 0.5, z: 0.5, tdx: 0.5, tdz: 0.5, copx: 0.5, copz: 0.5, shortfall: 0.5, cross: 0, notCapturable: 0, capSteps: 0, capResidual: 0 };
 
-function caught(xix: number, xiz: number, sx: number, sz: number, fx: number, fz: number, hx: number, hz: number): boolean {
+/** How far (m) the capture point lies outside the sole (half extents hx across, hz along the heading). */
+function excess(xix: number, xiz: number, sx: number, sz: number, fx: number, fz: number, hx: number, hz: number): number {
   const dx = xix - sx, dz = xiz - sz;
   const lon = Math.abs(dx * fx + dz * fz) - hz, lat = Math.abs(dx * fz - dz * fx) - hx;
-  return Math.max(lon, lat, 0) <= CAPTURE_TOL;
+  return Math.max(lon, lat, 0);
+}
+function caught(xix: number, xiz: number, sx: number, sz: number, fx: number, fz: number, hx: number, hz: number): boolean {
+  return excess(xix, xiz, sx, sz, fx, fz, hx, hz) <= CAPTURE_TOL;
 }
 
 function capturability(p: StepPlanInput, out: StepPlan): void {
@@ -206,7 +217,9 @@ function capturability(p: StepPlanInput, out: StepPlan): void {
     xix = simOut.tdx; xiz = simOut.tdz; wx = sx; wz = sz; sx = simOut.x; sz = simOut.z; side = -side;
     if (caught(xix, xiz, sx, sz, fx, fz, hx, hz)) { out.capSteps = n; return; }
   }
-  out.notCapturable = 1;
+  // beyond the model's margin only: the body also catches some of what the stepping model cannot (measured)
+  out.capResidual = excess(xix, xiz, sx, sz, fx, fz, hx, hz);
+  out.notCapturable = out.capResidual > p.capMargin ? 1 : 0;
 }
 
 /** Constrained landing point for the ideal point (dx, dz) into out.x/z (and out.cross); returns the shortfall. */
