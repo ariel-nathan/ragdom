@@ -15,7 +15,7 @@
 import { POSE_STRIDE } from '../../../core/types.js';
 import { bodyIndex, barePartName, durationOf } from '../../metrics.js';
 import type { Recording } from '../../types.js';
-import { CLEAN_FALL, EVENT_MATCH, LOAD, MOTION, RECOVERY_COM_SPEED, RECOVERY_HOLD, SANITY, STEP_CLASS } from './targets.js';
+import { CLEAN_FALL, EVENT_MATCH, LOAD, MOTION, RECOVERY_COM_SPEED, RECOVERY_HOLD, SANITY, SOLE_CONTACT_TOL, STEP_CLASS } from './targets.js';
 
 // ---- small helpers ------------------------------------------------------------------
 
@@ -189,11 +189,17 @@ export interface RunAnalysis {
   readonly phantomSteps: number;
   /** `footDown` events with no touchdown of that foot within +-0.1 s (information). */
   readonly footDownUnmatched: number;
+  /** Step / footDown events and foot lift-offs at or after the pelvis started to fall: reported here, not counted anywhere else. */
+  readonly duringFall: { readonly stepEvents: number; readonly footDownEvents: number; readonly liftOffs: number };
+  /** Mean per-step wall time (ms) of the whole run: information (a check only in `--perf` mode). */
+  readonly stepMsMean: number;
   readonly unreportedSteps: number;
   readonly landingErrors: readonly number[];
   readonly stance: { readonly width: number; readonly foreAft: number; readonly crossed: boolean; readonly valid: boolean };
   readonly motion: {
     readonly supportSlideP95: number;
+    /** The same loaded-stance slide measured at the foot body ORIGIN (the old definition), for comparison. */
+    readonly supportSlideOriginP95: number;
     /** p95 over steps of the distance a lightly loaded foot dragged along the ground (NaN without load tracks). */
     readonly dragP95: number;
     readonly stanceCount: number;
@@ -224,6 +230,98 @@ export interface RunAnalysis {
 function pos(rec: Recording, index: number, i: number): V3 {
   const o = (i * rec.bodies.length + index) * POSE_STRIDE;
   return [rec.poses[o]!, rec.poses[o + 1]!, rec.poses[o + 2]!];
+}
+
+/** The four sole corners of body `fi` at sample `i` as [x0,y0,z0, ...] in world space, or null when the body is not a box. */
+export function soleCorners(rec: Recording, fi: number, i: number): number[] | null {
+  const sh = rec.bodies[fi]?.shape;
+  if (!sh || sh.kind !== 'box') return null;
+  const o = (i * rec.bodies.length + fi) * POSE_STRIDE;
+  const [px, py, pz, qx, qy, qz, qw] = [rec.poses[o]!, rec.poses[o + 1]!, rec.poses[o + 2]!, rec.poses[o + 3]!, rec.poses[o + 4]!, rec.poses[o + 5]!, rec.poses[o + 6]!];
+  const [hx, hy, hz] = sh.halfExtents;
+  const out: number[] = [];
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      const vx = sx * hx;
+      const vy = -hy;
+      const vz = sz * hz;
+      // v' = v + 2 w (q x v) + 2 q x (q x v)
+      const tx = 2 * (qy * vz - qz * vy);
+      const ty = 2 * (qz * vx - qx * vz);
+      const tz = 2 * (qx * vy - qy * vx);
+      out.push(px + vx + qw * tx + (qy * tz - qz * ty), py + vy + qw * ty + (qz * tx - qx * tz), pz + vz + qw * tz + (qx * ty - qy * tx));
+    }
+  }
+  return out;
+}
+
+/**
+ * Horizontal travel (m) of a foot's supporting contact at sample `i` relative to sample `i0` (`c0` = corners at i0): the sole corners within
+ * SOLE_CONTACT_TOL of the lowest corner are the supporting ones, and the result is the smallest travel among them (a planted edge
+ * means the foot is not sliding even when the foot rolls onto it and the body origin moves). Falls back to the origin travel.
+ */
+function soleTravel(rec: Recording, fi: number, i: number, c0: number[] | null, p0: V3): number {
+  const c = c0 ? soleCorners(rec, fi, i) : null;
+  if (!c0 || !c) {
+    const p = pos(rec, fi, i);
+    return Math.hypot(p[0] - p0[0], p[2] - p0[2]);
+  }
+  let ymin = Infinity;
+  for (let k = 0; k < 4; k++) ymin = Math.min(ymin, c[k * 3 + 1]!);
+  let best = Infinity;
+  for (let k = 0; k < 4; k++) if (c[k * 3 + 1]! <= ymin + SOLE_CONTACT_TOL) best = Math.min(best, Math.hypot(c[k * 3]! - c0[k * 3]!, c[k * 3 + 2]! - c0[k * 3 + 2]!));
+  return best;
+}
+
+/**
+ * Peak part speed of character 0, relative to the limit `base`: the recorded `maxPartSpeed` track outside the impulse window, and inside it
+ * (first push .. last push + SANITY.impulseWindow) the struck part may reach max(base, 1.15 J / m) while every other part is held to `base`
+ * (from pose differences). Returns a speed (m/s) that is directly comparable with `base`: the struck part's speed is scaled by base / bound.
+ */
+export function peakPartSpeed(rec: Recording, base: number): number {
+  const n = rec.steps;
+  const dt = rec.dt;
+  const track = rec.tracks.maxPartSpeed;
+  const J = metaNum(rec, 'J', 0);
+  const part = typeof rec.meta?.part === 'string' ? rec.meta.part : '';
+  const bound = speedBound(rec, part, J, base);
+  if (!(bound > base) || rec.poses.length === 0) return maxOf(track);
+  const w0 = Math.max(1, Math.round(metaNum(rec, 'tFirst', 0) / dt));
+  const w1 = Math.min(n - 1, Math.round((metaNum(rec, 'tLast', 0) + SANITY.impulseWindow) / dt));
+  let peak = Number.NEGATIVE_INFINITY;
+  for (let i = 0; i < n; i++) if ((i < w0 || i > w1) && track[i]! > peak) peak = track[i]!;
+  const bodies: number[] = [];
+  rec.bodies.forEach((b, k) => {
+    if (b.role === 'character' && b.character === 0) bodies.push(k);
+  });
+  const struck = bodyIndex(rec, part);
+  for (let i = w0; i <= w1; i++) {
+    if (track[i]! <= base) {
+      peak = Math.max(peak, track[i]!);
+      continue;
+    }
+    for (const k of bodies) {
+      const a = pos(rec, k, i);
+      const b = pos(rec, k, i - 1);
+      const v = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) / dt;
+      peak = Math.max(peak, k === struck ? (v * base) / bound : v);
+    }
+  }
+  return peak;
+}
+
+/** Lowest body origin of any non-static body above the local surface `heightAt(x, z)` (m; negative = below it). NaN without poses. */
+export function lowestAboveSurface(rec: Recording, heightAt: (x: number, z: number) => number): number {
+  if (rec.poses.length === 0) return Number.NaN;
+  let m = Infinity;
+  for (let k = 0; k < rec.bodies.length; k++) {
+    if (rec.bodies[k]!.role === 'static') continue;
+    for (let i = 0; i < rec.steps; i++) {
+      const p = pos(rec, k, i);
+      m = Math.min(m, p[1] - heightAt(p[0], p[2]));
+    }
+  }
+  return m;
 }
 
 /** Total character-0 weight (N) from recorded masses. */
@@ -363,8 +461,16 @@ export function analyseRun(rec: Recording): RunAnalysis {
 
   // events
   const ev = balanceEvents(rec);
-  const stepEvents = ev.filter((e) => e.type === 'step' && e.step >= iFirst);
-  const downEvents = ev.filter((e) => e.type === 'footDown' && e.step >= iFirst);
+  // Once the pelvis is falling, feet leaving the ground and step events are the fall, not stepping: both sides use the same window.
+  const fallStart = (() => {
+    for (let i = iFirst; i < n; i++) if (pelvisAbove[i]! < CLEAN_FALL.pelvisFraction * standingPelvis) return i;
+    return -1;
+  })();
+  const inFall = (s: number): boolean => fallStart >= 0 && s >= fallStart;
+  const stepEventsAll = ev.filter((e) => e.type === 'step' && e.step >= iFirst);
+  const downEventsAll = ev.filter((e) => e.type === 'footDown' && e.step >= iFirst);
+  const stepEvents = stepEventsAll.filter((e) => !inFall(e.step));
+  const downEvents = downEventsAll.filter((e) => !inFall(e.step));
   const lost = ev.find((e) => e.type === 'balanceLost');
   const balanceLostAt = lost ? lost.step * dt : Number.NaN;
   const balanceLostReason = lost?.data?.reason !== undefined ? String(lost.data.reason) : '';
@@ -373,12 +479,8 @@ export function analyseRun(rec: Recording): RunAnalysis {
   // independent steps from contacts
   const allContactSteps = detectContactSteps(rec, iFirst, footI);
 
-  // Once the pelvis is falling, feet leaving the ground is the fall, not stepping.
-  const fallStart = (() => {
-    for (let i = iFirst; i < n; i++) if (pelvisAbove[i]! < CLEAN_FALL.pelvisFraction * standingPelvis) return i;
-    return -1;
-  })();
   const contactSteps = fallStart >= 0 ? allContactSteps.filter((s) => s.liftStep < fallStart) : allContactSteps;
+  const duringFall = { stepEvents: stepEventsAll.length - stepEvents.length, footDownEvents: downEventsAll.length - downEvents.length, liftOffs: allContactSteps.length - contactSteps.length };
 
   // phantom / unreported steps and landing errors
   let phantom = 0;
@@ -475,7 +577,7 @@ export function analyseRun(rec: Recording): RunAnalysis {
   } else if (fellStep >= 0) {
     const lostBefore = Number.isFinite(balanceLostAt) && Math.round(balanceLostAt / dt) <= fellStep;
     const sanityOk =
-      maxOf(rec.tracks.maxJointSeparation) <= CLEAN_FALL.maxJointSeparation && maxOf(rec.tracks.maxLimitViolationDeg) <= CLEAN_FALL.maxLimitViolationDeg && maxOf(rec.tracks.maxPartSpeed) <= CLEAN_FALL.maxPartSpeed;
+      maxOf(rec.tracks.maxJointSeparation) <= CLEAN_FALL.maxJointSeparation && maxOf(rec.tracks.maxLimitViolationDeg) <= CLEAN_FALL.maxLimitViolationDeg && peakPartSpeed(rec, CLEAN_FALL.maxPartSpeed) <= CLEAN_FALL.maxPartSpeed;
     const clean = attempted >= CLEAN_FALL.minStepsAttempted && lostBefore && sanityOk;
     outcome = clean ? 'fell-clean' : 'fell-unclean';
     const why: string[] = [];
@@ -492,6 +594,7 @@ export function analyseRun(rec: Recording): RunAnalysis {
 
   // motion quality (over stepping runs; values are NaN when nothing stepped)
   const slides: number[] = [];
+  const slidesOrigin: number[] = [];
   const drags: number[] = [];
   let stanceCount = 0;
   for (const foot of ['l', 'r'] as const) {
@@ -523,12 +626,16 @@ export function analyseRun(rec: Recording): RunAnalysis {
         const start = i + Math.round(MOTION.slideSettle / dt);
         if (start < j) {
           const p0 = pos(rec, footI[foot], start);
+          const c0 = soleCorners(rec, footI[foot], start);
           let worst = 0;
+          let worstOrigin = 0;
           for (let k = start; k < j; k++) {
             const p = pos(rec, footI[foot], k);
-            worst = Math.max(worst, Math.hypot(p[0] - p0[0], p[2] - p0[2]));
+            worstOrigin = Math.max(worstOrigin, Math.hypot(p[0] - p0[0], p[2] - p0[2]));
+            worst = Math.max(worst, soleTravel(rec, footI[foot], k, c0, p0));
           }
           slides.push(worst);
+          slidesOrigin.push(worstOrigin);
           stanceCount++;
         }
         i = j;
@@ -640,11 +747,14 @@ export function analyseRun(rec: Recording): RunAnalysis {
     steps: contactSteps,
     phantomSteps: phantom,
     footDownUnmatched,
+    duringFall,
+    stepMsMean: meanArr(rec.tracks.stepMs),
     unreportedSteps: unreported,
     landingErrors: landing,
     stance,
     motion: {
       supportSlideP95: percentile(slides, 95),
+      supportSlideOriginP95: percentile(slidesOrigin, 95),
       dragP95: percentile(drags, 95),
       stanceCount,
       stepLengthMin: lens.length ? Math.min(...lens) : Number.NaN,
@@ -665,6 +775,13 @@ export function analyseRun(rec: Recording): RunAnalysis {
     bodyWeightN: weight,
     maxPartSpeed: maxOf(rec.tracks.maxPartSpeed),
   };
+}
+
+function meanArr(a: Float32Array): number {
+  if (a.length === 0) return Number.NaN;
+  let s = 0;
+  for (let i = 0; i < a.length; i++) s += a[i]!;
+  return s / a.length;
 }
 
 function maxOf(a: Float32Array): number {

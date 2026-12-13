@@ -8,7 +8,7 @@
  * cell has a text label, and pass/fail always shows PASS/FAIL or a check/cross mark.
  */
 import type { SummaryJson } from '../../report.js';
-import { DIRECTIONS, PUSH_BANDS, STRENGTH } from './targets.js';
+import { BEHAVIOUR_COST_MS, DIRECTIONS, PUSH_BANDS, STEP_MS, STRENGTH } from './targets.js';
 
 // ---- input shapes (analysis after a JSON round trip: NaN became null) ------------------------
 
@@ -29,9 +29,11 @@ interface AnalysisJson {
   unreportedSteps: number;
   assistNet?: boolean;
   assistInternal?: { forcePeakFraction: N; forceMeanFraction: N; torquePeak: N; torqueMean: N };
-  motion: { airTimeMin?: N; clearanceMin?: N; supportSlideP95: N; legGapMin: N; pelvisVertAccPeak: N; trunkTiltPeakDeg: N; timeToStill: N; stepLengthMin: N; stepLengthMax: N; swingMin: N; swingMax: N };
+  motion: { airTimeMin?: N; clearanceMin?: N; supportSlideP95: N; supportSlideOriginP95?: N; legGapMin: N; pelvisVertAccPeak: N; trunkTiltPeakDeg: N; timeToStill: N; stepLengthMin: N; stepLengthMax: N; swingMin: N; swingMax: N };
   assist: { forcePeakFraction: N; forceMeanFraction: N; torquePeak: N; torqueMean: N };
   behavioursMsMean: N;
+  stepMsMean?: N;
+  duringFall?: { stepEvents: number; footDownEvents: number; liftOffs: number };
 }
 
 type RunJson = SummaryJson['runs'][number];
@@ -111,7 +113,9 @@ export interface Phase2Report {
   /** Step quality over all stepping runs: counted steps (air >= 0.1 s, clearance >= 2 cm), those meeting the target (>= 0.25 s, >= 4 cm), shuffles. */
   readonly stepQuality: { counted: number; meetsTarget: number; shuffles: number; runsWithShuffles: number; runsWithSteps: number };
   readonly motion: readonly { metric: string; unit: string; n: number; min: number; median: number; p95: number; max: number }[];
-  readonly cost: { behavioursMsMean: number; behavioursMsMax: number; overWarn: number; overFail: number; warn: number; fail: number; stepMsMean: number };
+  readonly cost: { behavioursMsMean: number; behavioursMsMax: number; overWarn: number; overFail: number; warn: number; fail: number; stepMsMean: number; stepMsMedian: number; stepMsP95: number; stepOverBudget: number; behavioursMsMedian: number; behavioursMsP95: number };
+  /** Step / footDown events and lift-offs after the fall began (excluded from the phantom / unreported / landing checks). */
+  readonly duringFall: { runs: number; stepEvents: number; footDownEvents: number; liftOffs: number };
   readonly random: readonly { bin: string; runs: number; recovered: number; fellClean: number; failed: number }[];
   readonly strength: readonly { direction: number; strength: number; largestRecovered: number; recoveredImpulses: readonly number[]; recovered: number; runs: number }[];
   readonly worst: readonly WorstCase[];
@@ -301,7 +305,8 @@ export function aggregate(summary: SummaryJson, previous?: SummaryJson): Phase2R
     return { metric, unit, n: v.length, min: v.length ? Math.min(...v) : Number.NaN, median: percentile(v, 50), p95: percentile(v, 95), max: v.length ? Math.max(...v) : Number.NaN };
   };
   const motion = [
-    stat('support-foot slide per stance (p95)', 'm', (a) => a.motion.supportSlideP95),
+    stat('loaded-support slide per stance, at the sole (p95)', 'm', (a) => a.motion.supportSlideP95),
+    stat('loaded-support slide per stance, at the foot origin (old, p95)', 'm', (a) => a.motion.supportSlideOriginP95 ?? null),
     stat('shortest step length', 'm', (a) => a.motion.stepLengthMin),
     stat('longest step length', 'm', (a) => a.motion.stepLengthMax),
     stat('shortest swing (air time)', 's', (a) => a.motion.swingMin),
@@ -328,7 +333,7 @@ export function aggregate(summary: SummaryJson, previous?: SummaryJson): Phase2R
 
   // cost
   const bms = withA.map((r) => num(r.a!.behavioursMsMean)).filter(Number.isFinite);
-  const stepMs = runs.map((r) => r.raw.checks.find((c) => c.name === 'sanity: mean step time')?.value).filter((v): v is number => typeof v === 'number');
+  const stepMs = withA.map((r) => num(r.a!.stepMsMean ?? null)).filter(Number.isFinite);
   const cost = {
     behavioursMsMean: meanOf(bms),
     behavioursMsMax: maxOfArr(bms),
@@ -337,6 +342,18 @@ export function aggregate(summary: SummaryJson, previous?: SummaryJson): Phase2R
     warn: 0.05,
     fail: 0.15,
     stepMsMean: meanOf(stepMs),
+    stepMsMedian: percentile(stepMs, 50),
+    stepMsP95: percentile(stepMs, 95),
+    stepOverBudget: stepMs.filter((v) => v > STEP_MS).length,
+    behavioursMsMedian: percentile(bms, 50),
+    behavioursMsP95: percentile(bms, 95),
+  };
+  const fallRuns = withA.filter((r) => !!r.a!.duringFall && r.a!.duringFall!.stepEvents + r.a!.duringFall!.footDownEvents + r.a!.duringFall!.liftOffs > 0);
+  const duringFall = {
+    runs: fallRuns.length,
+    stepEvents: fallRuns.reduce((s, r) => s + r.a!.duringFall!.stepEvents, 0),
+    footDownEvents: fallRuns.reduce((s, r) => s + r.a!.duringFall!.footDownEvents, 0),
+    liftOffs: fallRuns.reduce((s, r) => s + r.a!.duringFall!.liftOffs, 0),
   };
 
   // random pushes by impulse bin (largest impulse of the run)
@@ -402,6 +419,7 @@ export function aggregate(summary: SummaryJson, previous?: SummaryJson): Phase2R
     assist,
     motion,
     cost,
+    duringFall,
     stepQuality: sq,
     random,
     strength,
@@ -633,7 +651,8 @@ export function renderHtml(r: Phase2Report, options: { readonly sandboxUrl?: str
   );
 
   sections.push(
-    `<h2>Cost</h2><p>Behaviour layer time per step per character: mean ${fmt(r.cost.behavioursMsMean)} ms, worst run ${fmt(r.cost.behavioursMsMax)} ms. Warn above ${r.cost.warn} ms: ${r.cost.overWarn} run(s); fail above ${r.cost.fail} ms: ${r.cost.overFail} run(s). Mean world step ${fmt(r.cost.stepMsMean)} ms.</p>`,
+    `<h2>Cost</h2><p>Behaviour layer time per step per character: mean ${fmt(r.cost.behavioursMsMean)} ms, worst run ${fmt(r.cost.behavioursMsMax)} ms. Warn above ${r.cost.warn} ms: ${r.cost.overWarn} run(s); fail above ${r.cost.fail} ms: ${r.cost.overFail} run(s). Mean world step ${fmt(r.cost.stepMsMean)} ms. Timing is information only here (use <code>--perf</code> for checks): step time median ${fmt(r.cost.stepMsMedian)} / p95 ${fmt(r.cost.stepMsP95)} ms, ${r.cost.stepOverBudget} run(s) over ${STEP_MS} ms.</p>`,
+    `<h2>During the fall</h2><p>Events and lift-offs after the pelvis started to fall are not judged (not phantom, unreported or landing): ${r.duringFall.stepEvents} step event(s), ${r.duringFall.footDownEvents} footDown event(s), ${r.duringFall.liftOffs} lift-off(s) in ${r.duringFall.runs} run(s).</p>`,
   );
 
   if (r.random.some((x) => x.runs > 0)) {
@@ -687,6 +706,16 @@ export interface FamilyRow {
   readonly recoveryRequired: boolean;
 }
 
+export interface TimingSummary {
+  readonly stepMsMedian: number;
+  readonly stepMsP95: number;
+  readonly stepOverBudget: number;
+  readonly behavioursMsMedian: number;
+  readonly behavioursMsP95: number;
+  readonly behavioursOverBudget: number;
+  readonly runs: number;
+}
+
 export interface FamilyTotals {
   readonly passed: number;
   readonly runs: number;
@@ -709,7 +738,7 @@ function recoveryRequired(meta: Readonly<Record<string, number | string | boolea
   return kind === 'shove' || kind === 'double' || kind === 'terrain-quiet' || kind === 'terrain-push';
 }
 
-export function familyTable(summary: SummaryJson): { rows: FamilyRow[]; totals: FamilyTotals } {
+export function familyTable(summary: SummaryJson): { rows: FamilyRow[]; totals: FamilyTotals; timing: TimingSummary } {
   const groups = new Map<string, { meta: Readonly<Record<string, number | string | boolean>>; runs: RunJson[] }>();
   for (const r of summary.runs) {
     const meta = r.meta ?? {};
@@ -735,7 +764,20 @@ export function familyTable(summary: SummaryJson): { rows: FamilyRow[]; totals: 
       };
     });
   const req = rows.filter((r) => r.recoveryRequired);
+  const all = summary.runs.map((r) => r.analysis as AnalysisJson | undefined).filter((a): a is AnalysisJson => !!a);
+  const sm = all.map((a) => num(a.stepMsMean ?? null)).filter(Number.isFinite);
+  const bm = all.map((a) => num(a.behavioursMsMean)).filter(Number.isFinite);
+  const timing: TimingSummary = {
+    stepMsMedian: percentile(sm, 50),
+    stepMsP95: percentile(sm, 95),
+    stepOverBudget: sm.filter((v) => v > STEP_MS).length,
+    behavioursMsMedian: percentile(bm, 50),
+    behavioursMsP95: percentile(bm, 95),
+    behavioursOverBudget: bm.filter((v) => v > BEHAVIOUR_COST_MS.fail).length,
+    runs: all.length,
+  };
   return {
+    timing,
     rows,
     totals: {
       passed: rows.reduce((s, r) => s + r.passed, 0),
@@ -748,10 +790,15 @@ export function familyTable(summary: SummaryJson): { rows: FamilyRow[]; totals: 
 }
 
 /** The console table: one row per family plus the two totals. `*` marks families where recovery is required. */
-export function formatFamilyTable(t: { rows: readonly FamilyRow[]; totals: FamilyTotals }): string {
+export function formatFamilyTable(t: { rows: readonly FamilyRow[]; totals: FamilyTotals; timing?: TimingSummary }): string {
+  const f2 = (v: number, d: number): string => (Number.isFinite(v) ? v.toFixed(d) : '-');
+  const tm = t.timing;
+  const timingLines = tm
+    ? [`timing (information only, not a check; --perf makes it one): step time median ${f2(tm.stepMsMedian, 3)} / p95 ${f2(tm.stepMsP95, 3)} ms (${tm.stepOverBudget} of ${tm.runs} over ${STEP_MS} ms); behaviours median ${f2(tm.behavioursMsMedian, 3)} / p95 ${f2(tm.behavioursMsP95, 3)} ms (${tm.behavioursOverBudget} of ${tm.runs} over ${BEHAVIOUR_COST_MS.fail} ms)`]
+    : [];
   const f = (v: number | null, d: number): string => (v === null ? '-' : v.toFixed(d));
   const w = Math.max(6, ...t.rows.map((r) => r.family.length)) + 2;
   const head = `${'family'.padEnd(w)}${'pass'.padStart(9)}${'recovered'.padStart(11)}${'clean falls'.padStart(13)}${'med steps'.padStart(11)}${'med slide[m]'.padStart(14)}${'med land err[m]'.padStart(17)}`;
   const lines = t.rows.map((r) => `${(r.family + (r.recoveryRequired ? ' *' : '')).padEnd(w)}${`${r.passed}/${r.runs}`.padStart(9)}${`${r.recovered}/${r.runs}`.padStart(11)}${String(r.cleanFalls).padStart(13)}${f(r.medianSteps, 1).padStart(11)}${f(r.medianLoadedSlide, 3).padStart(14)}${f(r.medianLandingError, 3).padStart(17)}`);
-  return [head, ...lines, `* = recovery required (push <= 75 N·s, hit 30, shove, double push, slope/box/rough terrain)`, `PASS ${t.totals.passed}/${t.totals.runs}`, `RECOVERED ${t.totals.requiredRecovered}/${t.totals.requiredRuns}  (families where recovery is required)`].join('\n');
+  return [head, ...lines, `* = recovery required (push <= 75 N·s, hit 30, shove, double push, slope/box/rough terrain)`, ...timingLines, `PASS ${t.totals.passed}/${t.totals.runs}`, `RECOVERED ${t.totals.requiredRecovered}/${t.totals.requiredRuns}  (families where recovery is required)`].join('\n');
 }
