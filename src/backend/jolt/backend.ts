@@ -23,7 +23,11 @@
  *   (bodyA, bodyB, subShape1, subShape2) and only the FIRST time a manifold is seen in a
  *   step is it recorded (points, depth, approach speed before the solver acted on it);
  *   later substeps' callbacks for it return immediately, so the listener cost does not
- *   grow with the substep count. Sleeping pairs generate no
+ *   grow with the substep count. Jolt reports a manifold at the pose of the collision step
+ *   that found it (the first substep: the START-of-step pose, i.e. one step behind the states
+ *   read after the step). The point is therefore stored in body A's frame and moved with A's
+ *   end-of-step transform in finishContacts, so contact points, depth and the body states all
+ *   describe the same (end-of-step) instant. Sleeping pairs generate no
  *   callbacks, so the previous step's entries are carried over for pairs in which
  *   neither body is active (a resting foot therefore appears every step).
  * - Contact impulses are not exposed by Jolt's listener API: capabilities.contactImpulses
@@ -47,7 +51,7 @@ import type {
   QueryFilter,
   QueryHit,
 } from '../types.js';
-import { CONTACT_STRIDE } from '../types.js';
+import { BODY_EXTERNALS_STRIDE, CONTACT_STRIDE } from '../types.js';
 import { loadJolt, type JoltModule } from './loader.js';
 import { makeShape } from './shapes.js';
 
@@ -112,6 +116,11 @@ interface BodyRec {
   readonly userData: number;
   readonly report: boolean;
   readonly joints: Set<number>;
+  readonly linDamp: number;
+  readonly angDamp: number;
+  gravityFactor: number;
+  /** Pose / velocity / motion type set through the API since the end of the last step. */
+  overwritten: boolean;
 }
 
 const enum JK {
@@ -165,10 +174,17 @@ class ContactBufferImpl implements ContactBuffer {
   readonly bodyA: Int32Array;
   readonly bodyB: Int32Array;
   readonly data: Float32Array;
+  /**
+   * Internal: contact point in body A's frame (relative to its centre of mass) at the moment the
+   * manifold was recorded, used by finishContacts to move the point to A's end-of-step pose.
+   * NaN in slot 0 = A is static (nothing to re-project).
+   */
+  readonly local: Float64Array;
   constructor(cap: number) {
     this.bodyA = new Int32Array(cap);
     this.bodyB = new Int32Array(cap);
     this.data = new Float32Array(cap * CONTACT_STRIDE);
+    this.local = new Float64Array(cap * 3);
   }
 }
 
@@ -312,6 +328,7 @@ class JoltBackend implements PhysicsBackend {
   lastSubsteps = 0;
   private lastDt = 0;
   private disposed = false;
+  private readonly gravity = new Float64Array(3);
   // forces of the current step (re-applied per substep when substeps run as separate Jolt steps)
   private readonly forceBody = new Int32Array(4096);
   private readonly forceKind = new Uint8Array(4096);
@@ -425,6 +442,7 @@ class JoltBackend implements PhysicsBackend {
     const g = o.gravity ?? [0, -9.81, 0];
     this.sV.Set(g[0], g[1], g[2]);
     this.ps.SetGravity(this.sV);
+    this.gravity[0] = g[0]; this.gravity[1] = g[1]; this.gravity[2] = g[2];
 
     this.joltIndexToHandle = new Int32Array(this.maxBodies + 8).fill(-1);
 
@@ -537,7 +555,14 @@ class JoltBackend implements PhysicsBackend {
       body, id, ptr: J.getPointer(body), joltIndex: id.GetIndex(), name: desc.name,
       motion: desc.motion, layer: desc.layer, group, sub, userData: desc.userData ?? -1,
       report: desc.reportContacts ?? false, joints: new Set(),
+      linDamp: desc.linearDamping ?? 0.05, angDamp: desc.angularDamping ?? 0.05, gravityFactor: 1, overwritten: true,
     };
+    this.ensureExtCapacity(h);
+    for (let k = 0; k < 6; k++) {
+      this.extForce[6 * h + k] = 0;
+      this.extImpulse[6 * h + k] = 0;
+    }
+    this.touchImpulse(h); // `overwritten` (new body) is cleared after the next step
     this.bodies[h] = rec;
     this.joltIndexToHandle[rec.joltIndex] = h;
     this.ptrToHandle.set(rec.ptr, h);
@@ -588,12 +613,14 @@ class JoltBackend implements PhysicsBackend {
     const m = motion === 'static' ? J.EMotionType_Static : motion === 'kinematic' ? J.EMotionType_Kinematic : J.EMotionType_Dynamic;
     this.bi.SetMotionType(r.id, m, motion === 'static' ? J.EActivation_DontActivate : J.EActivation_Activate);
     r.motion = motion;
+    this.markOverwritten(body, r);
   }
 
   setBodyPose(body: BodyId, position: Vec3, rotation: Quat): void {
     this.alive();
     const r = this.bodyRec(body);
     this.bi.SetPositionAndRotation(r.id, this.setR(position), this.setQ(rotation), r.motion === 'static' ? this.J.EActivation_DontActivate : this.J.EActivation_Activate);
+    this.markOverwritten(body, r);
   }
 
   setBodyVelocity(body: BodyId, linear: Vec3, angular: Vec3): void {
@@ -602,6 +629,7 @@ class JoltBackend implements PhysicsBackend {
     this.sV.Set(linear[0], linear[1], linear[2]);
     this.sV2.Set(angular[0], angular[1], angular[2]);
     this.bi.SetLinearAndAngularVelocity(r.id, this.sV, this.sV2);
+    this.markOverwritten(body, r);
   }
 
   moveKinematic(body: BodyId, position: Vec3, rotation: Quat, dt: number): void {
@@ -617,7 +645,124 @@ class JoltBackend implements PhysicsBackend {
 
   setGravityFactor(body: BodyId, factor: number): void {
     this.alive();
-    this.bi.SetGravityFactor(this.bodyRec(body).id, factor);
+    const r = this.bodyRec(body);
+    this.bi.SetGravityFactor(r.id, factor);
+    r.gravityFactor = factor;
+  }
+
+  readBodyExternals(bodies: Int32Array, out: Float32Array): void {
+    const g = this.gravity, dt = this.lastDt, F = this.extForce, I = this.extImpulse;
+    for (let i = 0; i < bodies.length; i++) {
+      const h = bodies[i]!;
+      const r = this.bodies[h]!;
+      const k = BODY_EXTERNALS_STRIDE * i;
+      const dyn = r.motion === 'dynamic';
+      out[k] = dyn ? r.linDamp : 0;
+      out[k + 1] = dyn ? r.angDamp : 0;
+      const f = dyn ? r.gravityFactor : 0;
+      out[k + 2] = g[0]! * f;
+      out[k + 3] = g[1]! * f;
+      out[k + 4] = g[2]! * f;
+      for (let c = 0; c < 6; c++) out[k + 5 + c] = F[6 * h + c]! * dt + I[6 * h + c]!;
+      out[k + 11] = (dyn ? 1 : 0) | (r.overwritten ? 2 : 0);
+      out[k + 12] = r.joints.size;
+    }
+  }
+
+  // ---- external-action bookkeeping for readBodyExternals (allocation-free after body creation) ----
+  /** Per body handle: force xyz + torque xyz about the COM consumed by the last step (N, N·m). */
+  private extForce = new Float64Array(6 * 64);
+  /** Per body handle: impulse xyz + angular impulse xyz about the COM applied since the last step ended. */
+  private extImpulse = new Float64Array(6 * 64);
+  private extForceList = new Int32Array(64);
+  private extForceN = 0;
+  private extImpList = new Int32Array(64);
+  private extImpN = 0;
+  private extMarkF = new Uint8Array(64);
+  private extMarkI = new Uint8Array(64);
+
+  private ensureExtCapacity(h: number): void {
+    let cap = this.extMarkF.length;
+    if (h < cap) return;
+    while (cap <= h) cap *= 2;
+    const grow = <T extends Float64Array | Int32Array | Uint8Array>(a: T, n: number): T => {
+      const b = new (a.constructor as new (n: number) => T)(n);
+      b.set(a);
+      return b;
+    };
+    this.extForce = grow(this.extForce, 6 * cap);
+    this.extImpulse = grow(this.extImpulse, 6 * cap);
+    this.extForceList = grow(this.extForceList, cap);
+    this.extImpList = grow(this.extImpList, cap);
+    this.extMarkF = grow(this.extMarkF, cap);
+    this.extMarkI = grow(this.extMarkI, cap);
+  }
+
+  private markOverwritten(h: number, r: BodyRec): void {
+    r.overwritten = true;
+    this.touchImpulse(h);
+  }
+
+  /** Register h in the list of bodies whose since-last-step bookkeeping is cleared after the next step. */
+  private touchImpulse(h: number): void {
+    if (this.extMarkI[h] === 0) {
+      this.extMarkI[h] = 1;
+      this.extImpList[this.extImpN++] = h;
+    }
+  }
+
+  private recordImpulse(h: number, r: BodyRec, x: number, y: number, z: number, ax: number, ay: number, az: number): void {
+    this.touchImpulse(h);
+    const I = this.extImpulse, o = 6 * h;
+    I[o] = I[o]! + x; I[o + 1] = I[o + 1]! + y; I[o + 2] = I[o + 2]! + z;
+    I[o + 3] = I[o + 3]! + ax; I[o + 4] = I[o + 4]! + ay; I[o + 5] = I[o + 5]! + az;
+    void r;
+  }
+
+  /** Before a step: per-body sums of the forces recorded for it (torques about the current COM). */
+  private collectStepForces(): void {
+    const F = this.extForce;
+    for (let i = 0; i < this.extForceN; i++) {
+      const h = this.extForceList[i]!;
+      this.extMarkF[h] = 0;
+      for (let c = 0; c < 6; c++) F[6 * h + c] = 0;
+    }
+    this.extForceN = 0;
+    const fd = this.forceData;
+    for (let i = 0; i < this.forceCount; i++) {
+      const h = this.forceBody[i]!;
+      const r = this.bodies[h];
+      if (!r) continue;
+      if (this.extMarkF[h] === 0) {
+        this.extMarkF[h] = 1;
+        this.extForceList[this.extForceN++] = h;
+      }
+      const o = 6 * h;
+      const x = fd[i * 6]!, y = fd[i * 6 + 1]!, z = fd[i * 6 + 2]!;
+      if (this.forceKind[i] === 1) {
+        F[o + 3] = F[o + 3]! + x; F[o + 4] = F[o + 4]! + y; F[o + 5] = F[o + 5]! + z;
+        continue;
+      }
+      F[o] = F[o]! + x; F[o + 1] = F[o + 1]! + y; F[o + 2] = F[o + 2]! + z;
+      const px = fd[i * 6 + 3]!;
+      if (px !== px) continue; // at the COM
+      const c = r.body.GetCenterOfMassPosition();
+      const rx = px - c.GetX(), ry = fd[i * 6 + 4]! - c.GetY(), rz = fd[i * 6 + 5]! - c.GetZ();
+      F[o + 3] = F[o + 3]! + ry * z - rz * y; F[o + 4] = F[o + 4]! + rz * x - rx * z; F[o + 5] = F[o + 5]! + rx * y - ry * x;
+    }
+  }
+
+  /** After a step: impulses / overwrite flags recorded before it are now part of the past. */
+  private clearPendingExternals(): void {
+    const I = this.extImpulse;
+    for (let i = 0; i < this.extImpN; i++) {
+      const h = this.extImpList[i]!;
+      this.extMarkI[h] = 0;
+      for (let c = 0; c < 6; c++) I[6 * h + c] = 0;
+      const r = this.bodies[h];
+      if (r) r.overwritten = false;
+    }
+    this.extImpN = 0;
   }
 
   wake(body: BodyId): void {
@@ -676,8 +821,16 @@ class JoltBackend implements PhysicsBackend {
     const r = this.bodyRec(body);
     if (r.motion !== 'dynamic') return;
     this.sV.Set(impulse[0], impulse[1], impulse[2]);
-    if (worldPoint) this.bi.AddImpulse(r.id, this.sV, this.setR(worldPoint));
-    else this.bi.AddImpulse(r.id, this.sV);
+    if (worldPoint) {
+      this.bi.AddImpulse(r.id, this.sV, this.setR(worldPoint));
+      const c = r.body.GetCenterOfMassPosition();
+      const rx = worldPoint[0] - c.GetX(), ry = worldPoint[1] - c.GetY(), rz = worldPoint[2] - c.GetZ();
+      const [x, y, z] = impulse;
+      this.recordImpulse(body, r, x, y, z, ry * z - rz * y, rz * x - rx * z, rx * y - ry * x);
+    } else {
+      this.bi.AddImpulse(r.id, this.sV);
+      this.recordImpulse(body, r, impulse[0], impulse[1], impulse[2], 0, 0, 0);
+    }
   }
 
   applyAngularImpulse(body: BodyId, impulse: Vec3): void {
@@ -686,6 +839,7 @@ class JoltBackend implements PhysicsBackend {
     if (r.motion !== 'dynamic') return;
     this.sV.Set(impulse[0], impulse[1], impulse[2]);
     this.bi.AddAngularImpulse(r.id, this.sV);
+    this.recordImpulse(body, r, 0, 0, 0, impulse[0], impulse[1], impulse[2]);
   }
 
   addForce(body: BodyId, force: Vec3, worldPoint?: Vec3): void {
@@ -1255,6 +1409,7 @@ class JoltBackend implements PhysicsBackend {
       this.gen = 1;
       this.htGen.fill(0);
     }
+    this.collectStepForces();
     if (this.breakable.size === 0 || sub === 1) {
       this.jolt.Step(dt, sub);
       if (this.breakable.size) this.checkBreaks(dt);
@@ -1278,6 +1433,7 @@ class JoltBackend implements PhysicsBackend {
       }
     }
     this.forceCount = 0;
+    this.clearPendingExternals();
     this.finishContacts();
   }
 
@@ -1485,10 +1641,21 @@ class JoltBackend implements PhysicsBackend {
       c2x = t.GetX(); c2y = t.GetY(); c2z = t.GetZ();
     }
 
+    // body A's pose at this collision step (for re-projection to its end-of-step pose)
+    const rA = aIs1 ? r1 : r2;
+    const aDyn = rA.motion !== 'static';
+    let aqx = 0, aqy = 0, aqz = 0, aqw = 1;
+    const acx = aIs1 ? c1x : c2x, acy = aIs1 ? c1y : c2y, acz = aIs1 ? c1z : c2z;
+    if (aDyn) {
+      const q = rA.body.GetRotation();
+      aqx = q.GetX(); aqy = q.GetY(); aqz = q.GetZ(); aqw = q.GetW();
+    }
+
     const buf = this.front;
     const start = buf.count;
     if (start + npts > this.maxContacts) return; // buffer full: drop
     buf.count += npts;
+    const loc = buf.local;
     for (let i = 0; i < npts; i++) {
       const pa = m.GetWorldSpaceContactPointOn1(i);
       const p1x = pa.GetX(), p1y = pa.GetY(), p1z = pa.GetZ();
@@ -1514,10 +1681,24 @@ class JoltBackend implements PhysicsBackend {
       data[d + 6] = depth;
       data[d + 7] = approach;
       data[d + 8] = 0;
+      const l = 3 * e;
+      if (aDyn) {
+        // local = R_A^T (p − c_A)
+        const ex = px - acx, ey = py - acy, ez = pz - acz;
+        const tx = 2 * (-aqy * ez + aqz * ey), ty = 2 * (-aqz * ex + aqx * ez), tz = 2 * (-aqx * ey + aqy * ex);
+        loc[l] = ex + aqw * tx + (-aqy * tz + aqz * ty);
+        loc[l + 1] = ey + aqw * ty + (-aqz * tx + aqx * tz);
+        loc[l + 2] = ez + aqw * tz + (-aqx * ty + aqy * tx);
+      } else {
+        loc[l] = Number.NaN;
+      }
     }
   }
 
-  /** Compact tombstones, then carry over contacts of pairs that are asleep. */
+  /**
+   * Compact tombstones, move the fresh contact points to body A's end-of-step pose, then carry
+   * over contacts of pairs that are asleep.
+   */
   private finishContacts(): void {
     const f = this.front;
     let w = 0;
@@ -1527,10 +1708,36 @@ class JoltBackend implements PhysicsBackend {
         f.bodyA[w] = f.bodyA[r]!;
         f.bodyB[w] = f.bodyB[r]!;
         f.data.copyWithin(w * CONTACT_STRIDE, r * CONTACT_STRIDE, (r + 1) * CONTACT_STRIDE);
+        f.local.copyWithin(w * 3, r * 3, (r + 1) * 3);
       }
       w++;
     }
     f.count = w;
+    // re-project: p = c_A + R_A · local (A's pose after the step); one pose read per run of equal A
+    {
+      const loc = f.local, data = f.data;
+      let lastA = -1, cx = 0, cy = 0, cz = 0, qx = 0, qy = 0, qz = 0, qw = 1;
+      for (let e = 0; e < w; e++) {
+        const l = 3 * e;
+        const lx = loc[l]!;
+        if (lx !== lx) continue; // static A
+        const a = f.bodyA[e]!;
+        if (a !== lastA) {
+          const b = this.bodies[a]!.body;
+          const c = b.GetCenterOfMassPosition();
+          cx = c.GetX(); cy = c.GetY(); cz = c.GetZ();
+          const q = b.GetRotation();
+          qx = q.GetX(); qy = q.GetY(); qz = q.GetZ(); qw = q.GetW();
+          lastA = a;
+        }
+        const ly = loc[l + 1]!, lz = loc[l + 2]!;
+        const tx = 2 * (qy * lz - qz * ly), ty = 2 * (qz * lx - qx * lz), tz = 2 * (qx * ly - qy * lx);
+        const d = e * CONTACT_STRIDE;
+        data[d] = cx + lx + qw * tx + (qy * tz - qz * ty);
+        data[d + 1] = cy + ly + qw * ty + (qz * tx - qx * tz);
+        data[d + 2] = cz + lz + qw * tz + (qx * ty - qy * tx);
+      }
+    }
     const b = this.back;
     // Pairs Jolt reported this step must not also be carried over: on the step a pair
     // falls asleep it still fires callbacks, and the bodies are inactive by the end of it.
@@ -1553,6 +1760,7 @@ class JoltBackend implements PhysicsBackend {
       f.bodyB[e] = b.bodyB[i]!;
       f.data.set(b.data.subarray(i * CONTACT_STRIDE, (i + 1) * CONTACT_STRIDE), e * CONTACT_STRIDE);
       f.data[e * CONTACT_STRIDE + 7] = 0;
+      f.local[3 * e] = Number.NaN; // already at the (unchanged) sleeping pose
     }
   }
 
@@ -1564,6 +1772,7 @@ class JoltBackend implements PhysicsBackend {
         buf.bodyA[w] = buf.bodyA[r]!;
         buf.bodyB[w] = buf.bodyB[r]!;
         buf.data.copyWithin(w * CONTACT_STRIDE, r * CONTACT_STRIDE, (r + 1) * CONTACT_STRIDE);
+        buf.local.copyWithin(w * 3, r * 3, (r + 1) * 3);
       }
       w++;
     }

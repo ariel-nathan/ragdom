@@ -107,6 +107,20 @@ export interface FootSensor {
    * −Infinity when loaded but not supporting (no support points).
    */
   copMargin?: number;
+  /**
+   * Unclamped centre of pressure of this foot (world x, y, z), on the plane of its contacts: where
+   * the foot's ground reaction actually acts according to the world's estimate
+   * (SensorInput.partCopRaw), even when that is outside the contact patch — the foot is then rolling
+   * over its edge and `cop` reports the closest representable point. Equals `cop` when the world
+   * provides no raw value. NaN when force < GRF_MIN_FORCE.
+   */
+  readonly copRaw?: Float64Array;
+  /**
+   * Horizontal signed distance (m) from `copRaw` to the nearest edge of this foot's supportPoints
+   * (positive inside, negative = rolling over that edge). NaN when copRaw is NaN; −Infinity when
+   * loaded but not supporting.
+   */
+  copRawMargin?: number;
 }
 
 export interface SensorFrame {
@@ -187,8 +201,9 @@ export interface SensorFrame {
   // ---- ground reaction (phase 3; describes the physics step that just ended) --------
   /**
    * Total normal ground reaction (N): sum of all non-self contact impulse slots / dt (≈ M·g
-   * standing, ≈ 0 airborne, > M·g on landing). With Jolt only the feet carry estimates (the
-   * world fills foot contacts only), so weight taken on hands / pelvis is not included there.
+   * standing, ≈ 0 airborne, > M·g on landing). With Jolt the world estimates the slots of every
+   * touching part (src/world/footLoad.ts), so weight taken on hands, knees, pelvis or back is
+   * included.
    */
   groundForce?: number;
   /** groundForce / (totalMass · g). */
@@ -197,6 +212,11 @@ export interface SensorFrame {
   readonly cop?: Float64Array;
   /** Horizontal signed distance (m) from `cop` to the support polygon edge (positive inside); NaN without CoP, −Infinity without support. */
   copMargin?: number;
+  /**
+   * Per part: normal contact force (N) = sum of the part's non-self contact impulse slots / dt
+   * (how much weight hands, knees, pelvis, ... carry); 0 without contact or estimate.
+   */
+  readonly partForce?: Float32Array;
 
   // ---- balance --------------------------------------------------------------
   /** Natural frequency of the inverted pendulum, sqrt(g / pendulumHeight) (1/s). */
@@ -260,9 +280,10 @@ export interface SensorFrame {
 
 /** FootSensor with every phase-2 field present (what createSensorSystem produces). */
 export type CompleteFootSensor = FootSensor & Required<Pick<FootSensor,
-  'touching' | 'corners' | 'cornerClearance' | 'supportPoints' | 'supportPointCount' | 'yaw' | 'phaseTime' | 'groundBody' | 'groundVelocity' | 'force' | 'cop' | 'copMargin'>>;
+  'touching' | 'corners' | 'cornerClearance' | 'supportPoints' | 'supportPointCount' | 'yaw' | 'phaseTime' | 'groundBody' | 'groundVelocity' | 'force' | 'cop' | 'copMargin' |
+  'copRaw' | 'copRawMargin'>>;
 /** SensorFrame with every phase-2 field present (what createSensorSystem produces). */
-export type CompleteSensorFrame = SensorFrame & Required<Pick<SensorFrame, 'groundVelocity' | 'pendulumHeight' | 'groundForce' | 'weightFraction' | 'cop' | 'copMargin'>> & {
+export type CompleteSensorFrame = SensorFrame & Required<Pick<SensorFrame, 'groundVelocity' | 'pendulumHeight' | 'groundForce' | 'weightFraction' | 'cop' | 'copMargin' | 'partForce'>> & {
   readonly footL: CompleteFootSensor;
   readonly footR: CompleteFootSensor;
 };
@@ -301,6 +322,12 @@ export interface SensorInput {
   states: Float32Array;
   contacts: PartContacts;
   groundProbe: GroundProbe;
+  /**
+   * Optional (world provides when it estimates ground reactions itself): per part, 3 floats, the
+   * unclamped centre of pressure of the part's contact reaction over the last step (world; may lie
+   * outside the part's contact patch); NaN when the part has no estimate. Fills FootSensor.copRaw.
+   */
+  readonly partCopRaw?: Float64Array;
 }
 
 export interface SensorSystem {

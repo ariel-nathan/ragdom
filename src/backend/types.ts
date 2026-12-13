@@ -100,13 +100,17 @@ export interface AttachJointDesc extends JointDescBase {
 
 export type JointDesc = SwingTwistJointDesc | HingeJointDesc | AttachJointDesc;
 
+/** Floats per body written by `PhysicsBackend.readBodyExternals`. */
+export const BODY_EXTERNALS_STRIDE = 13;
+
 /** Floats per contact in `ContactBuffer.data`. */
 export const CONTACT_STRIDE = 9;
 
 /**
  * Contacts touching at least one `reportContacts` body during the last `step`,
  * one entry per contact point, valid until the next `step`.
- * data layout per contact: point xyz (world), normal xyz (unit, pointing from
+ * data layout per contact: point xyz (world; backends report it at the END-of-step pose of
+ * bodyA, i.e. consistent with readStates after the step), normal xyz (unit, pointing from
  * bodyB toward bodyA), penetration depth (m, >= 0), approach speed (m/s along
  * the normal before solving, >= 0 when closing), normal impulse (N·s summed over
  * the step; 0 when `capabilities.contactImpulses` is false).
@@ -178,6 +182,24 @@ export interface PhysicsBackend {
   /** Write POSE_STRIDE floats per listed body into `out`. */
   readPoses(bodies: Int32Array, out: Float32Array): void;
 
+  /**
+   * Optional: everything except contacts and joints that changes the momentum of each listed body,
+   * so a caller can close a body's momentum balance (the world's ground-reaction estimate). Pure
+   * read, allocation-free. BODY_EXTERNALS_STRIDE floats per body:
+   *   0      linear damping c (1/s): every step changes v by ≈ −c·v·dt (0 unless dynamic)
+   *   1      angular damping c_a (1/s): ω changes by ≈ −c_a·ω·dt
+   *   2..4   gravity acceleration applied to the body (world, m/s²; gravity × its gravity factor)
+   *   5..7   external impulse (N·s, world) of API calls: forces consumed by the last `step`
+   *          (addForce · its dt) + impulses applied (applyImpulse) since that step ended
+   *   8..10  same, angular, about the body's centre of mass (N·m·s): addTorque / point-force
+   *          moments · dt + applyAngularImpulse / point-impulse moments
+   *   11     flags: 1 = dynamic, 2 = pose, velocity or motion type was set (setBodyPose,
+   *          setBodyVelocity, setMotionType) since the last step ended
+   *   12     number of joints attached to the body
+   * The "since the last step ended" parts are what a reader that reads body states right before
+   * each step (as World.step does) sees between two reads.
+   */
+  readBodyExternals?(bodies: Int32Array, out: Float32Array): void;
   /** Impulse in N·s at a world point (default: centre of mass). Wakes the body. */
   applyImpulse(body: BodyId, impulse: Vec3, worldPoint?: Vec3): void;
   applyAngularImpulse(body: BodyId, impulse: Vec3): void;

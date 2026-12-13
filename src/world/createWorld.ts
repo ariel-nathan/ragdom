@@ -39,7 +39,7 @@ import { createLimitFrames, jointDelta, limitViolation, type JointLimitFrame } f
 import { createMuscleSystem } from '../muscles/muscles.js';
 import type { MuscleOptions, MuscleSystem } from '../muscles/types.js';
 import { createControlFrame } from '../muscles/controlFrame.js';
-import { FootLoadEstimator } from './footLoad.js';
+import { GroundLoadEstimator } from './footLoad.js';
 import type {
   BodyView, Character, CharacterDiagnostics, CreateWorld, PropDesc, QualityPolicyOptions, SpawnOptions, StaticDesc, World, WorldOptions,
 } from './types.js';
@@ -124,8 +124,8 @@ class CharacterImpl implements Character {
   readonly bworld: BehaviourWorld;
   readonly limits: JointLimitFrame[];
   readonly pinned: Uint8Array;
-  /** Ankle-reaction foot load, written into the feet contacts' impulse slot when the backend has no contact impulses. */
-  readonly footLoad: FootLoadEstimator;
+  /** Ground reaction estimate of every touching part, written into the contacts' impulse slots when the backend has no contact impulses. */
+  readonly footLoad: GroundLoadEstimator;
   readonly ownGroupFilter: QueryFilter;
   spawnPosition: Vec3;
   spawnHeading: number;
@@ -157,7 +157,7 @@ class CharacterImpl implements Character {
     this.rot = new Float32Array(rig.jointCount * 4);
     this.limits = createLimitFrames(rig);
     this.pinned = new Uint8Array(rig.partCount);
-    this.footLoad = new FootLoadEstimator(rig, this.joints);
+    this.footLoad = new GroundLoadEstimator(rig, this.bodies, this.joints);
 
     // ground probe: straight down, ignoring every character (own rig and others' limbs)
     const probeHit: QueryHit = { body: -1, userData: -1, distance: 0, point: [0, 0, 0], normal: [0, 1, 0] };
@@ -179,7 +179,7 @@ class CharacterImpl implements Character {
       if (out.velocity) world.pointVelocity(probeHit.body, probeHit.point[0], probeHit.point[1], probeHit.point[2], out.velocity, 0);
       return true;
     };
-    this.input = { time: 0, dt: FIXED_DT, states: this.states, contacts: this.contacts, groundProbe };
+    this.input = { time: 0, dt: FIXED_DT, states: this.states, contacts: this.contacts, groundProbe, partCopRaw: this.footLoad.partCopRaw };
 
     // behaviour queries ignore the own rig unless the filter says otherwise
     const ownFilter: QueryFilter = { excludeGroup: group };

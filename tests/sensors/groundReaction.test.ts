@@ -89,4 +89,52 @@ describe('ground reaction', () => {
     expect(sys.frame.footL.contact).toBe(false);
     expect(sys.frame.footL.copMargin).toBe(-Infinity);
   });
+  it('copRaw: the unclamped world CoP (SensorInput.partCopRaw) with its margin; falls back to cop; NaN without force', () => {
+    const s0 = F.restPose();
+    const pL = F.partPos(s0, FL);
+    const per = (Mg * F.DT) / 8;
+    const { s, c } = stance(() => per);
+    const sys = createSensorSystem(F.RIG);
+    // no raw input: copRaw = cop, copRawMargin = copMargin
+    sys.update(F.input(s, c));
+    let f = sys.frame;
+    for (let k = 0; k < 3; k++) close(f.footL.copRaw[k]!, f.footL.cop[k]!, 1e-12, `fallback ${k}`);
+    close(f.footL.copRawMargin, f.footL.copMargin, 1e-12, 'fallback margin');
+    // raw CoP 3 cm beyond the left sole's toe edge: cop stays inside, copRaw outside, margin ≈ −3 cm
+    const raw = new Float64Array(3 * F.RIG.partCount).fill(Number.NaN);
+    const zToe = Math.max(...Array.from({ length: f.footL.supportPointCount }, (_, i) => f.footL.supportPoints[2 * i + 1]!));
+    raw.set([pL[0], 0, zToe + 0.03], 3 * FL);
+    sys.update({ ...F.input(s, c), partCopRaw: raw });
+    f = sys.frame;
+    close(f.footL.copRaw[2]!, zToe + 0.03, 1e-12, 'raw z');
+    close(f.footL.copRawMargin, -0.03, 1e-6, 'raw margin');
+    expect(f.footL.copMargin).toBeGreaterThan(0);
+    // a NaN raw entry (right foot) falls back to cop
+    for (let k = 0; k < 3; k++) close(f.footR.copRaw[k]!, f.footR.cop[k]!, 1e-12, `right fallback ${k}`);
+    // below GRF_MIN_FORCE: NaN
+    const none = stance(() => 0);
+    sys.update({ ...F.input(none.s, none.c), partCopRaw: raw });
+    expect(sys.frame.footL.copRaw[0]).toBeNaN();
+    expect(sys.frame.footL.copRawMargin).toBeNaN();
+  });
+
+  it('partForce: per-part normal force from the non-self slots (hands, pelvis, ... included)', () => {
+    const s = F.restPose();
+    const c = F.makeContacts();
+    const pl = F.partPos(s, FL), h = F.partPos(s, F.I('hand_l')), pv = F.partPos(s, F.I('pelvis'));
+    F.addContact(c, FL, [pl[0], 0, pl[2]], [0, 1, 0], { impulse: 1 });
+    F.addContact(c, FL, [pl[0], 0, pl[2] + 0.05], [0, 1, 0], { impulse: 0.5 });
+    F.addContact(c, F.I('hand_l'), [h[0], h[1], h[2]], [0, 1, 0], { impulse: 2 });
+    F.addContact(c, F.I('pelvis'), [pv[0], pv[1], pv[2]], [0, 1, 0], { impulse: 3, self: true });
+    const sys = createSensorSystem(F.RIG);
+    sys.update(F.input(s, c));
+    const pf = sys.frame.partForce;
+    close(pf[FL]!, 1.5 / F.DT, 1e-3);
+    close(pf[F.I('hand_l')]!, 2 / F.DT, 1e-3);
+    expect(pf[F.I('pelvis')]).toBe(0);
+    expect(pf[FR]).toBe(0);
+    let tot = 0;
+    for (let p = 0; p < F.RIG.partCount; p++) tot += pf[p]!;
+    close(tot, sys.frame.groundForce, 1e-3, 'Σ partForce = groundForce');
+  });
 });

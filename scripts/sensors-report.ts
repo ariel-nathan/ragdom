@@ -245,21 +245,23 @@ report.terrain = terr;
 
 // ---- ground reaction / CoP (phase 3) ------------------------------------------------------------------
 {
-  const st = [await GR.standing(), await GR.slope(10), await GR.platform()];
-  table('Ground reaction, standing cases (wf = groundForce / M·g; CoP errors in mm: vs COM, vs com − h·a/g, vs Newton–Euler incl. dL/dt)',
-    ['case', 'wf err mean/max', 'F noise N (std / step)', 'CoP−COM mean/max', 'CoP−LIPM mean/max', 'CoP−NE mean/max', 'CoP step noise', 'copMargin min'],
+  const st = [await GR.standing(), await GR.slope(10), await GR.platform(1), await GR.platform(2)];
+  table('Ground reaction, standing cases (wf = groundForce / M·g; CoP errors in mm: vs COM, vs com − h·a/g, vs Newton–Euler incl. dL/dt and damping; raw = FootSensor.copRaw)',
+    ['case', 'wf err mean/max', 'F noise N (std / step)', 'CoP−COM mean/max', 'CoP−LIPM mean/max', 'CoP−NE mean/max', 'raw−NE mean', 'CoP step noise', 'copMargin min'],
     st.map((x) => [x.label, `${f(x.wfErrMean * 100, 2)}% / ${f(x.wfErrMax * 100, 2)}%`, `${f(x.forceStd, 2)} / ${f(x.forceStepNoise, 2)}`, `${f(x.copComMeanMm, 1)} / ${f(x.copComMaxMm, 1)}`,
-      `${f(x.copPredMeanMm, 1)} / ${f(x.copPredMaxMm, 1)}`, `${f(x.copNeMeanMm, 1)} / ${f(x.copNeMaxMm, 1)}`, f(x.copNoiseMm, 3), f(x.copMarginMin * 1000, 1)]));
+      `${f(x.copPredMeanMm, 1)} / ${f(x.copPredMaxMm, 1)}`, `${f(x.copNeMeanMm, 2)} / ${f(x.copNeMaxMm, 2)}`, f(x.copRawNeMeanMm, 2), f(x.copNoiseMm, 3), f(x.copMarginMin * 1000, 1)]));
   const leans = [await GR.lean('forward 8°', 8, 0), await GR.lean('back 4°', -4, 0), await GR.lean('left 5°', 0, 5), await GR.lean('right 5°', 0, -5)];
   table('Leans (spine bend, settled 2 s; shifts from neutral standing, mm x/z)', ['lean', 'COM shift', 'CoP shift', 'angle', 'CoP−LIPM', 'CoP−NE', 'wf err'],
     leans.map((x) => [x.label, `${f(x.comShift[0], 1)}/${f(x.comShift[1], 1)}`, `${f(x.copShift[0], 1)}/${f(x.copShift[1], 1)}`, f(x.angleDeg, 1), f(x.copPredMm, 1), f(x.copNeMm, 1), `${f(x.wfErr * 100, 2)}%`]));
   const one = await GR.oneFootLift();
   const dr = await GR.drop(0.3);
   const un = await GR.unweight(40);
-  console.log(`  one-foot (left leg lifted): ${one.frames} single-support frames, lifted foot max ${f(one.liftedForceMax, 1)} N, stance share min ${f(one.stanceShareMin, 4)}, stance CoP margin min ${f(one.stanceCopMarginMin * 1000, 1)} mm, CoP−NE mean ${f(one.copNeMeanMm, 1)} mm, |wf − 1 − a_y/g| mean ${f(one.wfDynErrMean, 3)}`);
-  console.log(`  drop 0.3 m: first force at ${f(dr.firstForceT * 1000, 1)} ms (free fall ${f(dr.analyticT * 1000, 1)} ms), peak ${f(dr.peakWf, 2)}·M·g at ${f(dr.peakT * 1000, 1)} ms, landing ∫(F−Mg)dt ${f(dr.impulseNs, 1)} N·s vs M·Δv ${f(dr.momentumNs, 1)} N·s, whole-run residual ${f(dr.wholeRunRel * 100, 1)} % of M·g·T`);
-  console.log(`  unweighting (40 N·s up at the pelvis): wf before ${f(un.before, 3)}, frames after: ${un.profile.map((x) => f(x, 2)).join(' ')}; momentum residual ${f(un.residualNs, 1)} N·s; airborne frames ${un.airborneFrames}`);
-  report.groundReaction = { standing: st, leans, oneFoot: one, drop: dr, unweight: un };
+  const rest = [await GR.resting('supine'), await GR.resting('prone'), await GR.resting('allFours')];
+  console.log(`  one-foot (left leg lifted): ${one.frames} single-support frames, lifted foot max ${f(one.liftedForceMax, 1)} N, stance share min ${f(one.stanceShareMin, 4)}, stance CoP margin min ${f(one.stanceCopMarginMin * 1000, 1)} mm (copRaw ${f(one.stanceCopRawMarginMin * 1000, 1)} mm), CoP−NE mean ${f(one.copNeMeanMm, 1)} mm (copRaw ${f(one.copRawNeMeanMm, 1)} mm), |F − M(a_y+g) + D_y|/Mg mean ${f(one.wfDynErrMean * 100, 2)} %`);
+  console.log(`  drop 0.3 m: first force at ${f(dr.firstForceT * 1000, 1)} ms (free fall ${f(dr.analyticT * 1000, 1)} ms), peak ${f(dr.peakWf, 2)}·M·g at ${f(dr.peakT * 1000, 1)} ms, landing ∫(F−Mg+D)dt ${f(dr.impulseNs, 1)} N·s vs M·Δv ${f(dr.momentumNs, 1)} N·s, whole-run residual ${f(dr.wholeRunRel * 100, 2)} % of M·g·T (no damping term ${f(dr.wholeRunRelNoDamping * 100, 2)} %, old bookkeeping ${f(dr.wholeRunRelOld * 100, 2)} %)`);
+  console.log(`  unweighting (40 N·s up at the pelvis): wf before ${f(un.before, 3)}, frames after: ${un.profile.map((x) => f(x, 2)).join(' ')}; momentum residual ${f(un.residualNs, 3)} N·s (no damping term ${f(un.residualNoDampingNs, 3)}); airborne frames ${un.airborneFrames}`);
+  for (const r of rest) console.log(`  resting ${r.label} (posture ${r.posture}): wf mean ${f(r.wfMean, 4)}, max |wf−1| ${f(r.wfErrMax * 100, 2)} %; shares ${Object.entries(r.shares).map(([k, v]) => `${k} ${f(v * 100, 1)}%`).join(', ')}`);
+  report.groundReaction = { standing: st, leans, oneFoot: one, drop: dr, unweight: un, resting: rest };
 }
 
 // ---- synthetic update cost (fixture rig, three inputs incl. the phase-2 paths) ------------------------
