@@ -105,13 +105,9 @@ describe('armReach reach table (real physics)', () => {
         expect(ok(r) || r.events.some((e) => e.startsWith('assistNeeded')), `${site}`).toBe(true);
       } else if (!ok(r)) misses.push(r);
     }
-    // every upper-body, head, neck, trunk, hip and thigh site is reached by the best hand; the one
-    // known exception is the upper arm with the other hand, which can be caught under the presented
-    // forearm (lying across the chest) and stay caught after the one re-plan: it is reached alone
-    // but not in every world (the result depends on tiny physics differences)
+    // every upper-body, head, neck, arm, trunk, hip and thigh site is reached by the best hand
     for (const r of misses) report(`  miss: ${r.site} (${r.hand}) ${(100 * r.dist).toFixed(1)} cm ${r.events.join(',')}`);
-    expect(misses.length, misses.map((r) => r.site).join(', ')).toBeLessThanOrEqual(1);
-    for (const r of misses) expect(r.site).toMatch(/^upperarm_/);
+    expect(misses.map((r) => `${r.site} (${r.hand}) ${(100 * r.dist).toFixed(1)} cm`)).toEqual([]);
     for (const r of rows) expect(r.events.some((e) => e.startsWith('error')), `${r.site} ${r.hand}: no behaviour error`).toBe(false);
   }, 600_000);
 
@@ -121,8 +117,11 @@ describe('armReach reach table (real physics)', () => {
     // points, one mirrored, in the target part's rest frame. The solver and the planning are
     // exactly mirror-consistent (upperBody.test.ts); the physics is not bit-symmetric, so the
     // tiny differences can still tip a case where the hand gets caught on the way.
+    // Each case runs in its own world (batch: 1): in a shared world the solver order between
+    // unrelated characters changes where a case settles by up to ~1 cm (side lower_back: 0.3 cm
+    // apart in separate worlds, 0.7–1.3 cm in shared ones), which is not a handedness effect.
     const postures: Posture[] = ['standing', 'supine', 'prone', 'ground', 'side', 'side-left'];
-    const rows = await runReachTable({ postures, sites: TABLE_SITES, seconds: 4 });
+    const rows = await runReachTable({ postures, sites: TABLE_SITES, seconds: 4, batch: 1 });
     const pairs = mirrorPairs(rows);
     const both = pairs.filter((p) => ok(p.a) && ok(p.b)), one = pairs.filter((p) => ok(p.a) !== ok(p.b)), none = pairs.filter((p) => !ok(p.a) && !ok(p.b));
     const st = (ps: typeof pairs): string => `${ps.length} pairs, ${ps.filter((p) => p.d > 0.01).length} > 1 cm, max ${(100 * Math.max(0, ...ps.map((p) => p.d))).toFixed(1)} cm`;

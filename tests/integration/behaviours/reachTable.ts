@@ -37,7 +37,7 @@ export const POSTURES: readonly Posture[] = ['standing', 'supine', 'prone', 'sid
 /** Standing on the floor, balanced by bodyBalanceB (it owns the legs), armReach on top. */
 export const BALANCED: Posture = 'standing-balanced';
 /** Seconds bodyBalanceB settles before armReach starts in the balanced posture. */
-const BALANCE_SETTLE = 1.5;
+export const BALANCE_SETTLE = 1.5;
 export type Hand = 'left' | 'right' | 'auto';
 
 const HAND_R = 0.035;
