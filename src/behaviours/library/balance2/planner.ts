@@ -1,6 +1,18 @@
 /**
  * bodyBalanceB step planner: pure functions on preallocated inputs (no allocation, no controller state).
  *
+ * Capturability (for the execution layer's give-up logic): when StepPlanInput.capSteps > 0, planFoothold also
+ * simulates the step sequence that would follow this one — the linear inverted pendulum, every later step planned
+ * by this same function with the same reach caps, swing time capT, alternating feet — and reports
+ *
+ *   plan.notCapturable  1 when no sequence of at most capSteps reach-capped steps (this one included) brings the
+ *                       capture point back inside the support foot (sole half extents + CAPTURE_TOL), 0 otherwise
+ *                       (and always 0 when capSteps is 0);
+ *   plan.capSteps       the number of steps that do catch it (1 = this step alone), 0 when not capturable.
+ *
+ * notCapturable = 1 means: take this step (it is still the best achievable one, and its target is truthful), but do
+ * not chain further recovery steps after it in the hope of catching the fall; the fall cannot be caught by stepping.
+ *
  * Conventions as in controller.ts: horizontal vectors are (x, z); heading frame forward (fx, fz),
  * left (fz, −fx). `side` is +1 when the left foot swings (it lands to the left of the stance foot), −1 for the right.
  *
@@ -77,6 +89,9 @@ export interface StepPlanInput {
   minWidth: number;
   maxWidth: number;
   maxStepLength: number;
+  /** Capturability test: longest step sequence considered (0 disables it) and the swing time of the later steps (s). */
+  capSteps: number;
+  capT: number;
 }
 
 /** Planner result: the landing point, the predicted capture point at touchdown and how far the landing falls short. */
@@ -97,6 +112,10 @@ export interface StepPlan {
    * foot, at least crossLon ahead and outside the stance shin) instead of the straight line.
    */
   cross: number;
+  /** Capturability (see the top of this file): 1 when not capturable within input.capSteps steps. */
+  notCapturable: number;
+  /** Steps that catch the capture point (1 = this one), 0 when not capturable or the test is off. */
+  capSteps: number;
 }
 
 export function createStepPlanInput(hx: number, hz: number): StepPlanInput {
@@ -105,11 +124,12 @@ export function createStepPlanInput(hx: number, hz: number): StepPlanInput {
     stance: makeRect(hx, hz), sx: 0.5, sz: 0.5, xix: 0.5, xiz: 0.5, omega: 3.2, T: 0.36, hfx: 0.5, hfz: 0.5, side: 1,
     speed: 0.5, weakness: 1.5, copMargin: 0.02, predMargin: 0.035, tdFrac: 0.88, delay: 1 / 60, overshoot: 0.02, overLat: 0.07,
     wx: 0.5, wz: 0.5, Tswing: 0, reachScale: 1, reachTable: 0, crossMax: 0, crossNeed: 0.05, crossLon: 0.2, minWidth: 0.14, maxWidth: 0.7, maxStepLength: 0.75,
+    capSteps: 0, capT: 0.27,
   };
 }
 
 export function createStepPlan(): StepPlan {
-  return { x: 0.5, z: 0.5, tdx: 0.5, tdz: 0.5, copx: 0.5, copz: 0.5, shortfall: 0.5, cross: 0 };
+  return { x: 0.5, z: 0.5, tdx: 0.5, tdz: 0.5, copx: 0.5, copz: 0.5, shortfall: 0.5, cross: 0, notCapturable: 0, capSteps: 0 };
 }
 
 /**
@@ -151,6 +171,42 @@ export function planFoothold(p: StepPlanInput, out: StepPlan): void {
       else { out.x = px; out.z = pz; out.cross = 0; }
     }
   }
+  out.notCapturable = 0; out.capSteps = 0;
+  if (p.capSteps > 0) capturability(p, out);
+}
+
+/** Capture point inside the support sole within its half extents plus this (m) counts as caught. */
+export const CAPTURE_TOL = 0.03;
+const simIn = createStepPlanInput(0.05, 0.1);
+const simOut: StepPlan = { x: 0.5, z: 0.5, tdx: 0.5, tdz: 0.5, copx: 0.5, copz: 0.5, shortfall: 0.5, cross: 0, notCapturable: 0, capSteps: 0 };
+
+function caught(xix: number, xiz: number, sx: number, sz: number, fx: number, fz: number, hx: number, hz: number): boolean {
+  const dx = xix - sx, dz = xiz - sz;
+  const lon = Math.abs(dx * fx + dz * fz) - hz, lat = Math.abs(dx * fz - dz * fx) - hx;
+  return Math.max(lon, lat, 0) <= CAPTURE_TOL;
+}
+
+function capturability(p: StepPlanInput, out: StepPlan): void {
+  const r = p.stance;
+  // the landed foot's sole: the stance sole's size, along the heading
+  const hx = r.hx, hz = r.hz, fx = p.hfx, fz = p.hfz;
+  if (caught(out.tdx, out.tdz, out.x, out.z, fx, fz, hx, hz)) { out.capSteps = 1; return; }
+  const q = simIn;
+  q.stance.hx = hx; q.stance.hz = hz; q.stance.fx = fx; q.stance.fz = fz;
+  q.omega = p.omega; q.hfx = fx; q.hfz = fz; q.speed = p.speed; q.weakness = p.weakness;
+  q.copMargin = p.copMargin; q.predMargin = p.predMargin; q.tdFrac = 1; q.delay = 0;
+  q.overshoot = p.overshoot; q.overLat = p.overLat; q.reachScale = p.reachScale; q.reachTable = p.reachTable;
+  q.crossMax = p.crossMax; q.crossNeed = p.crossNeed; q.crossLon = p.crossLon;
+  q.minWidth = p.minWidth; q.maxWidth = p.maxWidth; q.maxStepLength = p.maxStepLength;
+  q.T = p.capT; q.Tswing = p.Tswing > 0 ? p.capT + 0.05 : 0; q.capSteps = 0;
+  let sx = out.x, sz = out.z, wx = p.sx, wz = p.sz, side = -p.side, xix = out.tdx, xiz = out.tdz;
+  for (let n = 2; n <= p.capSteps; n++) {
+    q.sx = sx; q.sz = sz; q.stance.cx = sx; q.stance.cz = sz; q.wx = wx; q.wz = wz; q.side = side; q.xix = xix; q.xiz = xiz;
+    planFoothold(q, simOut);
+    xix = simOut.tdx; xiz = simOut.tdz; wx = sx; wz = sz; sx = simOut.x; sz = simOut.z; side = -side;
+    if (caught(xix, xiz, sx, sz, fx, fz, hx, hz)) { out.capSteps = n; return; }
+  }
+  out.notCapturable = 1;
 }
 
 /** Constrained landing point for the ideal point (dx, dz) into out.x/z (and out.cross); returns the shortfall. */
