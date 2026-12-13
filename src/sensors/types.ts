@@ -301,6 +301,13 @@ export interface PartContacts {
   readonly other?: Int32Array;
   /** Optional: velocity of the other body at the contact point, 3 floats per contact (world, m/s). */
   readonly otherVelocity?: Float32Array;
+  /**
+   * Optional (world provides when available): signed separation (m) of the surfaces at the point
+   * at the end of the step (< 0 overlapping, = −depth). The world lists only touching points
+   * (separation ≤ CONTACT_TOUCH_TOLERANCE, src/world/createWorld.ts); speculative points the
+   * physics engine reports before contact are left out.
+   */
+  readonly separation?: Float32Array;
 }
 
 /**
