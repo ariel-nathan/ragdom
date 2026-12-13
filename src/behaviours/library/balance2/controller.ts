@@ -145,7 +145,7 @@ export const BALANCE_B_TUNING = {
   crossVia: 0.22,
   ncConfRes: 0.8, ncConfK: 2,
   // trailGo (standLogic): 1 recovery step only, 2 also the closing step; trailing load below trailLoad, active for trailAct s, within trailWin s of the landing, ξ beyond the landed foot by trailOut m
-  unplHold: 0.2, annLate: 0.11, eventActiveLevel: 0, sameWait: 0,
+  unplHold: 0.2, annLate: 0.11, eventActiveLevel: 0, sameWait: 0, anchorLate: 0, reannounce: 0, reannTol: 0.03,
   // (round 9, off: hit 60 pass 66 -> 88 but push 45 69 -> 50 and ledge 8 -> 0; gating on foot speed or COM speed removes both)
   // thrown foot (swing): on/off, speed (m/s), lead time (s), detection window from lift (s), settle wait before re-stepping it (s)
   thrown: 0, thrownV: 2, thrownTau: 0.07, thrownMix: 0.3, thrownCom: 0, thrownWin: 0.08, thrownWait: 0.15, closeOffLevel: 1, levelTol: 0.02, // (eventActiveLevel 0.03 fixes push-135-45 but takes ledge recovered to 0)
@@ -308,7 +308,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     startYaw: 0.5, targetYaw: 0.5, heading: 0.5, omega: 3.2, groundY: 0.5, weakness: 1.5,
     desperation: 0.5, legDecay: 1.5, giveTimer: -0.5, staggerT: 0.5, calmT: 0.5, lastLand: -10.5, failT: 0.5, bothOff: 0.5, bodyT: 0.5,
     time: 0.5, dt: 0.016, recoverySteps: 0, totalSteps: 0, closeSteps: 0, marginNow: 0.5, marginPred: 0.5, speed: 0.5,
-    shortfall: 0.5, notCapturable: 0, capSteps: 0, capResidual: 0.5, pelvisCmdY: 0.9, pelvisPoseY: 0.9, ffSum: 0.5, refGlide: 0.5, lastFoot: -1, calmLand: false, refHold: false, pickFoot: -1, pickT: 0.5, settleHold: false, fixed: false, ncLanded: false, ncRun: 0, ncConfirmed: 0, thrown: 0, thrownFoot: -1,
+    shortfall: 0.5, notCapturable: 0, capSteps: 0, capResidual: 0.5, pelvisCmdY: 0.9, pelvisPoseY: 0.9, ffSum: 0.5, refGlide: 0.5, lastFoot: -1, calmLand: false, refHold: false, pickFoot: -1, pickT: 0.5, settleHold: false, fixed: false, ncLanded: false, ncRun: 0, ncConfirmed: 0, thrown: 0, thrownFoot: -1, anchored: false,
   };
   // (the 0.5 literals above only give V8 a double field representation; real initial values here)
   v.desperation = 0; v.legDecay = 1; v.staggerT = 0; v.calmT = 0; v.bothOff = 0; v.bodyT = 0; v.failT = 0;
@@ -363,6 +363,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   const ga = new Float64Array(8);
   const crossV = new Float64Array(2);
   const thrPlan = new Float64Array(2);
+  const firstAnn = new Float64Array(2);
   const flatOff = new Float64Array(2);
   const profY = new Float64Array(PROFILE_N);
   let profN = 0, profFrame = 0;
@@ -839,7 +840,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     const sw = v.swingSide;
     v.mode = MODE_SWING;
     stance[sw] = 0;
-    v.swingT = 0; v.swRate = 1; v.thrown = 0; profN = 0; profFrame = 0;
+    v.swingT = 0; v.swRate = 1; v.anchored = false; v.thrown = 0; profN = 0; profFrame = 0;
     if (v.cross === 1) {
       // crossover via point: crossLon ahead of the stance foot, on its line (outside the stance shin)
       const st = 1 - sw, fx = hfx(), fz = hfz(), d = Math.max(BALANCE_B_TUNING.crossVia, 0.2);
@@ -973,9 +974,10 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       const late = BALANCE_B_TUNING.annLate > 0 && actT > BALANCE_B_TUNING.annLate;
       if ((planned || unpl) && !late) {
         stepOpen[k] = 1;
-        if (planned) { announced[0] = swingTarget[0]!; announced[1] = swingTarget[2]!; }
+        if (planned && BALANCE_B_TUNING.anchorLate === 0) { announced[0] = swingTarget[0]!; announced[1] = swingTarget[2]!; }
         const x = planned ? swingTarget[0]! : footPos[3 * k]!, z = planned ? swingTarget[2]! : footPos[3 * k + 2]!;
         const sx = planned ? swingStart[0]! : footPos[3 * k]!, sz = planned ? swingStart[2]! : footPos[3 * k + 2]!;
+        firstAnn[0] = x; firstAnn[1] = z;
         ctx.emit('step', { foot: k === 0 ? 'l' : 'r', x, z, length: Math.sqrt((x - sx) * (x - sx) + (z - sz) * (z - sz)) });
       }
     }
@@ -1322,9 +1324,20 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       }
       if (d > maxMove) { dx *= maxMove / d; dz *= maxMove / d; }
       swingTarget[0] = swingTarget[0]! + dx; swingTarget[2] = swingTarget[2]! + dz;
+      if (BALANCE_B_TUNING.anchorLate > 0 && !v.anchored && v.swingT >= BALANCE_B_TUNING.eventDelay) {
+        v.anchored = true;
+        // reannounce (needs a judge rule that honours it): the committed target replaces the one announced at lift
+        if (BALANCE_B_TUNING.reannounce > 0 && stepOpen[sw] === 1 && Math.hypot(swingTarget[0]! - firstAnn[0]!, swingTarget[2]! - firstAnn[1]!) > BALANCE_B_TUNING.reannTol) {
+          ctx.emit('step', { foot: sw === 0 ? 'l' : 'r', x: swingTarget[0]!, z: swingTarget[2]!, length: Math.hypot(swingTarget[0]! - swingStart[0]!, swingTarget[2]! - swingStart[2]!) });
+        }
+        announced[0] = swingTarget[0]!; announced[1] = swingTarget[2]!;
+      }
       // stay near the announced landing point (the step event carries it)
       const ax = swingTarget[0]! - announced[0]!, az = swingTarget[2]! - announced[1]!;
-      const al = stepOpen[sw] === 1 ? Math.sqrt(ax * ax + az * az) : 0;
+      // (anchorLate: the drift anchor is the target at commitment, eventDelay s into the swing, even when the step was
+      // announced earlier at lift; before that the target adapts freely)
+      const anc = BALANCE_B_TUNING.anchorLate > 0 ? v.anchored : stepOpen[sw] === 1;
+      const al = anc ? Math.sqrt(ax * ax + az * az) : 0;
       if (al > BALANCE_B_TUNING.maxDrift) { swingTarget[0] = announced[0]! + ax * BALANCE_B_TUNING.maxDrift / al; swingTarget[2] = announced[1]! + az * BALANCE_B_TUNING.maxDrift / al; }
       probeGround(ctx, swingTarget[0]!, swingTarget[2]!);
     }
