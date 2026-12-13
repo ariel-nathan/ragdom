@@ -223,6 +223,9 @@ export const BALANCE_B_TUNING = {
   descDrive: 0,
   // descFloor: with descDrive, how far the profile may take the pelvis below the usual single-support floor (maxDropSwing) (m)
   descFloor: 0.12,
+  // descSwOnly: with descDrive the touchdown goal is the swing reach height only (the stance legs' predicted reach drops with a long
+  // swing's predicted hip travel and took the pelvis to the floor)
+  descSwOnly: 0,
   // descPred: fraction of the remaining swing time over which descA predicts the hip for the stance legs' reach (1 = to touchdown)
   descPred: 1,
   // descUp > 0: before swing phase descUp, when the touchdown height is above the profile, the profile rises toward it at pelvisRise m/s
@@ -2152,7 +2155,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
           const dh2s = (px - ax) ** 2 + (pz - az) ** 2;
           const ys = planted[3 * k + 1]! + ankleUp + Math.sqrt(Math.max(0.04, span * span - dh2s)) + (pelvisCmd[1]! - hipW[1]!);
           if (ys < debug.descGoal[1]!) debug.descGoal[1] = ys;
-          if (ys < goal) goal = ys;
+          if (ys < goal && !(BALANCE_B_TUNING.descDrive > 0 && BALANCE_B_TUNING.descSwOnly > 0)) goal = ys;
         }
         if (!v.descOn) { v.descOn = true; v.descY = BALANCE_B_TUNING.descRef > 0 ? P[1]! : v.pelvisPoseY; v.descV = 0; }
         if (BALANCE_B_TUNING.descDrive > 0) {
