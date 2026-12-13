@@ -6,8 +6,9 @@
  * back, pelvis, the other arm, thigh, knee, shin or foot, pressing on it.
  *
  * Region: arm_l and/or arm_r (only the reaching arm's joints get weight), plus
- * an additive trunk contribution on the lumbar / thoracic joints (`trunk`), and,
- * only with `legs`, the target leg's hip and knee.
+ * an additive trunk contribution on the lumbar / thoracic joints (`trunk`), the
+ * other arm when it is the target, and for leg targets the target leg's hip, knee
+ * and ankle (`cooperate` / `legs`, weighted by `legWeight`).
  * Recommended priority: PRIORITY.upperBody (10)..upperBodyHigh (20).
  *
  * How it works:
@@ -15,29 +16,54 @@
  *    axes from its centre of mass) is projected radially onto the part's
  *    collision shape (capsule / box / sphere); the shape gives the outward normal.
  *    The hand centre aims one hand radius off that surface point.
- *  - Hand choice ('auto'): a target on one arm is reached by the other hand;
- *    otherwise the hand on the target's side of the midline; near the midline,
- *    the hand that is closer. 'both' sends both hands, side by side on the surface.
+ *  - Hand choice ('auto'): a target on one arm is reached by the other hand, the
+ *    knee, shin and foot by the opposite hand; otherwise the hand on the target's
+ *    side of the midline; near the midline, the hand that is closer. If that hand
+ *    is still more than 4 cm off 0.8 s after its planned arrival (blocked by the
+ *    body, an arm lain on or held), the other hand takes over (once). 'both' sends
+ *    both hands, side by side on the surface.
+ *  - Contact: the palm centre, or the finger pads (`contact`, or the site's own
+ *    choice, BodySite.contact); either way one hand radius off the skin.
  *  - Path: planned in the chest's rest space (bodyFrame.ts), so it rides along
  *    with body motion. From the current hand position, around the trunk when the
  *    straight line would pass through it (waypoints pushed radially out of the
- *    torso, e.g. round the flank for a hand going to the lower back), then to a
+ *    torso, e.g. round the flank for a hand going to the lower back; at head and
+ *    neck height up the hand's own side, then round the front of the face), clear
+ *    of a drawn-up target leg (in from the site's side), then to a
  *    waypoint `approach` metres off the surface along its normal, then in to the
- *    surface. The hand moves along it with a minimum-jerk profile whose peak speed
- *    is `speed` (bell-shaped velocity, like human reaching); the end follows the
- *    live target (moving body parts, setParams).
- *  - Arm joints come from solveArmIK every step (ik/arm.ts) with the clavicle
- *    contributing (`clavicle`), the palm facing the surface. The elbow swivel is
- *    searched (joint limits, keeping the upper arm and forearm out of the trunk)
- *    and low-passed (0.25 s) so the elbow never flips between solution branches.
- *    Each arm joint's command is rate-limited (`maxJointSpeed`) and kept within
+ *    surface. The hand moves along it with a minimum-jerk profile (bell-shaped
+ *    velocity, like human reaching) whose peak speed is `speed` × (0.6 + 0.8 ×
+ *    path length, at most 2): longer moves are faster, as people's are. The end
+ *    follows the live target (moving body parts, setParams).
+ *  - Arm joints: a numerical solver over the whole arm (ik/armSolver.ts: clavicle,
+ *    shoulder, elbow, wrist = 10 parameters inside the joint-limit model) puts the
+ *    hand's contact point on the target with the palm facing the surface and the
+ *    upper arm, forearm and hand out of every other body part (penetration
+ *    residuals; the hand may sink into the target part by the press depth). At
+ *    planning the final configuration is chosen from several starts, and the arm's
+ *    configuration at every path vertex is solved by continuation along the path;
+ *    every step the command tracks the path point pulled toward those keyframes
+ *    (so the arm stays on the branch that follows the route), restarting from the
+ *    keyframe when the local step is stuck. Each arm joint's command is
+ *    rate-limited (`maxJointSpeed`) and kept within
  *    35° of its measured rotation, clamped to the joint range: a PD motor driven
  *    toward a target far away can take the long way round through the limits and
  *    stick there (seen on overhead targets).
- *  - The other arm as target: it comes forward to meet the hand (shoulder
- *    flexion 30°, internal rotation 50°, elbow 90°, additive, 0.6 s), the hand
- *    plans once it is mostly there and rises over it on its own side first.
- *  - Inner-thigh targets with `legs`: the target leg abducts 18° to open a gap.
+ *  - The other arm as target: it comes forward to meet the hand (additive, 0.6 s):
+ *    for the forearm and hand shoulder flexion 30°, internal rotation 50°, elbow
+ *    90°; for the shoulder, upper arm and elbow higher and across (flexion 60°,
+ *    adduction 20°, internal rotation 40°, elbow 100°), which opens those faces to
+ *    the other hand. The hand plans once the arm is mostly there and rises over it
+ *    on its own side (first, for the high pose).
+ *  - Leg targets (knee, shin, foot, inner thigh), `cooperate`: when the target
+ *    leg bears no weight (its foot not supporting, or the body not upright /
+ *    crouched), or with `legs`, the leg is drawn toward the hand first: the hip
+ *    flexion / abduction / rotation and knee flexion are searched (anatomical
+ *    ranges; hamstrings limit hip flexion with a straight knee; the leg stays
+ *    medial to the arm except to open the inner thigh; the knee and ankle out of
+ *    the trunk; least motion), the toes point for the top of the foot, and the arm
+ *    plans once the leg is nearly there. Leg joints are written additively with
+ *    pose weight `legWeight`, so a balance layer below can keep a share.
  *  - Trunk assistance (`trunk`): when the contact point is further from the
  *    shoulder than a comfortable 85 % of the arm's length, the spine joints between
  *    the chest and the target's part (lumbar and thoracic for the pelvis, legs and
@@ -54,12 +80,11 @@
  *  - Contact press: the hand target is set `press` × 3 cm inside the surface;
  *    the muscles push the hand onto the part (self-collision stops it on the
  *    surface). The push is bounded by stiffness × that depth.
- *  - Beyond reach (shin, foot, sometimes the knee): the arm and trunk get as close
- *    as they can; if the hand is still more than 4 cm off 0.3 s after the planned
- *    arrival and the target is on a leg, 'assistNeeded' reports the residual and
- *    the hip / knee flexion of that leg that would bring the target within reach.
- *    With `legs` the behaviour applies that adjustment itself (additive,
- *    speed-capped).
+ *  - Legs needed but not allowed (a loaded leg without `legs`, or `cooperate`
+ *    off): the arm and trunk get as close as they can; if the hand is still more
+ *    than 4 cm off 0.3 s after the planned arrival, 'assistNeeded' reports the
+ *    residual and the leg posture (hip / knee flexion) that would bring the target
+ *    within reach, for a balance layer to act on.
  * Events: 'reached' {hand, distance} once the hand point is within `tolerance`
  * of the contact point for 0.1 s; 'unreachable' {hand, residual} if the IK
  * cannot get within 4 cm for 0.3 s after the planned arrival (the arm then stays
@@ -135,7 +160,7 @@ export const armReach = defineBehaviour({
     clavicle: { default: 0.5, min: 0, max: 1, doc: 'Clavicle (shoulder girdle) contribution.' },
     trunk: { default: 1, min: 0, max: 1.5, doc: 'Trunk assistance (spine flexion / rotation / lateral bend toward far targets); 0 = arm only.' },
     legs: { default: false, doc: "Let the legs cooperate even when they bear weight (standing): the leg posture that brings a leg target within reach is applied (with legWeight) instead of only reported by 'assistNeeded'." },
-    cooperate: { default: true, doc: "Whole-body cooperation: the target arm comes forward, the trunk curls / turns, and for leg targets an unloaded leg (lying, or its foot off the ground) is brought toward the hand (hip flexion / abduction / rotation, knee flexion). A loaded leg moves only with 'legs'; otherwise 'assistNeeded' reports the posture." },
+    cooperate: { default: true, doc: "Leg cooperation for targets on the knee, shin, foot or inner thigh: an unloaded leg (its foot not supporting, or the body not on its feet) is drawn toward the hand (hip flexion / abduction / rotation, knee flexion, the toes pointed for the foot), before the arm moves. A loaded leg moves only with 'legs'; otherwise 'assistNeeded' reports the posture. (The target arm presenting itself and the trunk assistance are always on; see 'trunk'.)" },
     legWeight: { default: 1, min: 0, max: 1, doc: 'Pose weight of the leg targets written by leg cooperation (below 1 a balance layer underneath keeps a share of the legs).' },
     approach: { default: 0.1, min: 0, max: 0.4, unit: 'm', doc: 'Final approach distance along the surface normal (part targets).' },
     contact: { default: 'site', options: ['site', 'palm', 'fingers'], doc: "Part of the hand that touches a part target: 'palm' (palm centre), 'fingers' (finger pads, the distal end of the hand), or 'site' (the site's own choice, palm by default)." },
@@ -240,8 +265,6 @@ export const armReach = defineBehaviour({
     const PV = new Float64Array(3);
     const PRESENT_TIME = 0.6;
     const shJ = [cl.shoulder, cr.shoulder], elJ = [cl.elbow, cr.elbow];
-    // inner-thigh targets with `legs`: the target leg abducts to open a gap for the hand
-    const LEG_ABD = 18 * DEG;
     let innerThigh = false;
     let part = -1;
     let ownArm = 0; // +1 when the target part is on the left arm, -1 right
@@ -713,7 +736,8 @@ export const armReach = defineBehaviour({
     };
 
     /** World aim for the goal solve of hand h: the live contact centre W[0..2] pressed in, plus the sag correction → W_4_7. */
-    const goalAim = (st: ArrayLike<number>, h: number, pressDepth: number): void => {
+    const goalAim = (st: ArrayLike<number>, h: number): void => {
+      const pressDepth = part >= 0 ? 0.03 * params.press : 0; // (no double argument: a non-inlined call would box it)
       W[27] = W[0]! - pressDepth * NR[0]! + corr[3 * h]!;
       W[28] = W[1]! - pressDepth * NR[1]! + corr[3 * h + 1]!;
       W[29] = W[2]! - pressDepth * NR[2]! + corr[3 * h + 2]!;
@@ -721,7 +745,8 @@ export const armReach = defineBehaviour({
     };
 
     /** Configure solver h for the current target (contact point, palm normal, part it may press into). */
-    const setupSolver = (h: number, pressDepth: number): void => {
+    const setupSolver = (h: number): void => {
+      const pressDepth = part >= 0 ? 0.03 * params.press : 0;
       const sv = solvers[h]!;
       sv.fingerOffset = fingerContact ? padOffset[h]! : 0;
       sv.allowPart = part;
@@ -905,8 +930,8 @@ export const armReach = defineBehaviour({
             const pd = part >= 0 ? 0.03 * params.press : 0;
             contactRest(ctx, h);
             if (part >= 0) { negN[0] = -N[0]!; negN[1] = -N[1]!; negN[2] = -N[2]!; }
-            setupSolver(h, pd);
-            goalAim(st, h, pd);
+            setupSolver(h);
+            goalAim(st, h);
             solveGoal(st, h, part >= 0 ? negN : null);
             continuation(st, h, part >= 0 ? negN : null);
           }
@@ -957,9 +982,9 @@ export const armReach = defineBehaviour({
           const normal = part >= 0 ? negN : null;
           if (part >= 0) { negN[0] = -N[0]!; negN[1] = -N[1]!; negN[2] = -N[2]!; }
           const sv = solvers[h]!;
-          setupSolver(h, pressDepth);
+          setupSolver(h);
           // goal: the final configuration, refined every step toward the live end (it moves with the body)
-          goalAim(st, h, pressDepth);
+          goalAim(st, h);
           const qg = qGoal[h]!, qr = qRef[h]!, qc = qCur[h]!, qs = qStart[h]!;
           for (let k = 0; k < ARM_DOFS; k++) qr[k] = qg[k]!;
           sv.setTarget(st, W_4_7, normal);
