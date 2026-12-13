@@ -164,7 +164,10 @@ export const BALANCE_B_TUNING = {
   crossVia: 0.22,
   ncConfRes: 0.8, ncConfK: 2,
   // trailGo (standLogic): 1 recovery step only, 2 also the closing step; trailing load below trailLoad, active for trailAct s, within trailWin s of the landing, ξ beyond the landed foot by trailOut m
-  unplHold: 0.2, annLate: 0.11, eventActiveLevel: 0, sameWait: 0, closeOffLevel: 1, levelTol: 0.02, // (eventActiveLevel 0.03 fixes push-135-45 but takes ledge recovered to 0)
+  unplHold: 0.2, annLate: 0.11, eventActiveLevel: 0, sameWait: 0,
+  // (round 9, off: hit 60 pass 66 -> 88 but push 45 69 -> 50 and ledge 8 -> 0; gating on foot speed or COM speed removes both)
+  // thrown foot (swing): on/off, speed (m/s), lead time (s), detection window from lift (s), settle wait before re-stepping it (s)
+  thrown: 0, thrownV: 2, thrownTau: 0.07, thrownMix: 0.3, thrownCom: 0, thrownWin: 0.08, thrownWait: 0.15, closeOffLevel: 1, levelTol: 0.02, // (eventActiveLevel 0.03 fixes push-135-45 but takes ledge recovered to 0)
   // annMove 1: a planned swing is announced only once its foot actually moves as the judge sees it (off the ground or sliding):
   // a swing the falling body pins to the ground is never announced (push 100: step events without foot motion)
   annMove: 0,
@@ -341,7 +344,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     startYaw: 0.5, targetYaw: 0.5, heading: 0.5, omega: 3.2, groundY: 0.5, weakness: 1.5,
     desperation: 0.5, legDecay: 1.5, giveTimer: -0.5, staggerT: 0.5, calmT: 0.5, lastLand: -10.5, failT: 0.5, bothOff: 0.5, bodyT: 0.5,
     time: 0.5, dt: 0.016, recoverySteps: 0, totalSteps: 0, closeSteps: 0, marginNow: 0.5, marginPred: 0.5, speed: 0.5,
-    shortfall: 0.5, notCapturable: 0, capSteps: 0, capResidual: 0.5, pelvisCmdY: 0.9, pelvisPoseY: 0.9, ffSum: 0.5, refGlide: 0.5, lastFoot: -1, calmLand: false, refHold: false, pickFoot: -1, pickT: 0.5, settleHold: false, fixed: false, ncLanded: false, ncRun: 0, ncConfirmed: 0,
+    shortfall: 0.5, notCapturable: 0, capSteps: 0, capResidual: 0.5, pelvisCmdY: 0.9, pelvisPoseY: 0.9, ffSum: 0.5, refGlide: 0.5, lastFoot: -1, calmLand: false, refHold: false, pickFoot: -1, pickT: 0.5, settleHold: false, fixed: false, ncLanded: false, ncRun: 0, ncConfirmed: 0, thrown: 0, thrownFoot: -1,
     marginReal: 0.5, realT: 0.5, copClamp: 0.5, extConf: 0.5, dsT: 0.5, efOn: 0.5, efSus: 0.5, efLast: -10.5,
   };
   // (the 0.5 literals above only give V8 a double field representation; real initial values here)
@@ -402,6 +405,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   /** Numeric call arguments for the geometry helpers (see geometry.ts: no boxed doubles on the hot path). */
   const ga = new Float64Array(8);
   const crossV = new Float64Array(2);
+  const thrPlan = new Float64Array(2);
   const flatOff = new Float64Array(2);
   const profY = new Float64Array(PROFILE_N);
   let profN = 0, profFrame = 0;
@@ -935,7 +939,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     const sw = v.swingSide;
     v.mode = MODE_SWING;
     stance[sw] = 0;
-    v.swingT = 0; v.swRate = 1; profN = 0; profFrame = 0;
+    v.swingT = 0; v.swRate = 1; v.thrown = 0; profN = 0; profFrame = 0;
     if (v.cross === 1) {
       // crossover via point: crossLon ahead of the stance foot, on its line (outside the stance shin)
       const st = 1 - sw, fx = hfx(), fz = hfz(), d = Math.max(BALANCE_B_TUNING.crossVia, 0.2);
@@ -952,6 +956,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
 
   function touchdown(ctx: BehaviourContext): void {
     const sw = v.swingSide;
+    v.thrownFoot = v.thrown === 1 ? sw : -1;
     if (!v.closing && !v.voluntary) {
       // confirmed not capturable: the plan's residual above ncConfRes at ncConfK consecutive recovery touchdowns
       // (round 6, ten seeds of push 60/75/100, shove, double, slope and rough pushes: 2 x 0.8 m flags no run that
@@ -1266,7 +1271,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       else { sw = replant >= 0 ? replant : chooseFoot(); T = stepTime(urgency()); planTarget(sw, T); }
       // sameWait: the same foot again only once its last step has ended (down and still, footDown sent): re-stepping
       // a foot that has not settled continues the judge's step, whose announced target is the old one
-      if (BALANCE_B_TUNING.sameWait > 0 && stepOpen[sw] === 1 && sinceLand < BALANCE_B_TUNING.sameWait) return;
+      const sameW = BALANCE_B_TUNING.sameWait > 0 ? BALANCE_B_TUNING.sameWait : v.thrownFoot === sw ? BALANCE_B_TUNING.thrownWait : 0;
+      if (sameW > 0 && stepOpen[sw] === 1 && sinceLand < sameW) return;
       v.swingHold = 0;
       beginStep(ctx, sw, T, false, false);
       return;
@@ -1423,6 +1429,27 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     v.swingT += dt * v.swRate;
     const total = v.swingDur + v.swingHold;
     const s = v.swingT / total;
+    {
+      // thrown foot (kicked by a hit or a push): until it is announced, a foot moving faster than thrownV lands where
+      // it is going (position + velocity * thrownTau, within the step length), not at a capture-based point
+      const T = BALANCE_B_TUNING;
+      if (T.thrown > 0 && v.swingT < T.thrownWin && stepOpen[sw] === 0 && !v.closing && !v.voluntary) {
+        const fvx = footVel[3 * sw]!, fvz = footVel[3 * sw + 2]!;
+        if ((Math.sqrt(fvx * fvx + fvz * fvz) > T.thrownV && (T.thrownCom <= 0 || v.speed < T.thrownCom)) || v.thrown === 1) {
+          if (v.thrown === 0) { thrPlan[0] = swingTarget[0]!; thrPlan[1] = swingTarget[2]!; }
+          v.thrown = 1; v.fixed = true;
+          const st = 1 - sw;
+          let dx = footPos[3 * sw]! + fvx * T.thrownTau - footPos[3 * st]!, dz = footPos[3 * sw + 2]! + fvz * T.thrownTau - footPos[3 * st + 2]!;
+          const d = Math.sqrt(dx * dx + dz * dz);
+          if (d > params.maxStepLength) { dx *= params.maxStepLength / d; dz *= params.maxStepLength / d; }
+          // never behind where the foot already is along its flight
+          // thrownMix: the leg still steers: the landing is between the capture plan and where the foot is thrown
+          const m = T.thrownMix;
+          swingTarget[0] = thrPlan[0]! + m * (footPos[3 * st]! + dx - thrPlan[0]!); swingTarget[2] = thrPlan[1]! + m * (footPos[3 * st + 2]! + dz - thrPlan[1]!);
+          probeGround(ctx, swingTarget[0]!, swingTarget[2]!);
+        }
+      }
+    }
     if (!v.closing && !v.voluntary && !v.fixed && s < BALANCE_B_TUNING.replanUntil) {
       planTarget(sw, Math.max(0.05, BALANCE_B_TUNING.tdFrac * total - v.swingT) / BALANCE_B_TUNING.tdFrac);
       cand[0] = cand[0]! + flatOff[0]!; cand[1] = cand[1]! + flatOff[1]!;
