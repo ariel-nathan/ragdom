@@ -333,10 +333,66 @@ function soleTravel(rec: Recording, fi: number, i: number, c0: number[] | null, 
   return best;
 }
 
+/** Parent of each humanoid part (the rig's joint tree; the _l/_r suffix is kept). */
+const PART_PARENT: Readonly<Record<string, string | null>> = {
+  pelvis: null, spine_lower: 'pelvis', spine_upper: 'spine_lower', neck: 'spine_upper', head: 'neck',
+  ...Object.fromEntries(['l', 'r'].flatMap((s) => [
+    [`clavicle_${s}`, 'spine_upper'], [`upperarm_${s}`, `clavicle_${s}`], [`forearm_${s}`, `upperarm_${s}`], [`hand_${s}`, `forearm_${s}`],
+    [`thigh_${s}`, 'pelvis'], [`shin_${s}`, `thigh_${s}`], [`foot_${s}`, `shin_${s}`],
+  ])),
+};
+
+/** Index of character 0's body with that bare part name, or -1. */
+function findPart(rec: Recording, part: string): number {
+  return part ? rec.bodies.findIndex((b) => b.role === 'character' && b.character === 0 && barePartName(b.name) === part) : -1;
+}
+
+/**
+ * Speed bound (m/s) of every character-0 body for an impulse `J` on `part`, indexed like `rec.bodies` (others: NaN), in the push window:
+ *  - the struck body: max(base, factor * J / m)  (unchanged);
+ *  - every other body of the character: base + factor * J / m_path, where m_path is the summed mass of the bodies on the path through the joint tree
+ *    from the struck body to it, both included (the hand and the upper arm of a struck forearm, the foot and the thigh of a struck shin, ...). The
+ *    impulse can give at most about J / m_path to that whole chain, a lighter body at the end of it can whip faster than the struck one, and
+ *    "base" stays on top because the body may legitimately be moving already. A body on another limb or across the trunk has a heavy path
+ *    (>= 20 kg), so its extra is a few m/s: a fast hand after a hit on the other arm, the pelvis or the head is not excused.
+ */
+export function impulseBounds(rec: Recording, part: string, J: number, base: number): Map<number, number> {
+  const out = new Map<number, number>();
+  const struck = findPart(rec, part);
+  rec.bodies.forEach((b, k) => {
+    if (b.role === 'character' && b.character === 0) out.set(k, base);
+  });
+  if (!(J > 0) || struck < 0) return out;
+  const byName = new Map<string, number>();
+  rec.bodies.forEach((b, k) => {
+    if (b.role === 'character' && b.character === 0) byName.set(barePartName(b.name), k);
+  });
+  out.set(struck, speedBound(rec, part, J, base));
+  const up = (name: string): string[] => {
+    const l: string[] = [];
+    for (let c: string | null | undefined = name; c; c = PART_PARENT[c]) l.push(c);
+    return l;
+  };
+  const fromStruck = up(part);
+  for (const [name, k] of byName) {
+    if (k === struck) continue;
+    // path through the joint tree: name up to the lowest common ancestor, and the struck part up to it
+    const mine = up(name);
+    const lca = mine.find((c) => fromStruck.includes(c));
+    if (!lca) continue;
+    const path = [...mine.slice(0, mine.indexOf(lca) + 1), ...fromStruck.slice(0, fromStruck.indexOf(lca))];
+    // a path through a part the recording does not have cannot be weighed: no excuse
+    if (path.some((p) => !byName.has(p))) continue;
+    const mass = path.reduce((m, p) => m + rec.bodies[byName.get(p)!]!.mass, 0);
+    if (mass > 0) out.set(k, base + (SANITY.speedFactor * J) / mass);
+  }
+  return out;
+}
+
 /**
  * Peak part speed of character 0, relative to the limit `base`: the recorded `maxPartSpeed` track outside the impulse window, and inside it
- * (first push .. last push + SANITY.impulseWindow) the struck part may reach max(base, 1.15 J / m) while every other part is held to `base`
- * (from pose differences). Returns a speed (m/s) that is directly comparable with `base`: the struck part's speed is scaled by base / bound.
+ * (first push .. last push + SANITY.impulseWindow) every body is held to its `impulseBounds` (from pose differences). Returns a speed (m/s)
+ * directly comparable with `base`: a body's speed is scaled by base / its bound.
  */
 export function peakPartSpeed(rec: Recording, base: number): number {
   const n = rec.steps;
@@ -346,27 +402,31 @@ export function peakPartSpeed(rec: Recording, base: number): number {
   const track = rec.tracks.maxPartSpeed;
   const J = metaNum(rec, 'J', 0);
   const part = typeof rec.meta?.part === 'string' ? rec.meta.part : '';
-  const bound = speedBound(rec, part, J, base);
-  if (!(bound > base) || rec.poses.length === 0) return maxOf(track);
+  const bounds = impulseBounds(rec, part, J, base);
+  // A struck body too heavy for the impulse to raise its bound (spine, pelvis, thigh ...) excuses nothing: the raw recorded maximum is judged for
+  // the whole run, as before. Only a struck limb end (a light body that the impulse really can fling) opens the window and its distal chain.
+  if (!((bounds.get(findPart(rec, part)) ?? base) > base) || rec.poses.length === 0) return maxOf(track);
   const w0 = Math.max(1, Math.round(metaNum(rec, 'tFirst', 0) / dt));
   const w1 = Math.min(n - 1, Math.round((metaNum(rec, 'tLast', 0) + SANITY.impulseWindow) / dt));
   let peak = Number.NEGATIVE_INFINITY;
   for (let i = 0; i < n; i++) if ((i < w0 || i > w1) && track[i]! > peak) peak = track[i]!;
-  const bodies: number[] = [];
-  rec.bodies.forEach((b, k) => {
-    if (b.role === 'character' && b.character === 0) bodies.push(k);
-  });
-  const struck = bodyIndex(rec, part);
+  const struck = findPart(rec, part);
+  const wLast = Math.max(1, Math.round(metaNum(rec, 'tLast', 0) / dt));
+  const whipFrames = Math.round(SANITY.whipWindow / dt);
   for (let i = w0; i <= w1; i++) {
     if (track[i]! <= base) {
       peak = Math.max(peak, track[i]!);
       continue;
     }
-    for (const k of bodies) {
+    // the bodies jointed to the struck one only get their raised bound while the whip travels: SANITY.whipWindow after the first and the last push
+    const whip = (i >= w0 && i <= w0 + whipFrames) || (i >= wLast && i <= wLast + whipFrames);
+    for (const [k0, bound0] of bounds) {
+      const bound = k0 === struck || whip ? bound0 : base;
+      const k = k0;
       const a = pos(rec, k, i);
       const b = pos(rec, k, i - 1);
       const v = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) / dt;
-      peak = Math.max(peak, k === struck ? (v * base) / bound : v);
+      peak = Math.max(peak, (v * base) / bound);
     }
   }
   return peak;
