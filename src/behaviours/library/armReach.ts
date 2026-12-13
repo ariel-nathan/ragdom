@@ -76,7 +76,8 @@ import { HUMANOID } from '../../rig/humanoid.js';
 import type { RigInfo } from '../../rig/types.js';
 import { partPointToWorld, partRestDirToWorld, partRestRotationDelta, partRestToWorld, worldDirToPartRest, worldToPartRest } from '../bodyFrame.js';
 import { BODY_SITES, BODY_SITE_NAMES, projectToSurface } from '../bodySurface.js';
-import { armChain, createArmIKResult, handPoint, solveArmIKInto, type ArmIKOptions } from '../ik/arm.js';
+import { armChain, createArmIKResult, fingerPadOffset, handContactPoint, solveArmIKInto, type ArmIKOptions } from '../ik/arm.js';
+import { ARM_DOFS, ArmSolver } from '../ik/armSolver.js';
 import { defineBehaviour } from '../params.js';
 import { clampJointInto } from '../poseKernels.js';
 import { conjInto, mulInto } from '../quat.js';
@@ -131,6 +132,7 @@ export const armReach = defineBehaviour({
     trunk: { default: 1, min: 0, max: 1.5, doc: 'Trunk assistance (spine flexion / rotation / lateral bend toward far targets); 0 = arm only.' },
     legs: { default: false, doc: "Apply the hip / knee flexion reported by 'assistNeeded' to bring a leg target within reach." },
     approach: { default: 0.1, min: 0, max: 0.4, unit: 'm', doc: 'Final approach distance along the surface normal (part targets).' },
+    contact: { default: 'site', options: ['site', 'palm', 'fingers'], doc: "Part of the hand that touches a part target: 'palm' (palm centre), 'fingers' (finger pads, the distal end of the hand), or 'site' (the site's own choice, palm by default)." },
     correction: { default: 2, min: 0, max: 10, unit: '1/s', doc: 'Closed-loop sag correction gain (0 = open loop).' },
     tolerance: { default: 0.04, min: 0.005, max: 0.2, unit: 'm', doc: "Hand-to-target distance counted as 'reached' (about one hand radius)." },
     finishOnReach: { default: false, doc: 'Succeed when reached instead of holding.' },
@@ -227,8 +229,21 @@ export const armReach = defineBehaviour({
     let finished = false;
 
     let lastKey = '';
-    const swv = new Float64Array(2); // smoothed elbow swivel per hand
-    const swvInit = new Uint8Array(2);
+    // numerical arm solver per hand (ik/armSolver.ts) and its configurations (box parameters):
+    // current command, goal (final configuration), start (measured at planning), reference, scratch
+    const solvers = [new ArmSolver(rig, 'left'), new ArmSolver(rig, 'right')];
+    const padOffset = Float64Array.of(fingerPadOffset(rig, 'left'), fingerPadOffset(rig, 'right'));
+    const QBUF = new Float64Array(2 * 5 * ARM_DOFS);
+    const qv = (h: number, k: number): Float64Array => QBUF.subarray((5 * h + k) * ARM_DOFS, (5 * h + k + 1) * ARM_DOFS);
+    const qCur = [qv(0, 0), qv(1, 0)], qGoal = [qv(0, 1), qv(1, 1)], qStart = [qv(0, 2), qv(1, 2)], qRef = [qv(0, 3), qv(1, 3)], qTmp = [qv(0, 4), qv(1, 4)];
+    const QB = new Float64Array(ARM_DOFS);
+    const goalInit = new Uint8Array(2);
+    /** Reference pull (m per rad): seeds (barely), the goal's continuity, tracking the joint-space interpolation. */
+    const WSEED = new Float64Array(ARM_DOFS).fill(0.002);
+    const WGOAL = new Float64Array(ARM_DOFS).fill(0.004);
+    const WTRACK = new Float64Array(ARM_DOFS).fill(0.02);
+    const measPose = new Float32Array(rig.jointCount * 4);
+    let fingerContact = false;
     const resolveParams = (): void => {
       // only a change of WHAT is reached (target kind, site, part, hand, approach) replans; moving
       // the point / offset just moves the live end of the current path (graceful moving targets)
@@ -248,6 +263,7 @@ export const armReach = defineBehaviour({
       if (part >= 0 && thoracicChild >= 0 && inSubtree(part, thoracicChild)) { pivots = 0; pivotParent = -1; }
       else if (part >= 0 && lumbarChild >= 0 && inSubtree(part, lumbarChild)) { pivots = UJ.thoracic >= 0 ? 1 : 0; pivotParent = lumbarChild; }
       else { pivots = UJ.lumbar >= 0 && UJ.thoracic >= 0 ? 2 : 0; pivotParent = UJ.lumbar >= 0 ? rig.partParent[lumbarChild]! : -1; }
+      fingerContact = part >= 0 && (params.contact === 'fingers' || (params.contact === 'site' && site?.contact === 'fingers'));
       targetLeg = -1; kneeBelow = false;
       innerThigh = !!site && params.site.startsWith('thigh_inner');
       for (let s = 0; s < 2; s++) {
@@ -306,8 +322,8 @@ export const armReach = defineBehaviour({
           else {
             // nearer hand
             const st = ctx.sensors.states;
-            handPoint(rig, 'left', st, W_8_11);
-            handPoint(rig, 'right', st, W_11_14);
+            handContactPoint(rig, 'left', st, 0, W_8_11);
+            handContactPoint(rig, 'right', st, 0, W_11_14);
             worldToPartRest(rig, st, chestPart, W_8_11, W_14_17);
             worldToPartRest(rig, st, chestPart, W_11_14, W_17_20);
             const dl = (W[14]! - W[0]!) ** 2 + (W[15]! - W[1]!) ** 2 + (W[16]! - W[2]!) ** 2;
@@ -334,7 +350,7 @@ export const armReach = defineBehaviour({
       const st = ctx.sensors.states;
       const o = 15 * h;
       const sideHint = h === 0 ? 1 : -1;
-      handPoint(rig, h === 0 ? 'left' : 'right', st, W_8_11);
+      handContactPoint(rig, h === 0 ? 'left' : 'right', st, fingerContact ? padOffset[h]! : 0, W_8_11);
       worldToPartRest(rig, st, chestPart, W_8_11, W_20_23);
       path[o] = W[20]!; path[o + 1] = W[21]!; path[o + 2] = W[22]!;
       contactRest(ctx, h);
@@ -500,6 +516,67 @@ export const armReach = defineBehaviour({
       evAssist.kneeFlexion = bB;
     };
 
+    /** Measured rotation D of joint j (A_parent⁻¹ · A_child) into dst at 4j. */
+    const measureJoint = (st: ArrayLike<number>, j: number, dst: Float32Array): void => {
+      const c = rig.jointChild[j]!, p = rig.partParent[c]!;
+      partRestRotationDelta(rig, st, p, QM, 0);
+      partRestRotationDelta(rig, st, c, QM, 4);
+      conjInto(QM, 0, QM, 0);
+      mulInto(dst, 4 * j, QM, 0, QM, 4);
+    };
+
+    /** World aim for the goal solve of hand h: the live contact centre W[0..2] pressed in, plus the sag correction → W_4_7. */
+    const goalAim = (st: ArrayLike<number>, h: number, pressDepth: number): void => {
+      W[27] = W[0]! - pressDepth * NR[0]! + corr[3 * h]!;
+      W[28] = W[1]! - pressDepth * NR[1]! + corr[3 * h + 1]!;
+      W[29] = W[2]! - pressDepth * NR[2]! + corr[3 * h + 2]!;
+      partRestToWorld(rig, st, chestPart, W_27_30, W_4_7);
+    };
+
+    /** Configure solver h for the current target (contact point, palm normal, part it may press into). */
+    const setupSolver = (h: number, pressDepth: number): void => {
+      const sv = solvers[h]!;
+      sv.fingerOffset = fingerContact ? padOffset[h]! : 0;
+      sv.allowPart = part;
+      sv.allowDepth = pressDepth + 0.01;
+      sv.setClavicleShare(2 * params.clavicle);
+    };
+
+    /**
+     * Final configuration of hand h (multi-start): seeds are the measured arm, the analytic
+     * solution (searched swivel) and the analytic solution at the elbow swivel ± 0.8 rad (and the
+     * previous goal); each is refined toward the goal aim (W_4_7, palm normal in negN / null).
+     * The best (position error, penetration, palm facing, closeness to the start) goes to qGoal.
+     */
+    const solveGoal = (st: ArrayLike<number>, h: number, normal: Float64Array | null): void => {
+      const sv = solvers[h]!, side = h === 0 ? 'left' : 'right';
+      const qg = qGoal[h]!, qs = qStart[h]!, qt = qTmp[h]!, qr = qRef[h]!;
+      let best = Infinity;
+      for (let s = 0; s < 5; s++) {
+        if (s === 0) { for (let k = 0; k < ARM_DOFS; k++) qt[k] = qs[k]!; }
+        else if (s === 4) { if (!goalInit[h]) continue; for (let k = 0; k < ARM_DOFS; k++) qt[k] = qg[k]!; }
+        else {
+          ikOpts.palmNormal = normal;
+          ikOpts.swivel = params.swivel + (s === 2 ? 0.8 : s === 3 ? -0.8 : 0);
+          ikOpts.searchSwivel = s === 1;
+          solveArmIKInto(rig, side, st, W_4_7, scratch, ikOpts, res);
+          sv.readPose(scratch, qt);
+        }
+        for (let k = 0; k < ARM_DOFS; k++) qr[k] = qt[k]!;
+        sv.setTarget(st, W_4_7, normal);
+        sv.solve(qt, qr, WSEED, 25);
+        let dq = 0;
+        for (let k = 0; k < ARM_DOFS; k++) dq += Math.abs(qt[k]! - qs[k]!);
+        const score = sv.out[0]! + 2 * sv.out[1]! + 0.03 * Math.max(0, 0.8 - sv.out[2]!) + 0.002 * dq;
+        if (score < best) {
+          best = score;
+          for (let k = 0; k < ARM_DOFS; k++) QB[k] = qt[k]!;
+        }
+      }
+      for (let k = 0; k < ARM_DOFS; k++) qg[k] = QB[k]!;
+      goalInit[h] = 1;
+    };
+
     /** Keep the command for joint j within LEASH of its measured rotation (prevPose follows). */
     const leash = (st: ArrayLike<number>, j: number, pose: Float32Array): void => {
       const c = rig.jointChild[j]!, p = rig.partParent[c]!;
@@ -553,7 +630,18 @@ export const armReach = defineBehaviour({
             if (!active[h]) continue;
             L = Math.max(L, plan(ctx, h));
             corr[3 * h] = 0; corr[3 * h + 1] = 0; corr[3 * h + 2] = 0;
-            reached[h] = 0; unreachableSent[h] = 0; nearTime[h] = 0; badTime[h] = 0; swvInit[h] = 0;
+            reached[h] = 0; unreachableSent[h] = 0; nearTime[h] = 0; badTime[h] = 0;
+            // the arm's configuration: start = measured now; goal = best final configuration
+            const st = ctx.sensors.states;
+            for (let k = 0; k < 4; k++) measureJoint(st, JOINTS[4 * h + k]!, measPose);
+            solvers[h]!.readPose(measPose, qStart[h]!);
+            for (let k = 0; k < ARM_DOFS; k++) qCur[h]![k] = qStart[h]![k]!;
+            const pd = part >= 0 ? 0.03 * params.press : 0;
+            contactRest(ctx, h);
+            if (part >= 0) { negN[0] = -N[0]!; negN[1] = -N[1]!; negN[2] = -N[2]!; }
+            setupSolver(h, pd);
+            goalAim(st, h, pd);
+            solveGoal(st, h, part >= 0 ? negN : null);
           }
           SC[1] = Math.max(0.3, (1.875 * L) / params.speed);
           SC[0] = ctx.elapsed - dt;
@@ -608,26 +696,25 @@ export const armReach = defineBehaviour({
           W[27] = W[24]! - pressNow * NR[0]! + corr[3 * h]!;
           W[28] = W[25]! - pressNow * NR[1]! + corr[3 * h + 1]!;
           W[29] = W[26]! - pressNow * NR[2]! + corr[3 * h + 2]!;
-          partRestToWorld(rig, st, chestPart, W_27_30, W_4_7);
-          if (part >= 0) {
-            negN[0] = -N[0]!; negN[1] = -N[1]!; negN[2] = -N[2]!;
-            ikOpts.palmNormal = negN;
-          } else {
-            ikOpts.palmNormal = null;
-          }
-          // elbow swivel: the solver's preferred swivel (searched: limits, body avoidance) is
-          // low-passed so the elbow never jumps between solution branches, then solved at that swivel
-          ikOpts.swivel = swvInit[h] ? swv[h]! : params.swivel;
-          ikOpts.searchSwivel = true;
-          // reachability is judged on the best (searched) solution, not the smoothed one
-          solveArmIKInto(rig, side, st, W_4_7, out.pose, ikOpts, res);
-          const searchResidual = res.residual;
-          if (!swvInit[h]) { swvInit[h] = 1; swv[h] = res.swivel; }
-          else swv[h] = swv[h]! + (res.swivel - swv[h]!) * Math.min(1, dt / 0.25);
-          ikOpts.swivel = swv[h]!;
-          ikOpts.searchSwivel = false;
-          solveArmIKInto(rig, side, st, W_4_7, out.pose, ikOpts, res);
-          const residual = res.residual < searchResidual ? res.residual : searchResidual;
+          // tracking aim (path point) → W_30_33 (world); the goal aim (live end) is W_4_7
+          partRestToWorld(rig, st, chestPart, W_27_30, W_30_33);
+          const normal = part >= 0 ? negN : null;
+          if (part >= 0) { negN[0] = -N[0]!; negN[1] = -N[1]!; negN[2] = -N[2]!; }
+          const sv = solvers[h]!;
+          setupSolver(h, pressDepth);
+          // goal: the final configuration, refined every step toward the live end (it moves with the body)
+          goalAim(st, h, pressDepth);
+          const qg = qGoal[h]!, qr = qRef[h]!, qc = qCur[h]!, qs = qStart[h]!;
+          for (let k = 0; k < ARM_DOFS; k++) qr[k] = qg[k]!;
+          sv.setTarget(st, W_4_7, normal);
+          sv.solve(qg, qr, WGOAL, 2);
+          // command: tracks the path point, pulled toward the joint-space interpolation start → goal
+          for (let k = 0; k < ARM_DOFS; k++) qr[k] = qs[k]! + (qg[k]! - qs[k]!) * u;
+          sv.setTarget(st, W_30_33, normal);
+          sv.solve(qc, qr, WTRACK, 3);
+          sv.writePose(qc, out.pose);
+          const residual = sv.out[0]!;
+          res.hand[0] = sv.hand[0]!; res.hand[1] = sv.hand[1]!; res.hand[2] = sv.hand[2]!;
           const maxStep = params.maxJointSpeed * DEG * dt;
           for (let k = 0; k < 4; k++) {
             const j = JOINTS[4 * h + k]!;
@@ -641,7 +728,7 @@ export const armReach = defineBehaviour({
           }
           prevInit[h] = 1;
           // measured error (chest rest space): contact centre vs actual hand centre
-          handPoint(rig, side, st, W_8_11);
+          handContactPoint(rig, side, st, fingerContact ? padOffset[h]! : 0, W_8_11);
           worldToPartRest(rig, st, chestPart, W_8_11, W_11_14);
           let ex = W[0]! - W[11]!, ey = W[1]! - W[12]!, ez = W[2]! - W[13]!;
           const dist = Math.sqrt(ex * ex + ey * ey + ez * ez);
