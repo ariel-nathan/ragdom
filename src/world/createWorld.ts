@@ -664,9 +664,15 @@ class WorldImpl implements World {
     let fast = false;
     this.mapContacts();
     if (q.enabled) {
+      // Impact: a contact point (speculative ones included: about to hit) that was closing faster
+      // than impactSpeed at the START of the last step (ContactBuffer.closingSpeed). The post-force
+      // approach speed (data slot 7) is not used when closingSpeed exists: a drive torque pressing
+      // a planted foot into the ground reads there as a 2+ m/s "approach" every frame.
       const c = be.contacts;
+      const cs = c.closingSpeed;
       for (let i = 0; i < c.count; i++) {
-        if (c.data[i * CONTACT_STRIDE + 7]! > q.impactSpeed && (this.charOfBody(c.bodyA[i]!) >= 0 || this.charOfBody(c.bodyB[i]!) >= 0)) {
+        const v = cs !== undefined ? cs[i]! : c.data[i * CONTACT_STRIDE + 7]!;
+        if (v > q.impactSpeed && (this.charOfBody(c.bodyA[i]!) >= 0 || this.charOfBody(c.bodyB[i]!) >= 0)) {
           fast = true;
           break;
         }

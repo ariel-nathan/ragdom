@@ -144,6 +144,57 @@ describe('contact separation and speculative contacts (Jolt)', () => {
   }
 });
 
+describe('closing speed (impact detection)', () => {
+  for (const v of [2, 4]) {
+    it(`a body arriving at ${v} m/s: closingSpeed ≈ ${v} m/s on its first contact step`, async () => {
+      const { b, f } = await footOnGround(0, 0.15);
+      b.setBodyVelocity(f, [0, -v, 0], [0, 0, 0]);
+      let first = -1;
+      for (let i = 0; i < 30 && first < 0; i++) {
+        b.step(FIXED_DT);
+        const c = b.contacts;
+        if (c.count) {
+          first = i;
+          for (let k = 0; k < c.count; k++) expect(c.closingSpeed![k]!).toBeCloseTo(v, 1);
+        }
+      }
+      expect(first).toBeGreaterThanOrEqual(0);
+      b.dispose();
+    });
+  }
+
+  it('a resting body pressed into its support (drive load): data slot 7 reads a big approach, closingSpeed ≈ 0', async () => {
+    const { b, f } = await footOnGround();
+    for (let i = 0; i < 30; i++) b.step(FIXED_DT);
+    let maxApproach = 0, maxClosing = 0;
+    for (let i = 0; i < 60; i++) {
+      // 300 N down on the 1 kg body: +2.5 m/s toward the ground per substep before the solver cancels
+      // it (what a stance ankle feed-forward torque does to a planted 1 kg foot); nothing moves
+      b.addForce(f, [0, -300, 0]);
+      b.step(FIXED_DT);
+      const c = b.contacts;
+      for (let k = 0; k < c.count; k++) {
+        maxApproach = Math.max(maxApproach, c.data[9 * k + 7]!);
+        maxClosing = Math.max(maxClosing, c.closingSpeed![k]!);
+      }
+    }
+    expect(maxApproach, 'post-force approach (old impact signal)').toBeGreaterThan(1);
+    expect(maxClosing).toBeLessThan(0.2);
+    b.dispose();
+  });
+
+  it('an API impulse into the ground counts: closingSpeed = the velocity it gave', async () => {
+    const { b, f } = await footOnGround();
+    for (let i = 0; i < 30; i++) b.step(FIXED_DT);
+    b.applyImpulse(f, [0, -3, 0]); // 1 kg: 3 m/s down
+    b.step(FIXED_DT);
+    let mx = 0;
+    for (let k = 0; k < b.contacts.count; k++) mx = Math.max(mx, b.contacts.closingSpeed![k]!);
+    expect(mx).toBeGreaterThan(2.5);
+    b.dispose();
+  });
+});
+
 describe('world contacts (character)', () => {
   it('standing still 10 s: feet touching every step, support polygon constant, no speculative point in PartContacts', async () => {
     const w = await createWorld({ seed: 1 });

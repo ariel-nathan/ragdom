@@ -132,6 +132,15 @@ export interface ContactBuffer {
    * > 0 a gap (speculative point, not touching). One float per contact, parallel to bodyA.
    */
   readonly separation?: Float32Array;
+  /**
+   * Optional (Jolt provides it): closing speed (m/s, > 0 approaching) of the point along the
+   * normal from the bodies' velocities at the START of the step, i.e. before this step's forces,
+   * torques and gravity are integrated (data slot 7 is measured after that integration, so a drive
+   * torque pressing a resting body into its support shows up there as a large approach speed
+   * although nothing moves). One float per contact, parallel to bodyA. Use this one to detect
+   * impacts.
+   */
+  readonly closingSpeed?: Float32Array;
 }
 
 export interface QueryFilter {
