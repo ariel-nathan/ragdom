@@ -169,6 +169,8 @@ const HOLD_PUSH = 0.005;
 const HOLD_EASE = 3;
 /** Stability margin (m) at which a standing reach stops leaning / slows to its minimum, and the band above it where it gives way gradually. */
 const STAB_MIN = 0.02, STAB_BAND = 0.035;
+/** Leg cooperation: cost (per m) of the contact point or the ankle lying out past the reaching shoulder. */
+const LEG_MEDIAL_K = 1;
 const ROUTE_R = 0.3;
 
 /** Torso + head keep-out in chest rest space, inflated by the hand radius. */
@@ -308,7 +310,8 @@ export const armReach = defineBehaviour({
     // scalars: 0 planTime, 1 duration
     // 2 time the target arm started to come forward
     // 3 restart cost scratch, 4 stability gain (1 = free, 0 = the balance margin is used up)
-    const SC = Float64Array.of(0, 0, 0, 0, 1);
+    // 5 lean ramp: the path progress the trunk has reached (kept over a re-plan)
+    const SC = Float64Array.of(0, 0, 0, 0, 1, 0);
     const VT = 100 * DEG, AT = 1200 * DEG, VL = 90 * DEG, AL = 900 * DEG;
     // the other arm, when it is the target, is brought forward to meet the reaching hand
     // (as people do): shoulder flexion, adduction, internal rotation, elbow flexion (rad)
@@ -374,7 +377,7 @@ export const armReach = defineBehaviour({
       // only a change of WHAT is reached (target kind, site, part, hand, approach) replans; moving
       // the point / offset just moves the live end of the current path (graceful moving targets)
       const key = params.target + '|' + params.site + '|' + params.part + '|' + params.hand + '|' + params.approach;
-      if (key !== lastKey) { lastKey = key; needPlan = true; legsPlanned = false; autoPrefer = -1; replans = 0; declined = false; }
+      if (key !== lastKey) { lastKey = key; needPlan = true; legsPlanned = false; autoPrefer = -1; replans = 0; declined = false; SC[5] = 0; }
       const site = params.target === 'part' && params.site !== '' ? BODY_SITES[params.site] : undefined;
       if (params.target === 'part' && params.site !== '' && !site) throw new RangeError(`armReach: unknown site '${params.site}'`);
       const partName = site ? site.part : params.part;
@@ -809,6 +812,13 @@ export const armReach = defineBehaviour({
               if (hamstring > 0) cost += 0.004 * hamstring;
               if (kneeIn) cost += 0.2;
               if (fy > TORSO_Y0 && fx > -TORSO_X && fx < TORSO_X && fz < TORSO_Z + 0.06 && fz > -TORSO_Z - 0.06) cost += 0.2;
+              {
+                // the leg stays medial to the arm: a foot or shin swung out past the shoulder (hip rotation
+                // with a bent knee) puts the knee and shin across the arm's way down to it
+                const sgn = shx >= 0 ? 1 : -1;
+                const ex1 = sgn * (cx - shx), ex2 = sgn * (fx - shx);
+                cost += LEG_MEDIAL_K * ((ex1 > 0 ? ex1 : 0) + (ex2 > 0 ? ex2 : 0));
+              }
               if (fl === 0 && ab === 0 && ro === 0 && i === 0) zero = cost;
               cost += 0.01 * (Math.abs(fl) + ab + Math.abs(ro) + 10 * i) * DEG;
               if (cost < best) { best = cost; bF = fl; bA = ab; bR = ro; bK = 10 * i; }
@@ -1007,7 +1017,7 @@ export const armReach = defineBehaviour({
 
     return {
       onStart(ctx) {
-        TR.fill(0); LG.fill(0); assistSent = false; legsPlanned = false; legsOn = false; autoPrefer = -1; replans = 0; declined = false; SC[4] = 1;
+        TR.fill(0); LG.fill(0); assistSent = false; legsPlanned = false; legsOn = false; autoPrefer = -1; replans = 0; declined = false; SC[4] = 1; SC[5] = 0;
         SC[2] = ctx.elapsed;
       },
       onParams() {
@@ -1143,7 +1153,10 @@ export const armReach = defineBehaviour({
           if (!trunkDone) {
             trunkDone = true;
             trunkTarget(ctx, h);
-            const tg = u * SC[4]!;
+            // the lean ramps in with the path; a re-plan of the same target restarts the hand's path, not
+            // the lean (unbending and bending again at the knee threw a standing body off its feet)
+            if (u > SC[5]!) SC[5] = u;
+            const tg = SC[5]! * SC[4]!;
             TR[2] = TR[2]! * tg; TR[5] = TR[5]! * tg; TR[8] = TR[8]! * tg;
             trackDof(TR, 0, dt, 8, VT, AT); trackDof(TR, 1, dt, 8, VT, AT); trackDof(TR, 2, dt, 8, VT, AT);
             if (pivots === 2) { applyTrunk(ctx, UJ.lumbar, 0.55); applyTrunk(ctx, UJ.thoracic, 0.45); }
