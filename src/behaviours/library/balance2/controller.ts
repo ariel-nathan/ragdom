@@ -69,6 +69,10 @@ export const BALANCE_B_TUNING = {
   eventDelay: 0.1, eventActive: 0.06,
 };
 
+// DEVTUNE-BEGIN (temporary dev hook)
+const DEV_ENV = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
+if (DEV_ENV?.B2TUNE) Object.assign(BALANCE_B_TUNING, JSON.parse(DEV_ENV.B2TUNE));
+// DEVTUNE-END
 
 export interface StepRequest {
   foot: number;
@@ -127,6 +131,7 @@ export interface BalanceBController extends Behaviour {
 }
 
 export function createBalanceBController(params: BalanceBParams, rig: RigInfo): BalanceBController {
+  if (DEV_ENV?.B2PARAMS) params = { ...params, ...JSON.parse(DEV_ENV.B2PARAMS) }; // DEVTUNE-LINE
   const J = rig.jointCount;
   const M = rig.totalMass;
   const pelvis = rig.pelvis;
