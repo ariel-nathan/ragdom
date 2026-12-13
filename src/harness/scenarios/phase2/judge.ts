@@ -26,9 +26,9 @@ const rad2deg = 180 / Math.PI;
 // Recorded sensor values lag the recorded poses (sample i of a recording has the pose AFTER step i):
 //  - standard tracks (comSpeed, stabilityMargin, uprightness, maxPartSpeed, posture ...) are read after step i from the sensor frame computed at the
 //    START of step i, i.e. from the state after step i - 1 = pose i - 1: lag 1;
-//  - probe tracks (footTouch/Load/Clear/Contact, facing ...) are recorded by `phase2Probe` in `onStep` BEFORE step i, from the frame of step i - 1,
-//    i.e. from pose i - 2: lag 2 (measured: first pose where a foot is 2 mm up vs the touching flag dropping: 2 frames in 90 of 123 lift-offs, 73 of
-//    120 touchdowns).
+//  - probe tracks (footTouch/Load/Clear/Contact, facing ...) are recorded by `phase2Probe` AFTER step i (`onAfterStep`, runner.ts): the same
+//    frame, lag 1. Recordings made before that change called the probe in `onStep` BEFORE step i, from the frame of step i - 1: lag 2, declared
+//    in their meta as `sensorLagExtra: 2` (the 2 was a recording-order effect of the harness, not a sensor property).
 // The scenario writes the lags into the recording's meta (`sensorLagStd` / `sensorLagExtra`); recordings without them (hand-made fixtures,
 // old files) are taken as already aligned. EVERY sensor track the judge combines with poses goes through `sensorTrack` / `sensorPosture`,
 // which return the value that BELONGS to pose k at index k.
