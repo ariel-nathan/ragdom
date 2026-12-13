@@ -10,7 +10,7 @@ import { runOfficial } from './official.js';
 const args = process.argv.slice(2);
 const opt = (k: string, d: string): string => { const i = args.indexOf(`--${k}`); return i >= 0 && args[i + 1] ? args[i + 1]! : d; };
 const scen = opt('scen', 'push-180-45'), seeds = opt('seeds', '1').split(',').map(Number), trace = args.includes('--trace');
-const agg = { nMin: 0, low: 0, r0: 0, r1: 0, n: 0, pass: 0 };
+const agg = { nMin: 0, low: 0, r0: 0, r1: 0, n: 0, pass: 0, tsw: 0 };
 for (const seed of seeds) {
   let k = 0, phase = 0, frames = 0, low = 0, nMin = Infinity, y0 = NaN, yTd = NaN, sw = -1;
   const lift = [0, 0], tgt0 = [0, 0], tgt1 = [0, 0], land = [0, 0];
@@ -41,8 +41,9 @@ for (const seed of seeds) {
   const dl = Math.hypot(land[0]! - lift[0]!, land[1]! - lift[1]!);
   const r0 = dl / Math.hypot(tgt0[0]! - lift[0]!, tgt0[1]! - lift[1]!), r1 = dl / Math.hypot(tgt1[0]! - lift[0]!, tgt1[1]! - lift[1]!);
   const lowF = low / Math.max(1, frames - 3);
-  console.log(`${scen} s${seed} N/mg min ${nMin.toFixed(2)} <0.5 ${(lowF * 100).toFixed(0)}% | pelvis ${y0.toFixed(3)} -> ${yTd.toFixed(3)} | reach ${(r0 * 100).toFixed(0)}% of lift-off target, ${(r1 * 100).toFixed(0)}% of last | ${r.pass ? 'PASS' : 'FAIL'} ${r.analysis?.summary ?? ''}`);
-  agg.nMin += nMin; agg.low += lowF; agg.r0 += r0; agg.r1 += r1; agg.n++; if (r.pass) agg.pass++;
+  const fails = r.checks.filter((x) => !x.pass).map((x) => x.name.slice(0, 28)).join('; ');
+  console.log(`${scen} s${seed} swing ${(frames / 60).toFixed(3)} s N/mg min ${nMin.toFixed(2)} <0.5 ${(lowF * 100).toFixed(0)}% | pelvis ${y0.toFixed(3)} -> ${yTd.toFixed(3)} | reach ${(r0 * 100).toFixed(0)}% of lift-off target, ${(r1 * 100).toFixed(0)}% of last | ${r.pass ? 'PASS' : 'FAIL'} ${r.analysis?.summary ?? ''} ${fails}`);
+  agg.tsw += frames / 60; agg.nMin += nMin; agg.low += lowF; agg.r0 += r0; agg.r1 += r1; agg.n++; if (r.pass) agg.pass++;
 }
 const n = agg.n;
-console.log(`MEAN ${scen} N/mg min ${(agg.nMin / n).toFixed(2)} <0.5 ${(agg.low / n * 100).toFixed(0)}% reach ${(agg.r0 / n * 100).toFixed(0)}% / ${(agg.r1 / n * 100).toFixed(0)}% pass ${agg.pass}/${n}`);
+console.log(`MEAN ${scen} swing ${(agg.tsw / n).toFixed(3)} s N/mg min ${(agg.nMin / n).toFixed(2)} <0.5 ${(agg.low / n * 100).toFixed(0)}% reach ${(agg.r0 / n * 100).toFixed(0)}% / ${(agg.r1 / n * 100).toFixed(0)}% pass ${agg.pass}/${n}`);
