@@ -18,7 +18,7 @@ import { ALL_SCENARIOS, buildSummary, filterScenarios, planRuns, summaryToJson }
 import type { SummaryJson } from '../src/harness/index.js';
 import { aggregate, familyTable, formatFamilyTable, renderHtml, worstKeys } from '../src/harness/scenarios/phase2/report.js';
 import { PERF_SUBSET, SEEDS } from '../src/harness/scenarios/phase2/targets.js';
-import { applicableScenarios, filterSubset, currentBalanceImpl, parseBalanceImpl } from '../src/harness/scenarios/phase2/index.js';
+import { envTune, validateTune, applicableScenarios, filterSubset, currentBalanceImpl, parseBalanceImpl } from '../src/harness/scenarios/phase2/index.js';
 import { defaultJobs, runPool } from './scenario-pool.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -29,6 +29,7 @@ const { values } = parseArgs({
     balance: { type: 'string' },
     family: { type: 'string', multiple: true },
     perf: { type: 'boolean', default: false },
+    tune: { type: 'string' },
     dirs: { type: 'string' },
     impulses: { type: 'string' },
     seeds: { type: 'string' },
@@ -41,7 +42,7 @@ const { values } = parseArgs({
   strict: true,
 });
 if (values.help) {
-  console.log('Usage: npm run phase2:report -- [--jobs N] [--out dir] [--seeds 1,2,3] [--worst N] [--tag phase2] [--sandbox-url url] [--from-summary]\n  Subsets for quick iteration (written to reports/phase2-<A|B>-subset unless --out is given):\n    --family push-30 --family hit-60 (repeatable; ids: stand-quiet, push-<J>, hit-<J>, shove, double-push, slope-quiet, slope-push, box-quiet, ledge, rough-quiet, rough-push, strength, random; push = all pushes; terrain = slope/box/rough/ledge)\n    --dirs 0,180  --impulses 30,45\n  --perf: run the fixed PERF_SUBSET serially (1 worker, seed 1) with the timing budgets as real checks (quiet machine only; written to reports/phase2-<A|B>-perf).');
+  console.log('Usage: npm run phase2:report -- [--jobs N] [--out dir] [--seeds 1,2,3] [--worst N] [--tag phase2] [--sandbox-url url] [--from-summary]\n  Subsets for quick iteration (written to reports/phase2-<A|B>-subset unless --out is given):\n    --family push-30 --family hit-60 (repeatable; ids: stand-quiet, push-<J>, hit-<J>, shove, double-push, slope-quiet, slope-push, box-quiet, ledge, rough-quiet, rough-push, strength, random; push = all pushes; terrain = slope/box/rough/ledge)\n    --dirs 0,180  --impulses 30,45\n  --tune <json object> (or env PHASE2_TUNE): override entries of the active balance implementation tuning object in every worker (unknown keys are an error)\n  --perf: run the fixed PERF_SUBSET serially (1 worker, seed 1) with the timing budgets as real checks (quiet machine only; written to reports/phase2-<A|B>-perf).');
   process.exit(0);
 }
 
@@ -55,6 +56,16 @@ if (values.balance !== undefined) {
 }
 if (values.perf) process.env.PHASE2_PERF = '1'; // timing budgets become checks (scenarios.ts: perfMode)
 const balance = currentBalanceImpl();
+if (values.tune !== undefined) process.env.PHASE2_TUNE = values.tune; // read by every worker (tuning.ts)
+let tune: Readonly<Record<string, number | boolean | string>> = {};
+try {
+  tune = envTune();
+  validateTune(tune, balance); // unknown keys are an error
+} catch (e) {
+  console.error((e as Error).message);
+  process.exit(2);
+}
+if (Object.keys(tune).length) console.log(`tuning overrides: ${JSON.stringify(tune)}`);
 const numList = (v: string | undefined): number[] | undefined => (v ? v.split(',').map(Number) : undefined);
 const subset = { families: values.family?.flatMap((f) => f.split(',')), dirs: numList(values.dirs), impulses: numList(values.impulses) };
 const isSubset = !values.perf && !!(subset.families?.length || subset.dirs?.length || subset.impulses?.length);
@@ -115,7 +126,7 @@ if (values['from-summary']) {
   const wall = (performance.now() - t0) / 1000;
   const built = buildSummary(asResults, files, undefined, details, { suiteWallSeconds: Math.round(wall * 10) / 10, jobs, balance });
   const ft = familyTable(built);
-  summary = { ...built, families: ft.rows, phase2Totals: { ...ft.totals, timing: ft.timing } };
+  summary = { ...built, ...(Object.keys(tune).length ? { tune } : {}), families: ft.rows, phase2Totals: { ...ft.totals, timing: ft.timing } };
   if (existsSync(summaryPath)) renameSync(summaryPath, previousPath);
   writeFileSync(summaryPath, summaryToJson(summary));
 }

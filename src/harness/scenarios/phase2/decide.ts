@@ -81,8 +81,8 @@ export function formatComparison(c: Comparison, labels: { base: string; cur: str
     const dp = cur.runs > 0 && b.runs > 0 ? Math.round((100 * cur[k]) / cur.runs - (100 * b[k]) / b.runs) : 0;
     return `${`${b[k]}/${b.runs} -> ${cur[k]}/${cur.runs}`.padEnd(20)}${`${signed(dp)}pp`.padStart(7)} ${mark(z)}`;
   };
-  const lines = [`${labels.base} -> ${labels.cur}   (+* / -* = two-proportion |z| >= ${SIGNIFICANT_Z})`, `${'family'.padEnd(w)}${'pass'.padEnd(30)}recovered`];
-  for (const d of c.deltas) lines.push(`${(d.family + (d.recoveryRequired ? ' *' : '')).padEnd(w)}${cell(d.base, 'passed', d.cur, d.zPass).padEnd(30)}${cell(d.base, 'recovered', d.cur, d.zRecovered)}`);
+  const lines = [`${labels.base} -> ${labels.cur}   (+* / -* = two-proportion |z| >= ${SIGNIFICANT_Z})`, `${'family'.padEnd(w)}${'pass'.padEnd(32)}recovered`];
+  for (const d of c.deltas) lines.push(`${(d.family + (d.recoveryRequired ? ' *' : '')).padEnd(w)}${cell(d.base, 'passed', d.cur, d.zPass).padEnd(32)}${cell(d.base, 'recovered', d.cur, d.zRecovered)}`);
   lines.push('* = recovery required');
   lines.push(`PASS      ${c.base.passed}/${c.base.runs} (${pct(c.base.passed, c.base.runs)}) -> ${c.cur.passed}/${c.cur.runs} (${pct(c.cur.passed, c.cur.runs)})  ${mark(c.zPass)}  z=${c.zPass.toFixed(1)}`);
   lines.push(`RECOVERED ${c.base.requiredRecovered}/${c.base.requiredRuns} (${pct(c.base.requiredRecovered, c.base.requiredRuns)}) -> ${c.cur.requiredRecovered}/${c.cur.requiredRuns} (${pct(c.cur.requiredRecovered, c.cur.requiredRuns)})  ${mark(c.zRecovered)}  z=${c.zRecovered.toFixed(1)}  (recovery-required families)`);

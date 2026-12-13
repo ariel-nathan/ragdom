@@ -460,13 +460,66 @@ describe('judge: event matching window, slide split', () => {
     const n = rec.steps;
     const touch = Float32Array.from({ length: n }, () => 1);
     const load = Float32Array.from({ length: n }, (_v, i) => (i * DT >= 1.0 && i * DT < 1.4 ? 0.05 : 0.5));
-    const clear = rec.tracks.extra.footClearL!;
+    const clear = new Float32Array(n); // sole on the ground (clearance 0) while towed at low load
     const dragRec = { ...rec, meta: META, tracks: { ...rec.tracks, extra: { ...rec.tracks.extra, footTouchL: touch, footLoadL: load, footClearL: clear } } };
     const d = analyseRun(dragRec);
     expect(d.motion.dragP95).toBeGreaterThan(0.05);
     expect(motionChecks(d).filter((c) => !c.pass).map((c) => c.name)).toContain('foot drag while lightly loaded (p95 per step)');
     // without load tracks the drag metric does not exist
     expect(Number.isNaN(analyseRun(withMeta(synth(mv(1.1)), META)).motion.dragP95)).toBe(true);
+  });
+});
+
+describe('foot drag at the sole contact point', () => {
+  const hx = 0.045;
+  const hy = 0.035;
+  const hz = 0.13;
+  const T0 = 1.1;
+  /** Left foot (body 1) pose for t >= T0 from `pose(progress 0..1)` over `dur` s; lightly loaded (0) with the given clearance throughout. */
+  function dragRun(dur: number, pose: (u: number) => { p: [number, number, number]; pitch: number }, clearance = 0) {
+    const rec = withMeta(synth({ stillAt: 2.5, loads: true }), META);
+    const nb = rec.bodies.length;
+    for (let i = frames(T0 - 0.05); i < rec.steps; i++) {
+      const u = Math.min(1, Math.max(0, (i * DT - T0) / dur));
+      const { p, pitch } = pose(u);
+      const o = (i * nb + 1) * POSE_STRIDE;
+      rec.poses[o] = p[0];
+      rec.poses[o + 1] = p[1];
+      rec.poses[o + 2] = p[2];
+      rec.poses[o + 3] = Math.sin(pitch / 2);
+      rec.poses[o + 6] = Math.cos(pitch / 2);
+      if (i * DT >= T0 - 0.05 && i * DT < T0 + dur + 0.3) {
+        rec.tracks.extra.footLoadL![i] = 0;
+        rec.tracks.extra.footClearL![i] = clearance;
+      }
+    }
+    return analyseRun(rec).motion;
+  }
+  /** Foot origin for a foot pitched by `th` (heel up) whose TOE-end bottom edge is at world (x, 0, zt). */
+  const aboutToe = (th: number, zt: number): [number, number, number] => [0.09, hy * Math.cos(th) + hz * Math.sin(th), zt + (hy * Math.sin(th) - hz * Math.cos(th))];
+
+  it('a toe-off roll about a fixed toe moves the origin 6 cm but the contact point not at all: no drag', () => {
+    const m = dragRun(0.15, (u) => ({ p: aboutToe(0.8 * u, hz), pitch: 0.8 * u }));
+    expect(m.dragOriginP95).toBeGreaterThan(0.05);
+    expect(m.dragP95).toBeLessThan(0.005);
+  });
+
+  it('a flat foot towed 8 cm with no load drags 8 cm', () => {
+    const m = dragRun(0.2, (u) => ({ p: [0.09, hy, 0.08 * u], pitch: 0 }));
+    expect(m.dragP95).toBeGreaterThan(0.07);
+    expect(m.dragP95).toBeLessThan(0.085);
+  });
+
+  it('a toe scraped along the ground for 10 cm while pitched down drags 10 cm', () => {
+    const m = dragRun(0.25, (u) => ({ p: aboutToe(0.3, hz + 0.1 * u), pitch: 0.3 }));
+    expect(m.dragP95).toBeGreaterThan(0.09);
+    expect(m.dragP95).toBeLessThan(0.11);
+  });
+
+  it('a swinging foot flagged touching but 4 cm above the ground is not dragging', () => {
+    const m = dragRun(0.2, (u) => ({ p: [0.09, hy + 0.04, 0.2 * u], pitch: 0 }), 0.04);
+    expect(m.dragP95).toBe(0);
+    expect(m.dragOriginP95).toBeGreaterThan(0.05);
   });
 });
 
