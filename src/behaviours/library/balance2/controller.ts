@@ -74,6 +74,9 @@ export const BALANCE_B_TUNING = {
   toeRef: 1, toeRefMax: 0.6, swingPelvisLead: 0.04,
   ankleFF: 1, failLegDown: 0,
   failNoUnpl: 1,
+  // a standing foot hanging over lower ground (drop onto uneven footing): the pelvis descends at most hangDrop m/s
+  // until that foot touches (0 = off)
+  hangDrop: 0.05,
   // Two swing regimes (round 4): below accSpeed COM speed the accurate swing (toeRef, swingPelvisLead, swingOuter,
   // swingPeak) with durations scaled by durScale and floored at durFloor; faster steps (support must arrive within
   // about 0.3 s: the stance leg cannot buy time) keep the plain timing and fastPeak/fastOuter; closing steps
@@ -1147,8 +1150,13 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     const floor = gy + standPelvisH - (v.mode === MODE_SWING && v.swingHold === 0 ? BALANCE_B_TUNING.maxDropSwing : BALANCE_B_TUNING.maxDrop) - 0.04 * v.desperation;
     if (hipY < floor) hipY = floor;
     // desired height for the feed-forward height servo (rate-limited), and the pose-target height
-    v.pelvisCmdY += Math.min(Math.max(hipY - v.pelvisCmdY, -0.6 * dt), 0.4 * dt);
+    let dropRate = 0.6;
+    if (BALANCE_B_TUNING.hangDrop > 0) {
+      for (let k = 0; k < 2; k++) if (stance[k] === 1 && touching[k] === 0 && touching[1 - k] === 1 && clearance[k]! < BALANCE_B_TUNING.reachDown) dropRate = BALANCE_B_TUNING.hangDrop;
+    }
+    v.pelvisCmdY += Math.min(Math.max(hipY - v.pelvisCmdY, -dropRate * dt), 0.4 * dt);
     let py = Math.min(Math.max(hipY, P[1]! - (v.mode === MODE_SWING ? 0.03 : 0.04)), P[1]! + 0.02);
+    if (dropRate < 0.6 && py < v.pelvisPoseY - dropRate * dt) py = v.pelvisPoseY - dropRate * dt;
     // rise gently (after a step the stance legs re-extend; a jump in the height target bounces the load)
     if (py > v.pelvisPoseY + BALANCE_B_TUNING.pelvisRise * dt) py = Math.max(v.pelvisPoseY + BALANCE_B_TUNING.pelvisRise * dt, P[1]! - 0.01);
     pelvisCmd[1] = py;

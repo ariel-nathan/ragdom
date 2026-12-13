@@ -25,7 +25,13 @@ const r = await runOfficial(opt('scen', 'box-quiet'), seed, {
       if (cc) for (let j = 0; j < 4; j++) m = Math.min(m, cc[j]!);
       return `t${f.touching ? 1 : 0} ld${f3(f.load)} F${(f.force ?? 0).toFixed(0)} cm${f3(f.copMargin ?? NaN)} mc${f3(m)} v${f3(Math.hypot(f.velocity[0]!, f.velocity[2]!))}`;
     };
+    if (process.env.BXDET) {
+      const cc = s.footR.cornerClearance;
+      const st = new Float32Array(c.rig.partCount * 13); (c as unknown as { world?: unknown }); 
+      console.log(`  R corners(TL,TR,HR,HL) ${cc ? Array.from(cc).map((x) => (x * 1000).toFixed(0)).join(',') : '-'}mm tilt ${f3(s.footR.tilt)} vR ${f3(s.footR.velocity[0]!)},${f3(s.footR.velocity[1]!)},${f3(s.footR.velocity[2]!)} copDes-L ${f3(ctrl.debug.copDes[0]! - s.footL.position[0]!)},${f3(ctrl.debug.copDes[1]! - s.footL.position[2]!)} xi-L ${f3(ctrl.debug.xi[0]! - s.footL.position[0]!)},${f3(ctrl.debug.xi[1]! - s.footL.position[2]!)} com-L ${f3(com[0]! - s.footL.position[0]!)},${f3(com[2]! - s.footL.position[2]!)} copL-L ${s.footL.cop ? f3(s.footL.cop[0]! - s.footL.position[0]!) + "," + f3(s.footL.cop[2]! - s.footL.position[2]!) : "-"}`);
+      void st;
+    }
     console.log(`${(k / 60).toFixed(2)} m${ctrl.debug.mode} mn${f3(ctrl.debug.marginNow)} mp${f3(ctrl.debug.marginPred)} dCOM ${f3(com[0]! - c0x)},${f3(com[2]! - c0z)} vCOM ${f3(s.comVel[0]!)},${f3(s.comVel[2]!)} | L ${foot(s.footL)} | R ${foot(s.footR)}`);
   },
 });
-console.log(r.pass ? 'PASS' : 'FAIL', r.checks.filter((x) => !x.pass).map((x) => `${x.name}=${x.value.toFixed(3)}`).join('; '));
+console.log(r.pass ? 'PASS' : 'FAIL', r.analysis?.summary ?? '', '|', r.checks.filter((x) => !x.pass).map((x) => `${x.name}=${x.value.toFixed(3)}`).join('; '));
