@@ -184,6 +184,8 @@ class ContactBufferImpl implements ContactBuffer {
   readonly localB: Float64Array;
   /** Signed separation along the normal at bodyA's end-of-step pose (contract: ContactBuffer.separation). */
   readonly separation: Float32Array;
+  /** Closing speed from the start-of-step velocities (contract: ContactBuffer.closingSpeed). */
+  readonly closingSpeed: Float32Array;
   constructor(cap: number) {
     this.bodyA = new Int32Array(cap);
     this.bodyB = new Int32Array(cap);
@@ -191,6 +193,7 @@ class ContactBufferImpl implements ContactBuffer {
     this.local = new Float64Array(cap * 3);
     this.localB = new Float64Array(cap * 3);
     this.separation = new Float32Array(cap);
+    this.closingSpeed = new Float32Array(cap);
   }
 }
 
@@ -329,8 +332,15 @@ class JoltBackend implements PhysicsBackend {
   private readonly basePosIter: number;
   private readonly boostPosIter: number;
   private curPosIter: number;
+  private baseVelIter: number;
+  private curVelIter: number;
+  /** One-step velocity-iteration raise from requestVelocityIterations (0 = none); cleared by step(). */
+  private reqVelIter = 0;
+  lastVelocityIterations = 0;
   private boostSub = 0;
   private boostFrames = 0;
+  /** One-step base raise from requestSubsteps (0 = none); cleared by step(). */
+  private reqSub = 0;
   lastSubsteps = 0;
   private lastDt = 0;
   private disposed = false;
@@ -440,6 +450,8 @@ class JoltBackend implements PhysicsBackend {
     this.basePosIter = phys.mNumPositionSteps;
     this.boostPosIter = Math.max(0, Math.floor((o as JoltBackendOptions).boostPositionIterations ?? 10));
     this.curPosIter = this.basePosIter;
+    this.baseVelIter = Math.max(1, Math.floor(phys.mNumVelocitySteps));
+    this.curVelIter = phys.mNumVelocitySteps;
 
     this.sV = new J.Vec3(0, 0, 0);
     this.sV2 = new J.Vec3(0, 0, 0);
@@ -686,6 +698,12 @@ class JoltBackend implements PhysicsBackend {
   private extImpN = 0;
   private extMarkF = new Uint8Array(64);
   private extMarkI = new Uint8Array(64);
+  /**
+   * Start-of-step velocity snapshot of the dynamic contact-reporting bodies (v xyz, ω xyz, COM xyz
+   * per handle): taken in step() before Jolt integrates this step's forces / torques / gravity, so
+   * it is the motion the body really had (after the previous solve and any API impulse).
+   */
+  private preVel = new Float64Array(9 * 64);
 
   private ensureExtCapacity(h: number): void {
     let cap = this.extMarkF.length;
@@ -702,6 +720,7 @@ class JoltBackend implements PhysicsBackend {
     this.extImpList = grow(this.extImpList, cap);
     this.extMarkF = grow(this.extMarkF, cap);
     this.extMarkI = grow(this.extMarkI, cap);
+    this.preVel = grow(this.preVel, 9 * cap);
   }
 
   private markOverwritten(h: number, r: BodyRec): void {
@@ -1388,9 +1407,26 @@ class JoltBackend implements PhysicsBackend {
     }
   }
 
+  setVelocityIterations(iterations: number): void {
+    const n = Math.floor(iterations);
+    if (n >= 1) this.baseVelIter = n; // NaN / < 1: ignored
+  }
+
+  requestVelocityIterations(iterations: number): void {
+    const n = Math.floor(iterations);
+    if (n > this.reqVelIter) this.reqVelIter = n; // NaN/negative: no effect
+  }
+
+  requestSubsteps(substeps: number): void {
+    const s = Math.floor(substeps);
+    if (s > this.reqSub) this.reqSub = s; // NaN/negative: no effect
+  }
+
   step(dt: number): void {
     this.alive();
     let sub = this.baseSubsteps;
+    if (this.reqSub > sub) sub = this.reqSub;
+    this.reqSub = 0;
     let boosted = false;
     if (this.boostFrames > 0) {
       sub = Math.max(sub, this.boostSub);
@@ -1400,10 +1436,16 @@ class JoltBackend implements PhysicsBackend {
     this.lastSubsteps = sub;
     this.lastDt = dt;
     const posIter = boosted && this.boostPosIter > 0 ? Math.max(this.boostPosIter, this.basePosIter) : this.basePosIter;
-    if (posIter !== this.curPosIter) {
+    let velIter = this.baseVelIter;
+    if (this.reqVelIter > velIter) velIter = this.reqVelIter;
+    this.reqVelIter = 0;
+    this.lastVelocityIterations = velIter;
+    if (posIter !== this.curPosIter || velIter !== this.curVelIter) {
       this.phys.mNumPositionSteps = posIter;
+      this.phys.mNumVelocitySteps = velIter;
       this.ps.SetPhysicsSettings(this.phys);
       this.curPosIter = posIter;
+      this.curVelIter = velIter;
     }
     // contacts: the previous front becomes the back buffer (used for sleep carry-over)
     const prev = this.front;
@@ -1416,6 +1458,7 @@ class JoltBackend implements PhysicsBackend {
       this.htGen.fill(0);
     }
     this.collectStepForces();
+    this.snapshotVelocities();
     if (this.breakable.size === 0 || sub === 1) {
       this.jolt.Step(dt, sub);
       if (this.breakable.size) this.checkBreaks(dt);
@@ -1583,6 +1626,21 @@ class JoltBackend implements PhysicsBackend {
     this.listener = l;
   }
 
+  private snapshotVelocities(): void {
+    const pv = this.preVel, bodies = this.bodies;
+    for (let h = 0; h < bodies.length; h++) {
+      const r = bodies[h];
+      if (!r || !r.report || r.motion === 'static') continue;
+      const o = 9 * h;
+      let t: Jolt.Vec3 | Jolt.RVec3 = r.body.GetLinearVelocity();
+      pv[o] = t.GetX(); pv[o + 1] = t.GetY(); pv[o + 2] = t.GetZ();
+      t = r.body.GetAngularVelocity();
+      pv[o + 3] = t.GetX(); pv[o + 4] = t.GetY(); pv[o + 5] = t.GetZ();
+      t = r.body.GetCenterOfMassPosition();
+      pv[o + 6] = t.GetX(); pv[o + 7] = t.GetY(); pv[o + 8] = t.GetZ();
+    }
+  }
+
   /** Called by Jolt (synchronously, inside Step) for every new or persisting manifold. */
   private onManifold(b1ptr: number, b2ptr: number, mptr: number): void {
     const h1 = this.ptrToHandle.get(b1ptr);
@@ -1647,6 +1705,20 @@ class JoltBackend implements PhysicsBackend {
       c2x = t.GetX(); c2y = t.GetY(); c2z = t.GetZ();
     }
 
+    // start-of-step velocities (snapshot for reporting bodies, current for the others: those carry
+    // no drive torques, only gravity / their own motion)
+    const pv = this.preVel;
+    let q1vx = v1x, q1vy = v1y, q1vz = v1z, q1wx = w1x, q1wy = w1y, q1wz = w1z, q1cx = c1x, q1cy = c1y, q1cz = c1z;
+    let q2vx = v2x, q2vy = v2y, q2vz = v2z, q2wx = w2x, q2wy = w2y, q2wz = w2z, q2cx = c2x, q2cy = c2y, q2cz = c2z;
+    if (r1.report && r1.motion !== 'static') {
+      const o = 9 * h1;
+      q1vx = pv[o]!; q1vy = pv[o + 1]!; q1vz = pv[o + 2]!; q1wx = pv[o + 3]!; q1wy = pv[o + 4]!; q1wz = pv[o + 5]!; q1cx = pv[o + 6]!; q1cy = pv[o + 7]!; q1cz = pv[o + 8]!;
+    }
+    if (r2.report && r2.motion !== 'static') {
+      const o = 9 * h2;
+      q2vx = pv[o]!; q2vy = pv[o + 1]!; q2vz = pv[o + 2]!; q2wx = pv[o + 3]!; q2wy = pv[o + 4]!; q2wz = pv[o + 5]!; q2cx = pv[o + 6]!; q2cy = pv[o + 7]!; q2cz = pv[o + 8]!;
+    }
+
     // poses of A and B at this collision step (for re-projection to their end-of-step poses)
     const rA = aIs1 ? r1 : r2, rB = aIs1 ? r2 : r1;
     const aDyn = rA.motion !== 'static', bDyn = rB.motion !== 'static';
@@ -1666,7 +1738,7 @@ class JoltBackend implements PhysicsBackend {
     const start = buf.count;
     if (start + npts > this.maxContacts) return; // buffer full: drop
     buf.count += npts;
-    const loc = buf.local, locB = buf.localB, sepArr = buf.separation;
+    const loc = buf.local, locB = buf.localB, sepArr = buf.separation, closeArr = buf.closingSpeed;
     for (let i = 0; i < npts; i++) {
       const pa = m.GetWorldSpaceContactPointOn1(i);
       const p1x = pa.GetX(), p1y = pa.GetY(), p1z = pa.GetZ();
@@ -1685,6 +1757,14 @@ class JoltBackend implements PhysicsBackend {
       // closing speed of A toward B: (vA - vB) · (-n_BA)
       const dvx = aIs1 ? u1x - u2x : u2x - u1x, dvy = aIs1 ? u1y - u2y : u2y - u1y, dvz = aIs1 ? u1z - u2z : u2z - u1z;
       const approach = -(dvx * nx + dvy * ny + dvz * nz);
+      // same from the start-of-step velocities (the point's position in the step-start frame is
+      // approximated by the current one: the lever-arm error is |ω|·|Δp|, negligible over a step)
+      rx = px - q1cx; ry = py - q1cy; rz = pz - q1cz;
+      const s1x = q1vx + q1wy * rz - q1wz * ry, s1y = q1vy + q1wz * rx - q1wx * rz, s1z = q1vz + q1wx * ry - q1wy * rx;
+      rx = px - q2cx; ry = py - q2cy; rz = pz - q2cz;
+      const s2x = q2vx + q2wy * rz - q2wz * ry, s2y = q2vy + q2wz * rx - q2wx * rz, s2z = q2vz + q2wx * ry - q2wy * rx;
+      const ex0 = aIs1 ? s1x - s2x : s2x - s1x, ey0 = aIs1 ? s1y - s2y : s2y - s1y, ez0 = aIs1 ? s1z - s2z : s2z - s1z;
+      const closing = -(ex0 * nx + ey0 * ny + ez0 * nz);
       const e = start + i;
       buf.bodyA[e] = hA;
       buf.bodyB[e] = hB;
@@ -1696,6 +1776,7 @@ class JoltBackend implements PhysicsBackend {
       data[d + 7] = approach;
       data[d + 8] = 0;
       sepArr[e] = -pen;
+      closeArr[e] = closing;
       const l = 3 * e;
       if (bDyn) {
         // localB = R_B^T (p − c_B)
@@ -1736,6 +1817,7 @@ class JoltBackend implements PhysicsBackend {
         f.local.copyWithin(w * 3, r * 3, (r + 1) * 3);
         f.localB.copyWithin(w * 3, r * 3, (r + 1) * 3);
         f.separation[w] = f.separation[r]!;
+        f.closingSpeed[w] = f.closingSpeed[r]!;
       }
       w++;
     }
@@ -1817,6 +1899,7 @@ class JoltBackend implements PhysicsBackend {
       f.data.set(b.data.subarray(i * CONTACT_STRIDE, (i + 1) * CONTACT_STRIDE), e * CONTACT_STRIDE);
       f.data[e * CONTACT_STRIDE + 7] = 0;
       f.separation[e] = b.separation[i]!;
+      f.closingSpeed[e] = 0;
       f.local[3 * e] = Number.NaN; // already at the (unchanged) sleeping pose
       f.localB[3 * e] = Number.NaN;
     }
@@ -1833,6 +1916,7 @@ class JoltBackend implements PhysicsBackend {
         buf.local.copyWithin(w * 3, r * 3, (r + 1) * 3);
         buf.localB.copyWithin(w * 3, r * 3, (r + 1) * 3);
         buf.separation[w] = buf.separation[r]!;
+        buf.closingSpeed[w] = buf.closingSpeed[r]!;
       }
       w++;
     }

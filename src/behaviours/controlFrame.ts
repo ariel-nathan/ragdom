@@ -122,6 +122,8 @@ export function createControlFrame(jointCount: number, maxAssists = 32): Control
     torqueScale: new Float32Array(jointCount),
     dampingRatio: new Float32Array(jointCount),
     assists: createAssistBuffer(maxAssists),
+    minSubsteps: 0,
+    minVelocityIterations: 0,
   };
   clearToNeutral(f);
   return f;
@@ -149,6 +151,8 @@ export function clearToNeutral(frame: ControlFrame): void {
   frame.torqueScale.fill(1);
   frame.dampingRatio.fill(1);
   frame.assists.clear();
+  frame.minSubsteps = 0;
+  frame.minVelocityIterations = 0;
 }
 
 /** The stack's base: rest pose with pose/tone weight 1, tone 1, scales 1, damping 1, no assists. */
@@ -171,6 +175,8 @@ export function copyFrame(src: ControlFrame, dst: ControlFrame): void {
   dst.dampingRatio.set(src.dampingRatio);
   dst.assists.clear();
   appendAssists(src.assists, 1, dst.assists);
+  dst.minSubsteps = src.minSubsteps ?? 0;
+  dst.minVelocityIterations = src.minVelocityIterations ?? 0;
 }
 
 /**
@@ -307,6 +313,18 @@ export function blendCore(below: ControlFrame, layer: ControlFrame, out: Control
     out.toneScale[j] = below.toneScale[j]! * (1 + (ls - 1) * lw);
     out.torqueScale[j] = below.torqueScale[j]! * (1 + (lq - 1) * lw);
   }
+
+  // --- substep / velocity-iteration requests: max over layers with weight > 0 (sanitised to a non-negative integer)
+  const bs = below.minSubsteps ?? 0;
+  let ms = lw > 0 ? (layer.minSubsteps ?? 0) : 0;
+  ms = ms > 0 ? Math.ceil(ms) : 0; // NaN/negative → 0
+  if (ms > 1e6) ms = 1e6;
+  out.minSubsteps = ms > bs ? ms : bs;
+  const bv = below.minVelocityIterations ?? 0;
+  let mv = lw > 0 ? (layer.minVelocityIterations ?? 0) : 0;
+  mv = mv > 0 ? Math.ceil(mv) : 0;
+  if (mv > 1e6) mv = 1e6;
+  out.minVelocityIterations = mv > bv ? mv : bv;
 
   // --- assists: below's entries, then the layer's scaled by layer weight
   if (out !== below) {

@@ -82,6 +82,9 @@ export const BALANCE_B_TUNING = {
   // about 0.3 s: the stance leg cannot buy time) keep the plain timing and fastPeak/fastOuter; closing steps
   // (closePlain) always use the plain swing. tdGate > 0: touchdown only with the lowest sole corner that close.
   durScale: 0.75, durFloor: 0.24, tdGate: 0, accSpeed: 0.8, fastPeak: 0.42, fastOuter: 0.6, closePlain: 1, durSpeedMin: 0,
+  // physics substeps / solver velocity iterations requested for the step after each update
+  // (ControlFrame.minSubsteps / minVelocityIterations; 0 = no request)
+  substeps: 2, velIters: 40,
 };
 
 
@@ -1500,6 +1503,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       if (!v.started) ctrl.onStart!(ctx);
       v.time = ctx.time;
       v.dt = ctx.dt;
+      ctx.out.minSubsteps = BALANCE_B_TUNING.substeps;
+      ctx.out.minVelocityIterations = BALANCE_B_TUNING.velIters;
       readState(ctx);
       computeWeakness(ctx);
       countAir();
