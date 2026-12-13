@@ -237,6 +237,7 @@ export const BALANCE_B_TUNING = {
   // swing ground profile (sampleProfile): on/off and the sole clearance kept over the ground under the path (m)
   // (round 6: ledge pass 0 -> 6, recovered 0 -> 10 of 10; ungated it cost rough-push recovered 24 -> 15)
   profile: 1, profClear: 0.05, profMin: 0.08,
+  fp: 0, fpShort: 0, fpTol: 0.03, fpHalfL: 0.13, fpHalfW: 0.045, fpStep: 0.02, fpMax: 0.3,
   ikReach: 0, ikReachTol: 0.05, ikGate: 0, ikGateRes: 0.3,
   // not capturable (plan.notCapturable): plan the step with the accurate reach table (REACH_TABLE_ACC)
   // (ncScale: on that table; at push 100 the falling body lands its first step at about half the accurate reach)
@@ -915,6 +916,49 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     flatOff[0] = bx; flatOff[1] = bz;
   }
 
+  /**
+   * Footprint test (fp): spread (max - min, m) of the ground under the sole footprint centred at (x, z) at heading yaw:
+   * the 4 corners and the centre (Infinity on a miss). Reused for ledges, stairs and rough ground.
+   */
+  function footprintSpread(ctx: BehaviourContext, x: number, z: number, yaw: number): number {
+    const T = BALANCE_B_TUNING, fx = Math.sin(yaw), fz = Math.cos(yaw), hl = T.fpHalfL, hw = T.fpHalfW;
+    let lo = Infinity, hi = -Infinity;
+    for (let i = 0; i < 5; i++) {
+      const a = i === 0 ? 0 : i < 3 ? hl : -hl, b = i === 0 ? 0 : i % 2 === 1 ? hw : -hw;
+      const y = groundAt(ctx, x + fx * a + fz * b, z + fz * a - fx * b);
+      if (!Number.isFinite(y)) return Infinity;
+      if (y < lo) lo = y; if (y > hi) hi = y;
+    }
+    return hi - lo;
+  }
+
+  /**
+   * Foothold at an edge (fp > 0): when the planned footprint does not lie on one level (spread above fpTol), the target
+   * moves along the step direction to the nearest footprint that does: beyond the lip (onto the lower level, which the
+   * supported descent lowers the body for) when that stays within maxStepLength of the stance foot, otherwise short of
+   * it. Changes swingTarget x, z; the step event and any retarget carry the moved target.
+   */
+  function footholdFix(ctx: BehaviourContext): void {
+    const T = BALANCE_B_TUNING;
+    if (T.fp <= 0 || v.voluntary) return;
+    const x = swingTarget[0]!, z = swingTarget[2]!, yaw = v.targetYaw;
+    if (footprintSpread(ctx, x, z, yaw) <= T.fpTol) return;
+    let dx = x - swingStart[0]!, dz = z - swingStart[2]!;
+    const d = Math.sqrt(dx * dx + dz * dz);
+    if (d < 1e-3) { dx = Math.sin(yaw); dz = Math.cos(yaw); } else { dx /= d; dz /= d; }
+    const st = 1 - v.swingSide, sx = footPos[3 * st]!, sz = footPos[3 * st + 2]!;
+    let fwd = NaN, back = NaN;
+    for (let s = T.fpStep; s <= T.fpMax + 1e-9; s += T.fpStep) {
+      if (Number.isNaN(fwd) && footprintSpread(ctx, x + dx * s, z + dz * s, yaw) <= T.fpTol) fwd = s;
+      if (Number.isNaN(back) && footprintSpread(ctx, x - dx * s, z - dz * s, yaw) <= T.fpTol) back = s;
+      if (!Number.isNaN(fwd) && !Number.isNaN(back)) break;
+    }
+    // (fpShort: short of the lip whenever that footprint exists, beyond it only otherwise)
+    const fwdOk = !Number.isNaN(fwd) && Math.hypot(x + dx * fwd - sx, z + dz * fwd - sz) <= params.maxStepLength && !(T.fpShort > 0 && !Number.isNaN(back));
+    const s = fwdOk ? fwd : !Number.isNaN(back) ? -back : !Number.isNaN(fwd) ? fwd : 0;
+    swingTarget[0] = x + dx * s; swingTarget[2] = z + dz * s;
+  }
+
   /** Ground under the swing path at path parameter u (0 lift-off, 1 target) from the profile; NaN when unknown. */
   function profileAt(u: number): number {
     if (profN === 0) return NaN;
@@ -1000,8 +1044,9 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     flatOff[0] = 0; flatOff[1] = 0;
     if (BALANCE_B_TUNING.flat > 0 && !closing && !voluntary && !v.air) { flatPick(ctx, cand[0]!, cand[1]!); cand[0] = cand[0]! + flatOff[0]!; cand[1] = cand[1]! + flatOff[1]!; }
     swingTarget[0] = cand[0]!; swingTarget[2] = cand[1]!;
-    probeGround(ctx, cand[0]!, cand[1]!);
     v.targetYaw = v.heading + (sw === 0 ? 0.06 : -0.06);
+    footholdFix(ctx);
+    probeGround(ctx, swingTarget[0]!, swingTarget[2]!);
     v.shiftT = 0;
     const urg = urgency();
     v.shiftMax = closing || voluntary ? BALANCE_B_TUNING.shiftMaxCalm
@@ -1143,10 +1188,13 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     if (renewNow) open[k] = 0;
     // a planned swing is announced delay s after its start (the judge accepts a lift up to 0.1 s before the event),
     // sooner when the foot was already sliding before its swing (the judge's lift-off is the start of that)
-    // (lift: at once while the foot is still quiet, i.e. before it leaves; a foot already moving when its swing
-    // begins was thrown first and keeps the delayed announcement, which adopts the throw; so does a step planned
-    // short of the capture point (not capturable, or shortfall at least eventLiftShort m): the body is likely falling
-    // and the foot thrown, not sent)
+    // Rule: a step is announced when its touchdown can be predicted. (lift) At once, before the foot leaves, when the
+    // plan reaches the capture point: the swing then lands where and when it was planned (first-target landing error
+    // median 0.03-0.05 m on flat ground). A plan short of the capture point (not capturable, or shortfall at least
+    // eventLiftShort m) is not: the fall, not the swing timer, ends that swing (push 100: announcing those at lift gives
+    // a landing error median 0.36 m), so it is announced once the fall has shown itself (eventDelay / eventActive) and
+    // is not retargeted. A foot already moving when its swing begins was thrown first and is likewise announced late,
+    // which adopts the throw.
     const liftNow = lift && (activeF[k] === 0 || activeF[k]! * dt < T.eventLiftAct) && plan.notCapturable === 0 && plan.shortfall < T.eventLiftShort;
     const planned = swinging && !v.air && (v.swingT >= delay || activeF[k]! * dt >= evA || liftNow)
       && (T.annMove === 0 || activeF[k]! > 0);
@@ -1620,6 +1668,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       const anc = BALANCE_B_TUNING.anchorLate > 0 ? v.anchored : ctlOpen[sw] === 1;
       const al = anc ? Math.sqrt(ax * ax + az * az) : 0;
       if (al > BALANCE_B_TUNING.maxDrift) { swingTarget[0] = driftAnc[0]! + ax * BALANCE_B_TUNING.maxDrift / al; swingTarget[2] = driftAnc[1]! + az * BALANCE_B_TUNING.maxDrift / al; }
+      footholdFix(ctx);
       probeGround(ctx, swingTarget[0]!, swingTarget[2]!);
     }
     if (BALANCE_B_TUNING.profile > 0 && !v.air && v.swingHold === 0 && (profFrame++ % 3) === 0) sampleProfile(ctx);
