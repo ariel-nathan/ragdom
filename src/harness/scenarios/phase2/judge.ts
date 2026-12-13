@@ -204,6 +204,8 @@ export interface RunAnalysis {
     readonly supportSlideOriginP95: number;
     /** p95 over steps of the distance a lightly loaded foot dragged along the ground (NaN without load tracks). */
     readonly dragP95: number;
+    /** The same drag measured at the foot body ORIGIN (the first definition), for comparison. */
+    readonly dragOriginP95: number;
     readonly stanceCount: number;
     readonly stepLengthMin: number;
     readonly stepLengthMax: number;
@@ -612,11 +614,13 @@ export function analyseRun(rec: Recording): RunAnalysis {
   const slides: number[] = [];
   const slidesOrigin: number[] = [];
   const drags: number[] = [];
+  const dragsOrigin: number[] = [];
   let stanceCount = 0;
   for (const foot of ['l', 'r'] as const) {
     const L = foot === 'l';
     const touchT = track(rec, L ? 'footTouchL' : 'footTouchR') ?? (L ? contactL : contactR);
     const loadT = track(rec, L ? 'footLoadL' : 'footLoadR');
+    const clearT = track(rec, L ? 'footClearL' : 'footClearR');
     // loaded = carrying load AND touching; without load tracks (old recordings) fall back to the supporting flag
     const contact: ArrayLike<number> = loadT ? Float32Array.from({ length: n }, (_v, k) => (touchT[k]! > 0.5 && loadT[k]! >= LOAD.loaded ? 1 : 0)) : L ? contactL : contactR;
     if (loadT) {
@@ -624,14 +628,22 @@ export function analyseRun(rec: Recording): RunAnalysis {
         if (sp.foot !== foot) continue;
         const e = sp.downStep >= 0 ? sp.downStep : n - 1;
         let d = 0;
+        let dOrigin = 0;
         for (let k = Math.max(1, sp.liftStep); k <= e; k++) {
           if (!(touchT[k]! > 0.5 && loadT[k]! < LOAD.light)) continue;
           const a = pos(rec, footI[foot], k);
           const b = pos(rec, footI[foot], k - 1);
           const h = Math.hypot(a[0] - b[0], a[2] - b[2]);
-          if (h / dt > LOAD.dragSpeed) d += h;
+          if (h / dt > LOAD.dragSpeed) dOrigin += h;
+          // The contact point exists only while the sole is on the ground: `touching` also holds for a swinging foot up to several cm
+          // above it, so the lowest corner must be within SOLE_CONTACT_TOL of the ground (the clearance sensor). The contact point is then the
+          // best-planted of the corners near the lowest one (a toe-off roll about a fixed toe is 0).
+          if (clearT && !(clearT[k]! <= SOLE_CONTACT_TOL)) continue;
+          const hc = soleTravel(rec, footI[foot], k, soleCorners(rec, footI[foot], k - 1), b);
+          if (hc / dt > LOAD.dragSpeed) d += hc;
         }
         drags.push(d);
+        dragsOrigin.push(dOrigin);
       }
     }
     let i = Math.max(1, iFrom);
@@ -773,6 +785,7 @@ export function analyseRun(rec: Recording): RunAnalysis {
       supportSlideP95: percentile(slides, 95),
       supportSlideOriginP95: percentile(slidesOrigin, 95),
       dragP95: percentile(drags, 95),
+      dragOriginP95: percentile(dragsOrigin, 95),
       stanceCount,
       stepLengthMin: lens.length ? Math.min(...lens) : Number.NaN,
       stepLengthMax: lens.length ? Math.max(...lens) : Number.NaN,

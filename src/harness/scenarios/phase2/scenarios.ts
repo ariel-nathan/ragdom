@@ -14,6 +14,7 @@ import { at, between, markRigRoles, metaAt0, spawnStanding, stepOfTime, stepScri
 import { boxGround, flatTerrain, ledgeGround, roughGround, slopeGround, type Terrain } from '../terrain.js';
 import { analyseRun, lowestAboveSurface, peakPartSpeed, type RunAnalysis } from './judge.js';
 import { phase2Probe } from './probe.js';
+import { applyTune, envTune } from './tuning.js';
 import {
   BEHAVIOUR_COST_MS, CARDINAL_DIRECTIONS, DIRECTIONS, DOUBLE_PUSH, HIT_IMPULSES, HIT_PARTS, MOTION, PUSH_BANDS, PUSH_TIME, QUIET, RANDOM, SANITY, SHOVE,
   STANCE, STEP_MS, STRENGTH, TERRAIN, type PushBand,
@@ -89,6 +90,9 @@ interface Spec {
   readonly judge: (rec: Recording, a: RunAnalysis) => readonly Check[];
 }
 
+/** Undoes the PHASE2_TUNE overrides applied by the current run's `setup` (see tuning.ts). */
+let restoreTune: (() => void) | undefined;
+
 function make(spec: Spec): Scenario {
   const tFirst = spec.pushes.length ? Math.min(...spec.pushes.map((p) => p.t)) : 0;
   const tLast = spec.pushes.length ? Math.max(...spec.pushes.map((p) => p.t + (p.sustain ?? 0))) : 0;
@@ -99,12 +103,16 @@ function make(spec: Spec): Scenario {
     tags: ['phase2', ...spec.tags],
     duration: spec.duration,
     setup(world) {
+      restoreTune?.(); // a previous run in this worker that never reached evaluate
+      restoreTune = applyTune(envTune());
       const terrain = (spec.terrain ?? flatTerrain)(world);
       const c = spawnStanding(world, { position: terrain.spawnAt(0, 0), heading: spec.heading ?? 0 });
       startBalance(c, spec.balanceParams);
     },
     onStep: stepScript((ctx) => metaAt0({ ...meta, balance: currentBalanceImpl() })(ctx), at(0, markRigRoles), phase2Probe, ...spec.pushes.map(pushAction)),
     evaluate(rec) {
+      restoreTune?.();
+      restoreTune = undefined;
       const a = analyse(rec);
       const heightAt = (spec.terrain ?? flatTerrain)(STUB_WORLD).heightAt;
       return [...phase2Sanity(rec, heightAt), ...spec.judge(rec, a), ...timingChecks(rec, a)];

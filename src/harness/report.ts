@@ -75,6 +75,8 @@ export interface SummaryJson {
   readonly balance?: string;
   /** Phase 2: per-family counts (see familyTable in scenarios/phase2/report.ts) and the PASS / RECOVERED totals. */
   readonly families?: readonly object[];
+  /** Tuning overrides applied to the balance implementation for this run (`--tune`), if any. */
+  readonly tune?: Readonly<Record<string, number | boolean | string>>;
   readonly phase2Totals?: object;
   readonly counts: SuiteCounts;
   readonly runs: readonly {

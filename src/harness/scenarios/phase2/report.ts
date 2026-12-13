@@ -29,7 +29,7 @@ interface AnalysisJson {
   unreportedSteps: number;
   assistNet?: boolean;
   assistInternal?: { forcePeakFraction: N; forceMeanFraction: N; torquePeak: N; torqueMean: N };
-  motion: { airTimeMin?: N; clearanceMin?: N; supportSlideP95: N; supportSlideOriginP95?: N; legGapMin: N; pelvisVertAccPeak: N; trunkTiltPeakDeg: N; timeToStill: N; stepLengthMin: N; stepLengthMax: N; swingMin: N; swingMax: N };
+  motion: { airTimeMin?: N; clearanceMin?: N; supportSlideP95: N; supportSlideOriginP95?: N; dragP95?: N; dragOriginP95?: N; legGapMin: N; pelvisVertAccPeak: N; trunkTiltPeakDeg: N; timeToStill: N; stepLengthMin: N; stepLengthMax: N; swingMin: N; swingMax: N };
   assist: { forcePeakFraction: N; forceMeanFraction: N; torquePeak: N; torqueMean: N };
   behavioursMsMean: N;
   stepMsMean?: N;
@@ -103,6 +103,7 @@ export interface Diff {
 export interface Phase2Report {
   readonly generatedAt: string;
   readonly balance?: string;
+  readonly tune?: Readonly<Record<string, number | boolean | string>>;
   readonly suiteWallSeconds?: number;
   readonly jobs?: number;
   readonly totals: { runs: number; passed: number; scenarios: number };
@@ -310,6 +311,8 @@ export function aggregate(summary: SummaryJson, previous?: SummaryJson): Phase2R
   const motion = [
     stat('loaded-support slide per stance, at the sole (p95)', 'm', (a) => a.motion.supportSlideP95),
     stat('loaded-support slide per stance, at the foot origin (old, p95)', 'm', (a) => a.motion.supportSlideOriginP95 ?? null),
+    stat('foot drag while lightly loaded, at the sole contact (p95 per step)', 'm', (a) => a.motion.dragP95 ?? null),
+    stat('foot drag while lightly loaded, at the foot origin (old, p95 per step)', 'm', (a) => a.motion.dragOriginP95 ?? null),
     stat('shortest step length', 'm', (a) => a.motion.stepLengthMin),
     stat('longest step length', 'm', (a) => a.motion.stepLengthMax),
     stat('shortest swing (air time)', 's', (a) => a.motion.swingMin),
@@ -419,6 +422,7 @@ export function aggregate(summary: SummaryJson, previous?: SummaryJson): Phase2R
   return {
     generatedAt: summary.generatedAt,
     ...(summary.balance !== undefined ? { balance: summary.balance } : {}),
+    ...(summary.tune && Object.keys(summary.tune).length ? { tune: summary.tune } : {}),
     ...(summary.suiteWallSeconds !== undefined ? { suiteWallSeconds: summary.suiteWallSeconds } : {}),
     ...(summary.jobs !== undefined ? { jobs: summary.jobs } : {}),
     totals: { runs: runs.length, passed: runs.filter((r) => r.raw.pass).length, scenarios: new Set(runs.map((r) => r.raw.scenario)).size },
@@ -610,7 +614,7 @@ export function renderHtml(r: Phase2Report, options: { readonly sandboxUrl?: str
   const sections: string[] = [];
 
   sections.push(
-    `<h1>Phase 2 balance acceptance report${r.balance ? ` (implementation ${esc(r.balance)})` : ''}</h1><p class="meta">Generated ${esc(r.generatedAt)} · ${r.totals.scenarios} scenarios, ${r.totals.runs} runs · <b>${r.totals.passed} PASS</b>, <b class="bad">${failRuns} FAIL</b>${r.suiteWallSeconds !== undefined ? ` · suite wall time ${fmt(r.suiteWallSeconds)} s on ${r.jobs ?? '?'} worker(s)` : ''}</p>`,
+    `<h1>Phase 2 balance acceptance report${r.balance ? ` (implementation ${esc(r.balance)})` : ''}</h1><p class="meta">Generated ${esc(r.generatedAt)} · ${r.totals.scenarios} scenarios, ${r.totals.runs} runs · <b>${r.totals.passed} PASS</b>, <b class="bad">${failRuns} FAIL</b>${r.tune ? ` · <b>tuning overrides: ${esc(JSON.stringify(r.tune))}</b>` : ''}${r.suiteWallSeconds !== undefined ? ` · suite wall time ${fmt(r.suiteWallSeconds)} s on ${r.jobs ?? '?'} worker(s)` : ''}</p>`,
   );
 
   if (r.diff) {
