@@ -153,9 +153,9 @@ export interface BodySite {
   readonly contact?: 'palm' | 'fingers';
 }
 
-function sided(name: string, part: string, offset: [number, number, number], doc: string, out: Record<string, BodySite>): void {
-  out[`${name}_l`] = { part: `${part}_l`, offset, doc: `${doc} (left)` };
-  out[`${name}_r`] = { part: `${part}_r`, offset: [-offset[0], offset[1], offset[2]], doc: `${doc} (right)` };
+function sided(name: string, part: string, offset: [number, number, number], doc: string, out: Record<string, BodySite>, contact?: 'palm' | 'fingers'): void {
+  out[`${name}_l`] = { part: `${part}_l`, offset, doc: `${doc} (left)`, ...(contact ? { contact } : {}) };
+  out[`${name}_r`] = { part: `${part}_r`, offset: [-offset[0], offset[1], offset[2]], doc: `${doc} (right)`, ...(contact ? { contact } : {}) };
 }
 
 function buildSites(): Record<string, BodySite> {
@@ -189,7 +189,7 @@ function buildSites(): Record<string, BodySite> {
   }
   sided('shoulder', 'upperarm', [0.3, 1, 0.3], 'Top / front of the shoulder', out);
   sided('upperarm', 'upperarm', [0.6, 0, 1], 'Upper arm, front-outer side (where it is gripped)', out);
-  sided('elbow', 'forearm', [0.6, 1, -0.6], 'Elbow (back-outer point)', out);
+  sided('elbow', 'forearm', [0.6, 1, -0.6], 'Elbow (back-outer point; cupped with the fingers)', out, 'fingers');
   sided('forearm', 'forearm', [0.3, 0, 1], 'Forearm', out);
   sided('hand', 'hand', [1, 0, 0], 'Back of the hand', out);
   sided('thigh_front', 'thigh', [0, 0, 1], 'Thigh, front', out);

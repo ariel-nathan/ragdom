@@ -202,6 +202,31 @@ describe('armReach', () => {
     expect(r.events).not.toContain('reached');
     expect(() => createBehaviourStack(rig, createRng(1)).start(armReach, { part: 'tail' } as never)).toThrow();
   });
+  it('a mirrored request gives the mirrored command (left/right symmetry of the planning and the solver)', () => {
+    // the neutral frame is left/right symmetric, so the mirrored site with the other hand must
+    // give the same anatomical angles on the other side (anatomical DOFs are mirrored), and
+    // the same on the spine with lateral bend and rotation negated
+    const mir = (n: string): string => n.endsWith('_l') ? n.slice(0, -2) + '_r' : n.endsWith('_r') ? n.slice(0, -2) + '_l' : n;
+    const cases: [string, 'left' | 'right'][] = [['flank_r', 'left'], ['kidney_l', 'left'], ['lower_back', 'left'], ['elbow_r', 'left'], ['head_side_r', 'left'], ['thigh_outer_l', 'right']];
+    const joints = ['clavicle_l', 'shoulder_l', 'elbow_l', 'wrist_l', 'clavicle_r', 'shoulder_r', 'elbow_r', 'wrist_r', 'lumbar', 'thoracic'];
+    for (const [site, hand] of cases) {
+      const frames: ControlFrame[] = [];
+      for (const [st, h] of [[site, hand], [mir(site), hand === 'left' ? 'right' : 'left']] as const) {
+        const s = createBehaviourStack(rig, createRng(3));
+        s.start(armReach, { target: 'part', site: st, hand: h }, { fadeIn: 0 });
+        frames.push(run(s, neutralSensors(rig), 90).frame);
+      }
+      for (const j of joints) {
+        const a = getJointAngles(rig, frames[0]!.pose, j) as Record<string, number>;
+        const b = getJointAngles(rig, frames[1]!.pose, mir(j)) as Record<string, number>;
+        const central = mir(j) === j;
+        Object.keys(a).forEach((k, i) => {
+          const bv = central && i > 0 ? -b[k]! : b[k]!;
+          expect(Math.abs(a[k]! - bv) / DEG, `${site}/${hand} ${j}.${k}`).toBeLessThan(0.05);
+        });
+      }
+    }
+  });
 });
 
 describe('determinism and allocation', () => {

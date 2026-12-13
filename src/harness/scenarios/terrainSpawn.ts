@@ -19,8 +19,12 @@ import type { Terrain } from './terrain.js';
 
 /** The world's spawn clearance between sole and ground (m). */
 export const SPAWN_CLEARANCE = 0.002;
-/** Feet whose ground heights differ by less than this are spawned in the plain rest pose. */
-const LEVEL_TOLERANCE = 0.002;
+/**
+ * Feet whose ground heights differ by less than this are spawned in the plain rest pose at the highest ground (the low foot floats a few
+ * cm and lands). Measured over ten seeds: folding a 3 cm difference (slope across) or the bumps of rough ground was WORSE than the level
+ * spawn (the balancer copes with a drop of a few cm; the folded pose it has to take over from is not better), while a 10 cm box needs the fold.
+ */
+export const FOLD_MIN = 0.05;
 
 export interface SpawnPose {
   /** 3 floats per part (world), 4 per part (x, y, z, w quaternion). */
@@ -50,14 +54,18 @@ export function spawnPoseOnTerrain(rig: RigInfo, heightAt: (x: number, z: number
     const fx = rig.partRestPosition[fi * 3]!, fz = rig.partRestPosition[fi * 3 + 2]!;
     const sh = rig.def.parts[fi]!.shape;
     const [hx, hz] = sh.kind === 'box' ? [sh.halfExtents[0], sh.halfExtents[2]] : [0.045, 0.13];
-    let m = -Infinity;
+    let m = -Infinity, sum = 0, n = 0;
     for (const ux of [-1, 0, 1]) {
       for (const uz of [-1, -0.5, 0, 0.5, 1]) {
         const px = fx + ux * hx, pz = fz + uz * hz;
-        m = Math.max(m, heightAt(x + c * px + s * pz, z - s * px + c * pz));
+        const h = heightAt(x + c * px + s * pz, z - s * px + c * pz);
+        m = Math.max(m, h);
+        sum += h;
+        n++;
       }
     }
-    return m;
+    return sum / n; // the MEAN ground under the footprint: resting on the highest bump (point support) made rough ground worse than a level spawn
+    void m;
   };
   const ground = { l: patchMax(footI.l), r: patchMax(footI.r) };
   const gLow = Math.min(ground.l, ground.r);
@@ -73,7 +81,7 @@ export function spawnPoseOnTerrain(rig: RigInfo, heightAt: (x: number, z: number
     lp[i * 3 + 2] = rig.partRestPosition[i * 3 + 2]!;
     for (let k = 0; k < 4; k++) lr[i * 4 + k] = rig.partRestRotation[i * 4 + k]!;
   }
-  const bent = Math.abs(ground.l - ground.r) >= LEVEL_TOLERANCE;
+  const bent = Math.abs(ground.l - ground.r) >= FOLD_MIN;
   let leg: SpawnPose['leg'];
   const sole = { l: ground.l + SPAWN_CLEARANCE, r: ground.r + SPAWN_CLEARANCE };
   if (bent) {
@@ -130,6 +138,7 @@ export function spawnOnTerrain(world: World, terrain: Terrain, options: { readon
   const x = options.x ?? 0, z = options.z ?? 0, heading = options.heading ?? 0;
   const spawn: SpawnOptions = { position: terrain.spawnAt(x, z), heading };
   const c = spawnStanding(world, spawn);
+  if (process.env.PHASE2_SPAWN === 'level') return c; // A/B: the old level spawn
   const pose = spawnPoseOnTerrain(c.rig, terrain.heightAt, x, z, heading);
   const be = world.backend as Partial<{ setBodyPose: (b: number, p: Vec3, q: [number, number, number, number]) => void; setBodyVelocity: (b: number, l: Vec3, a: Vec3) => void; wake: (b: number) => void }>;
   if (!pose.bent || typeof be.setBodyPose !== 'function') return c;

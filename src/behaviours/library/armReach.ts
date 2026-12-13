@@ -56,8 +56,9 @@
  *    the other hand. The hand plans once the arm is mostly there and rises over it
  *    on its own side (first, for the high pose).
  *  - Leg targets (knee, shin, foot, inner thigh), `cooperate`: when the target
- *    leg bears no weight (its foot not supporting, or the body not upright /
- *    crouched), or with `legs`, the leg is drawn toward the hand first: the hip
+ *    leg bears no weight (its foot sensor: no contact, or a contact force under
+ *    15 % of body weight; without a force reading, load share ≤ 25 % or the body
+ *    not upright / crouched), or with `legs`, the leg is drawn toward the hand first: the hip
  *    flexion / abduction / rotation and knee flexion are searched (anatomical
  *    ranges; hamstrings limit hip flexion with a straight knee; the leg stays
  *    medial to the arm except to open the inner thigh; the knee and ankle out of
@@ -65,12 +66,26 @@
  *    plans once the leg is nearly there. Leg joints are written additively with
  *    pose weight `legWeight`, so a balance layer below can keep a share.
  *  - Trunk assistance (`trunk`): when the contact point is further from the
- *    shoulder than a comfortable 85 % of the arm's length, the spine joints between
- *    the chest and the target's part (lumbar and thoracic for the pelvis, legs and
- *    world points; thoracic only for the lower trunk) rotate the shoulder toward it
- *    by just the angle needed: flexion, rotation and lateral bend in proportion to
- *    the direction. Additive on the layers below, speed-capped (100°/s), clamped
- *    to the joint limits.
+ *    shoulder than a comfortable 85 % of the arm's length (95 % when a leg bears
+ *    weight: lean less on the feet), the spine joints between the chest and the
+ *    target's part (lumbar and thoracic for the pelvis, legs and world points;
+ *    thoracic only for the lower trunk) rotate the shoulder toward it by just the
+ *    angle needed. For targets below the shoulder bending forward comes first (the
+ *    least flexion that brings the target in, searched), then the remaining
+ *    rotation / lateral bend. Additive on the layers below, speed-capped (100°/s),
+ *    clamped to the joint limits.
+ *  - Standing on the feet (a balance layer below owns the legs): the trunk
+ *    contribution is scaled by a stability gain from the sensors' stability margin
+ *    (capture point to the support-polygon edge: full above 5.5 cm, none below
+ *    2 cm, smoothed), and the hand's path clock slows as the gain drops, so the
+ *    reach never pushes the capture point out of the feet. On a weight-bearing leg
+ *    (`legs` unset) a target more than 8 cm below the knee joint, or one whose
+ *    contact point lies inside the other leg (the inner thigh with the legs
+ *    together), is declined at once: 'assistNeeded' with the residual and the
+ *    leg posture, the body left as it is.
+ *  - Caught on the way (a hand still more than 4 cm off 0.4 s after the planned
+ *    arrival, e.g. stopped on the other arm or a leg): the path is replanned once
+ *    from where the hand is (once).
  *  - Closed loop: an integral of the measured hand error (from sensors.states)
  *    once the hand is near the end (`correction` 1/s, bounded to 8 cm, frozen and
  *    leaking while the hand is blocked more than 7 cm from its own command)
@@ -101,7 +116,7 @@ import { writeJointDofs } from '../anatomy.js';
 import { HUMANOID } from '../../rig/humanoid.js';
 import type { RigInfo } from '../../rig/types.js';
 import { partPointToWorld, partRestDirToWorld, partRestRotationDelta, partRestToWorld, worldDirToPartRest, worldToPartRest } from '../bodyFrame.js';
-import { BODY_SITES, BODY_SITE_NAMES, projectToSurface } from '../bodySurface.js';
+import { BODY_SITES, BODY_SITE_NAMES, projectToSurface, surfaceDistance } from '../bodySurface.js';
 import { armChain, createArmIKResult, fingerPadOffset, handContactPoint, solveArmIKInto, type ArmIKOptions } from '../ik/arm.js';
 import { ARM_DOFS, ArmSolver } from '../ik/armSolver.js';
 import { defineBehaviour } from '../params.js';
@@ -122,6 +137,14 @@ const TORSO_X = 0.17, TORSO_Z = 0.13, TORSO_Y0 = 0.9, TORSO_Y1 = 1.52, HEAD_Y = 
 /** Neck: vertical capsule on the midline from NECK_Y0 to NECK_Y1, radius NECK_R. */
 const NECK_Y0 = 1.47, NECK_Y1 = 1.6, NECK_R = 0.045;
 /** Radius (from the torso axis) of the waypoints that route the hand round the trunk. */
+/** Leg targets more than this far below the knee joint (rest) are declined on a weight-bearing leg. */
+const KNEE_BAND = 0.08;
+/** Re-plans of a hand caught on the way (more than 4 cm off 0.4 s after its planned arrival), per target. */
+const MAX_REPLANS = 1;
+/** How deep (m) the pressing hand may sink into the skin before the correction draws it back. */
+const SINK = 0.004;
+/** Stability margin (m) at which a standing reach stops leaning / slows to its minimum, and the band above it where it gives way gradually. */
+const STAB_MIN = 0.02, STAB_BAND = 0.035;
 const ROUTE_R = 0.3;
 
 /** Torso + head keep-out in chest rest space, inflated by the hand radius. */
@@ -215,6 +238,7 @@ export const armReach = defineBehaviour({
     const SP = new Float64Array(3); // projected surface point (part rest axes, from its COM)
     const SN = new Float64Array(3); // its normal (part rest axes)
     const CW = new Float64Array(3); // contact centre (world): hand centre target before the press
+    const SD4 = new Float64Array(4);
     const surfaceRest = new Float64Array(3);
     const offset = new Float64Array(3);
     const negN = new Float64Array(3);
@@ -247,12 +271,15 @@ export const armReach = defineBehaviour({
     const H3 = new Float64Array(3), K1 = new Float64Array(1);
     let legsOn = false; // leg targets applied (cooperation allowed and useful)
     let legsPlanned = false; // leg cooperation decided for the current target
+    let declined = false; // a low leg target while that leg bears weight: assistNeeded, no reach
+    let replans = 0; // re-plans from where a blocked hand actually is (per target, up to MAX_REPLANS)
     let autoPrefer = -1; // 'auto': the hand switched to after the first one failed (-1 none yet)
     const hipAng = { flexion: 0, abduction: 0, rotation: 0 };
     const kneeAng = { flexion: 0 };
     // scalars: 0 planTime, 1 duration
     // 2 time the target arm started to come forward
-    const SC = new Float64Array(4);
+    // 3 restart cost scratch, 4 stability gain (1 = free, 0 = the balance margin is used up)
+    const SC = Float64Array.of(0, 0, 0, 0, 1);
     const VT = 100 * DEG, AT = 1200 * DEG, VL = 90 * DEG, AL = 900 * DEG;
     // the other arm, when it is the target, is brought forward to meet the reaching hand
     // (as people do): shoulder flexion, adduction, internal rotation, elbow flexion (rad)
@@ -301,7 +328,7 @@ export const armReach = defineBehaviour({
       // only a change of WHAT is reached (target kind, site, part, hand, approach) replans; moving
       // the point / offset just moves the live end of the current path (graceful moving targets)
       const key = params.target + '|' + params.site + '|' + params.part + '|' + params.hand + '|' + params.approach;
-      if (key !== lastKey) { lastKey = key; needPlan = true; legsPlanned = false; autoPrefer = -1; }
+      if (key !== lastKey) { lastKey = key; needPlan = true; legsPlanned = false; autoPrefer = -1; replans = 0; declined = false; }
       const site = params.target === 'part' && params.site !== '' ? BODY_SITES[params.site] : undefined;
       if (params.target === 'part' && params.site !== '' && !site) throw new RangeError(`armReach: unknown site '${params.site}'`);
       const partName = site ? site.part : params.part;
@@ -542,9 +569,21 @@ export const armReach = defineBehaviour({
     };
 
     /**
+     * Leg s bears weight: its foot is on a support and carries a real share of the body's weight
+     * (FootSensor.force ≥ 15 % of the body weight; without a force estimate, a load share above
+     * 25 % on the feet). A heel resting on the floor while lying, or a foot dangling, does not.
+     */
+    const legLoaded = (ctx: BehaviourContext, s: number): boolean => {
+      const sn = ctx.sensors, foot = s === 0 ? sn.footL : sn.footR;
+      if (!foot.contact) return false;
+      if (foot.force !== undefined) return foot.force >= 0.15 * rig.totalMass * 9.81;
+      return foot.load > 0.25 && (sn.posture === 'upright' || sn.posture === 'crouched');
+    };
+
+    /**
      * Trunk assistance target for hand h: the rotation (about the lowest pivot, in its
      * parent's rest axes) that brings the rest shoulder within 85 % of the arm's length of
-     * the contact centre CW. Writes the target rotation vector into TR[2], TR[5], TR[8].
+     * the contact centre CW (95 % on the feet), forward flexion first for targets below the pelvis. Writes the target rotation vector into TR[2], TR[5], TR[8].
      */
     const trunkTarget = (ctx: BehaviourContext, h: number): void => {
       TR[2] = 0; TR[5] = 0; TR[8] = 0;
@@ -558,24 +597,49 @@ export const armReach = defineBehaviour({
       const bx = W[30]! - an[3 * pj]!, by = W[31]! - an[3 * pj + 1]!, bz = W[32]! - an[3 * pj + 2]!;
       const a = Math.sqrt(ax * ax + ay * ay + az * az), b = Math.sqrt(bx * bx + by * by + bz * bz);
       if (a < 1e-6 || b < 1e-6) return;
-      const D = 0.85 * armLen[h]!;
+      // on the feet the arm extends further before the trunk leans (a forward lean moves the
+      // centre of mass toward the edge of the feet): 95 % of the arm's length, else 85 %
+      const D = (legLoaded(ctx, 0) || legLoaded(ctx, 1) ? 0.95 : 0.85) * armLen[h]!;
       const d0 = Math.sqrt((ax - bx) ** 2 + (ay - by) ** 2 + (az - bz) ** 2);
       if (d0 <= D) return;
-      let cphi = (ax * bx + ay * by + az * bz) / (a * b);
+      // the upper pivot turns the shoulder on a shorter radius: a little extra angle
+      const gain = (pivots === 2 ? 1.15 : 1) * params.trunk;
+      let fl = 0, ax2 = ax, ay2 = ay, az2 = az;
+      if (pivots === 2 && by < 0) {
+        // a target below the pelvis: bend forward first (the spine's large range; a person
+        // reaching to the knee folds forward): the flexion (−20..80°) that brings the shoulder
+        // within reach for the least bend, 8 cm of shortfall per rad of bend; lateral bend and
+        // twist only finish what flexion cannot
+        let bestS = d0 - D;
+        for (let k = -10; k <= 40; k++) {
+          const t = 2 * k * DEG, c = Math.cos(t), sn = Math.sin(t);
+          const y2 = ay * c - az * sn, z2 = ay * sn + az * c;
+          const dd = Math.sqrt((ax - bx) ** 2 + (y2 - by) ** 2 + (z2 - bz) ** 2);
+          const sc = (dd > D ? dd - D : 0) + 0.08 * Math.abs(t);
+          if (sc < bestS) { bestS = sc; fl = t; }
+        }
+        const c = Math.cos(fl), sn = Math.sin(fl);
+        ay2 = ay * c - az * sn; az2 = ay * sn + az * c;
+        fl *= gain;
+        if (fl > 80 * DEG) fl = 80 * DEG;
+      }
+      TR[2] = fl; TR[5] = 0; TR[8] = 0;
+      const d1 = Math.sqrt((ax2 - bx) ** 2 + (ay2 - by) ** 2 + (az2 - bz) ** 2);
+      if (d1 <= D) return;
+      let cphi = (ax2 * bx + ay2 * by + az2 * bz) / (a * b);
       cphi = cphi > 1 ? 1 : cphi < -1 ? -1 : cphi;
       const phi = Math.acos(cphi);
       let cn = (a * a + b * b - D * D) / (2 * a * b);
       cn = cn > 1 ? 1 : cn < -1 ? -1 : cn;
       let th = phi - Math.acos(cn);
       if (th <= 0) return;
-      // the upper pivot turns the shoulder on a shorter radius: a little extra angle
-      th *= (pivots === 2 ? 1.15 : 1) * params.trunk;
-      if (th > 80 * DEG) th = 80 * DEG;
-      let nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+      th *= gain;
+      if (th > 80 * DEG - Math.abs(fl)) th = Math.max(0, 80 * DEG - Math.abs(fl));
+      let nx = ay2 * bz - az2 * by, ny = az2 * bx - ax2 * bz, nz = ax2 * by - ay2 * bx;
       const nl = Math.sqrt(nx * nx + ny * ny + nz * nz);
       if (nl < 1e-9) return;
       nx /= nl; ny /= nl; nz /= nl;
-      TR[2] = nx * th; TR[5] = ny * th; TR[8] = nz * th;
+      TR[2] = fl + nx * th; TR[5] = ny * th; TR[8] = nz * th;
     };
 
     /** Apply rotation vector (TR values) × share on spine joint j, additive on below, clamped. */
@@ -869,7 +933,7 @@ export const armReach = defineBehaviour({
 
     return {
       onStart(ctx) {
-        TR.fill(0); LG.fill(0); assistSent = false; legsPlanned = false; legsOn = false; autoPrefer = -1;
+        TR.fill(0); LG.fill(0); assistSent = false; legsPlanned = false; legsOn = false; autoPrefer = -1; replans = 0; declined = false; SC[4] = 1;
         SC[2] = ctx.elapsed;
       },
       onParams() {
@@ -888,17 +952,51 @@ export const armReach = defineBehaviour({
           addJointDofs(rig, ctx.below, out, scratch, shJ[a]!, PV);
           PV[0] = PRESENT[3]! * up;
           addJointDofs(rig, ctx.below, out, scratch, elJ[a]!, PV);
+          // held there with the reaching tone (the layers below may hang the arms relaxed): the
+          // hand lands on it, it does not give way
+          out.tone[shJ[a]!] = params.tone; out.toneWeight[shJ[a]!] = 1;
+          out.tone[elJ[a]!] = params.tone; out.toneWeight[elJ[a]!] = 1;
           if (pt < 0.6) { needPlan = true; return 'running'; }
         }
+        if (declined) return 'running';
         if (needPlan && !legsPlanned) {
           legsPlanned = true;
           LG[2] = 0; LG[5] = 0; LG[8] = 0; LG[11] = 0; LG[14] = 0;
           legsOn = false;
+          const loaded = targetLeg >= 0 && legLoaded(ctx, targetLeg);
+          if (loaded && !params.legs) {
+            // a target on a leg that bears weight (standing on it) is declined when it is out of
+            // reach without moving that leg, which is the balance layer's business: below the
+            // knee (folding down or lifting the foot), or where the hand cannot be because the
+            // other leg fills the space (the inner thigh in a narrow stance). assistNeeded
+            // reports the leg posture that would free it; the arm does not move.
+            chooseHands(ctx);
+            const h0 = active[0] ? 0 : 1;
+            contactRest(ctx, h0);
+            projectToSurface(rig, part, offset, SP, SN);
+            // (part-local surface point → rest height: the leg parts' rest frames are unrotated)
+            let decline = kneeBelow && rig.partRestPosition[3 * part + 1]! + SP[1]! < cache.anchor[3 * kneeJ[targetLeg]! + 1]! - KNEE_BAND;
+            const o = 1 - targetLeg, js = [hipJ[o]!, kneeJ[o]!, ankleJ[o]!];
+            for (let i = 0; i < 3 && !decline; i++) {
+              if (js[i]! < 0) continue;
+              surfaceDistance(rig, ctx.sensors.states, rig.jointChild[js[i]!]!, CW, SD4);
+              if (SD4[0]! < HAND_RADIUS - 0.015) decline = true;
+            }
+            if (decline) {
+              declined = true;
+              legAssist(ctx, h0);
+              LG[2] = 0; LG[5] = 0; LG[8] = 0; LG[11] = 0; LG[14] = 0; // reported, not applied
+              handContactPoint(rig, h0 === 0 ? 'left' : 'right', ctx.sensors.states, fingerContact ? padOffset[h0]! : 0, W_8_11);
+              worldToPartRest(rig, ctx.sensors.states, chestPart, W_8_11, W_11_14);
+              evAssist.residual = Math.sqrt((W[0]! - W[11]!) ** 2 + (W[1]! - W[12]!) ** 2 + (W[2]! - W[13]!) ** 2);
+              assistSent = true;
+              ctx.emit('assistNeeded', evAssist);
+              return 'running';
+            }
+          }
           if (targetLeg >= 0 && (kneeBelow || innerThigh) && params.cooperate) {
-            // leg cooperation: an unloaded leg (no foot support, or not on the feet) comes toward
-            // the hand; a loaded one only with `legs` (else assistNeeded reports the posture)
-            const sn = ctx.sensors, foot = targetLeg === 0 ? sn.footL : sn.footR;
-            const loaded = foot.contact && (sn.posture === 'upright' || sn.posture === 'crouched');
+            // leg cooperation: a leg that bears no weight comes toward the hand; a loaded one only
+            // with `legs` (else assistNeeded reports the posture)
             if (params.legs || !loaded) {
               chooseHands(ctx);
               const h0 = active[0] ? 0 : 1;
@@ -938,8 +1036,22 @@ export const armReach = defineBehaviour({
           // longer moves are faster (peak speed grows with the distance, as in human reaching), the joint speed cap still applies
           SC[1] = Math.max(0.3, (1.875 * L) / (params.speed * Math.min(2, 0.6 + 0.8 * L)));
           SC[0] = ctx.elapsed - dt;
-          assistSent = false;
+          if (replans === 0 && autoPrefer < 0) assistSent = false; // one assistNeeded per target
           needPlan = false;
+        }
+        // balance: on the feet, the trunk's lean and the arm's pace give way as the stability margin
+        // (capture point to the edge of the support) shrinks, so the reach never drives the
+        // balance layer below it into a step
+        {
+          let g = 1;
+          if (legLoaded(ctx, 0) || legLoaded(ctx, 1)) {
+            g = (ctx.sensors.stabilityMargin - STAB_MIN) / STAB_BAND;
+            g = g < 0 ? 0 : g > 1 ? 1 : g;
+          }
+          const rate = g < SC[4]! ? 6 : 1.5;
+          SC[4] = SC[4]! + (g - SC[4]!) * Math.min(1, rate * dt);
+          // the path clock runs at 30..100 % speed with the gain
+          SC[0] = SC[0]! + dt * 0.7 * (1 - SC[4]!);
         }
         const duration = SC[1]!;
         const t = ctx.elapsed - SC[0]!;
@@ -957,7 +1069,8 @@ export const armReach = defineBehaviour({
           if (!trunkDone) {
             trunkDone = true;
             trunkTarget(ctx, h);
-            TR[2] = TR[2]! * u; TR[5] = TR[5]! * u; TR[8] = TR[8]! * u;
+            const tg = u * SC[4]!;
+            TR[2] = TR[2]! * tg; TR[5] = TR[5]! * tg; TR[8] = TR[8]! * tg;
             trackDof(TR, 0, dt, 8, VT, AT); trackDof(TR, 1, dt, 8, VT, AT); trackDof(TR, 2, dt, 8, VT, AT);
             if (pivots === 2) { applyTrunk(ctx, UJ.lumbar, 0.55); applyTrunk(ctx, UJ.thoracic, 0.45); }
             else if (pivots === 1) applyTrunk(ctx, UJ.thoracic, 1);
@@ -1031,10 +1144,11 @@ export const armReach = defineBehaviour({
             corr[3 * h] = corr[3 * h]! * leak; corr[3 * h + 1] = corr[3 * h + 1]! * leak; corr[3 * h + 2] = corr[3 * h + 2]! * leak;
           } else if (tau > 0.7 && params.correction > 0) {
             if (part >= 0 && params.press > 0) {
-              // a hand held off by the contact is not sagging: drop the outward error only; a
-              // hand short of the surface (outside) is still pulled in
+              // the press sinks the hand a little into the skin (the contact is compliant): that much
+              // of the outward error is the press, not sag, and is dropped; a hand short of the
+              // surface (outside) is still pulled in, and one sunk deeper is drawn back to it
               const en = ex * NR[0]! + ey * NR[1]! + ez * NR[2]!;
-              if (en > 0) { ex -= en * NR[0]!; ey -= en * NR[1]!; ez -= en * NR[2]!; }
+              if (en > 0) { const k = en > SINK ? SINK : en; ex -= k * NR[0]!; ey -= k * NR[1]!; ez -= k * NR[2]!; }
             }
             const k = params.correction * dt;
             let cx = corr[3 * h]! + k * ex, cy = corr[3 * h + 1]! + k * ey, cz = corr[3 * h + 2]! + k * ez;
@@ -1065,6 +1179,12 @@ export const armReach = defineBehaviour({
             const own = Math.sqrt(corr[3 * h]! * corr[3 * h]! + corr[3 * h + 1]! * corr[3 * h + 1]! + corr[3 * h + 2]! * corr[3 * h + 2]!) + pressDepth;
             if (residual - own > 0.04 || (dist > 0.04 && !reached[h])) {
               badTime[h] = badTime[h]! + dt;
+              if (replans < MAX_REPLANS && badTime[h]! >= 0.4 - 1e-9 && dist > 0.04) {
+                // the hand is caught on the way (another part in the way of the real arm, which
+                // lags its command): lay the path out again from where the hand actually is, once
+                replans++;
+                needPlan = true;
+              }
               if (params.hand === 'auto' && autoPrefer < 0 && ownArm === 0 && badTime[h]! >= 0.8 - 1e-9) {
                 // 'auto': the first hand is blocked (by the body, a limb lain on, a pinned or held
                 // arm): the other hand takes over, once
