@@ -67,7 +67,7 @@ export const BALANCE_B_TUNING = {
   swingTravelA: 0.16, swingTravelB: 0.86, swingPeak: 0.42,
   liftHip: 2, liftKnee: 0.4,
   eventDelay: 0.1, eventActive: 0.06,
-  hopelessDist: 0.4, hopelessSpeed: 1.3, failLegRamp: 0.15,
+  hopelessDist: 0.4, hopelessSpeed: 1.8,
 };
 
 
@@ -1295,16 +1295,13 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     const out = ctx.out;
     v.failT += ctx.dt;
     const a = smooth01(v.failT / params.failRampTime);
-    // legs let go sooner (a held leg pose turns the body into a plank that tips over a foot edge and kicks the
-    // other foot up); the trunk keeps the slower ramp
-    const aLeg = smooth01(v.failT / Math.min(params.failRampTime, BALANCE_B_TUNING.failLegRamp));
     for (let j = 0; j < J; j++) {
       const r = rig.jointRegion[j];
       if (r !== 'leg_l' && r !== 'leg_r' && r !== 'spine') continue;
       const o = 4 * j;
       out.pose[o] = failPose[o]!; out.pose[o + 1] = failPose[o + 1]!; out.pose[o + 2] = failPose[o + 2]!; out.pose[o + 3] = failPose[o + 3]!;
       out.poseWeight[j] = 1;
-      out.tone[j] = failTone0[j]! + (params.failTone - failTone0[j]!) * (r === 'spine' ? a : aLeg);
+      out.tone[j] = failTone0[j]! + (params.failTone - failTone0[j]!) * a;
       out.toneWeight[j] = 1;
       out.dampingRatio[j] = 1.2;
     }
