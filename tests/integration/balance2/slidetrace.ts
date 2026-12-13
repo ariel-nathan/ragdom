@@ -37,7 +37,7 @@ const dt = rec.dt;
 for (const foot of ['l', 'r'] as const) {
   const fi = bodyIndex(rec, `foot_${foot}`), k = foot === 'l' ? 0 : 1;
   const touch = tr[foot === 'l' ? 'footTouchL' : 'footTouchR']!, ld = tr[foot === 'l' ? 'footLoadL' : 'footLoadR']!;
-  const loaded = (i: number): boolean => i + 2 < rec.steps && touch[i + 2]! > 0.5 && ld[i + 2]! >= LOAD.loaded; // (judge 7d79e93: foot touch/load lag the pose by 2 frames)
+  const loaded = (i: number): boolean => i + 1 < rec.steps && touch[i + 1]! > 0.5 && ld[i + 1]! >= LOAD.loaded; // (judge 9107d7d: every sensor track lags the pose by 1 frame)
   let i = 1;
   while (i < rec.steps) {
     if (!(loaded(i) && !loaded(i - 1))) { i++; continue; }
@@ -64,7 +64,7 @@ for (const foot of ['l', 'r'] as const) {
         const modes = new Set<string>();
         for (let q = st; q <= wk; q++) modes.add(`${modeA[q]}${modeA[q] === 2 ? (swA[q] === k ? 'sw' : 'st') : ''}`);
         console.log(`${foot} stance ${(i * dt).toFixed(2)}-${(j * dt).toFixed(2)}s worst ${worst.toFixed(3)} m at ${(wk * dt).toFixed(2)}s modes {${[...modes].join(',')}} `
-          + `corners(TL,TR,HR,HL; -=lifted) ${wc.map((x) => x.toFixed(3)).join(',')} yaw ${dyaw.toFixed(1)}deg load ${ld[wk + 2]!.toFixed(2)} rise ${(wrise * 1000).toFixed(0)}mm stanceEnd ${((j - 1 - wk))}fr mu<=${muMax.toFixed(2)} hipY<=${hipMax.toFixed(0)}Nm`);
+          + `corners(TL,TR,HR,HL; -=lifted) ${wc.map((x) => x.toFixed(3)).join(',')} yaw ${dyaw.toFixed(1)}deg load ${ld[wk + 1]!.toFixed(2)} rise ${(wrise * 1000).toFixed(0)}mm stanceEnd ${((j - 1 - wk))}fr mu<=${muMax.toFixed(2)} hipY<=${hipMax.toFixed(0)}Nm`);
       }
     }
     i = j;

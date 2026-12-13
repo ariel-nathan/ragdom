@@ -177,6 +177,10 @@ export const BALANCE_B_TUNING = {
   // edgeFail: give up (reason footRoll) when the capture point is more than edgeM m outside the support and a supporting foot
   // already rolls about its edge (tilt above edgeTilt rad): the body pitches over the foot, the lift that follows is the fall
   edgeFail: 1, edgeM: 0.3, edgeTilt: 0.2,
+  // rollFail: in single support, give up (reason footRoll) when the capture point is more than rollM m outside the support and the only
+  // supporting foot is starting to roll (tilt above rollTilt rad and rising faster than rollRate rad/s): a hard backward push pitches
+  // the body over the heel and kicks that foot up before the edge test (edgeTilt) sees it; 0 = off (on: push 100 68 -> 78/80, recoveries identical)
+  rollFail: 1, rollM: 0.3, rollTilt: 0.06, rollRate: 1.5,
   // trailSup 1: a foot carrying less than trailSupLoad of the weight and moving faster than trailSupV m/s (dragged) is not support
   trailSup: 0, trailSupLoad: 0.1, trailSupV: 0.3,
   // swing leg solved from where the pelvis will be: orientation advanced by its angular velocity over swQLead s and height by its
@@ -202,6 +206,12 @@ export const BALANCE_B_TUNING = {
   // swing reach height and each stance leg's reach at the hip predicted for touchdown) on a bang-bang profile with |acceleration| <= descA
   // that arrives at zero speed, so the stance knee lowers the body early, under load, instead of the stance leg vaulting and dropping late
   descA: 0,
+  // descRef > 0: with descA, the pelvis height targets stay at most descRef m below the measured pelvis (the PD lag otherwise pulls the
+  // body down faster than the profile)
+  descRef: 0,
+  // liftN > 0: swing lift-off height profile 1 - (1 - u)^liftN up to the peak (default shape is liftN 4: the foot leaves at full speed
+  // and decelerates at 12 h / T^2, whose reaction unloads the stance sole; 2 = constant deceleration 2 h / T^2, same peak time)
+  liftN: 0,
   // the swing leg's IK frame starts as the stance leg's (desired pelvis orientation, commanded pelvis position) and blends to the
   // measured pelvis over the first swBlend of the swing (the switch otherwise jumps the joint targets and kicks the loaded sole; 0 = off)
   swBlend: 0,
@@ -395,7 +405,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   const footPos = new Float64Array(6), footVel = new Float64Array(6), footNrm = new Float64Array(6), footFwd = new Float64Array(4);
   const contact = new Uint8Array(2), touching = new Uint8Array(2);
   const groundH = new Float64Array(2);
-  const clearance = new Float64Array(2), cornerLow = new Float64Array(2), ftilt = new Float64Array(2), load = new Float64Array(2), fForce = new Float64Array(2);
+  const clearance = new Float64Array(2), cornerLow = new Float64Array(2), ftilt = new Float64Array(2), ftiltRate = new Float64Array(2), load = new Float64Array(2), fForce = new Float64Array(2);
   const rect: Rect[] = [makeRect(footHX, footHZ), makeRect(footHX, footHZ)];
   /** Real support: hull of the stance feet's sensor supportPoints (realN = 0 when fewer than 3), per-foot share of the sole area. */
   const realPts = new Float64Array(64), realPoly = new Float64Array(16), realUsed = new Uint8Array(32), footArea = new Float64Array(2);
@@ -505,6 +515,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         cornerLow[k] = lo;
       }
       groundH[k] = Number.isFinite(f.groundHeight) ? f.groundHeight : footPos[3 * k + 1]! - clearance[k]!;
+      ftiltRate[k] = ctx.dt > 0 ? (f.tilt - ftilt[k]!) / ctx.dt : 0;
       ftilt[k] = f.tilt;
       load[k] = f.load;
       fForce[k] = f.force ?? 0;
@@ -1211,6 +1222,10 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         if (contact[k] === 1 && stance[k] === 1 && ftilt[k]! > BALANCE_B_TUNING.edgeTilt) { startFail(ctx, 'footRoll'); return; }
       }
     }
+    if (BALANCE_B_TUNING.rollFail > 0 && v.disturbed && v.mode === MODE_SWING && v.marginNow < -BALANCE_B_TUNING.rollM) {
+      const k = 1 - v.swingSide;
+      if (contact[k] === 1 && ftilt[k]! > BALANCE_B_TUNING.rollTilt && ftiltRate[k]! > BALANCE_B_TUNING.rollRate) { startFail(ctx, 'footRoll'); return; }
+    }
     if (contact[0] === 0 && contact[1] === 0) v.bothOff += ctx.dt; else v.bothOff = 0;
     if (v.bothOff > 0.25 && ctx.elapsed > 0.5) { startFail(ctx, 'feetOffGround'); return; }
     let body = false;
@@ -1904,13 +1919,13 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
           const ys = planted[3 * k + 1]! + ankleUp + Math.sqrt(Math.max(0.04, span * span - dh2s)) + (pelvisCmd[1]! - hipW[1]!);
           if (ys < goal) goal = ys;
         }
-        if (!v.descOn) { v.descOn = true; v.descY = v.pelvisPoseY; v.descV = 0; }
+        if (!v.descOn) { v.descOn = true; v.descY = BALANCE_B_TUNING.descRef > 0 ? P[1]! : v.pelvisPoseY; v.descV = 0; }
         const a = BALANCE_B_TUNING.descA, d = v.descY - goal;
         if (d > 0 && v.descV * v.descV < 2 * a * d) v.descV += a * dt;
         else v.descV = Math.max(0, v.descV - a * dt);
         if (d > 0) v.descV = Math.min(v.descV, Math.sqrt(2 * a * d) + a * dt);
         v.descY -= v.descV * dt;
-        descHip = v.descY;
+        descHip = BALANCE_B_TUNING.descRef > 0 ? Math.max(v.descY, P[1]! - BALANCE_B_TUNING.descRef) : v.descY;
       }
     }
     if (!(v.mode === MODE_SWING && v.swingHold === 0)) v.descOn = false;
@@ -1976,7 +1991,11 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       const ut = Math.min(Math.max((sb - sA) / (sB - sA), 0), 1);
       hs = travMJ ? minJerk(ut) : travelAt(travLut, ut);
       const pk = v.accSw === 1 ? BALANCE_B_TUNING.swingPeak : BALANCE_B_TUNING.fastPeak;
-      if (sb < pk) { const u = sb / pk; bump = u * (2 - u); bump = bump * (2 - bump); }
+      if (sb < pk) {
+        const u = sb / pk;
+        if (BALANCE_B_TUNING.liftN > 0) bump = 1 - Math.pow(1 - u, BALANCE_B_TUNING.liftN);
+        else { bump = u * (2 - u); bump = bump * (2 - bump); }
+      }
       else { const u = (sb - pk) / (1 - pk); bump = 1 - u * u * (0.6 + 0.4 * u); }
       vs = minJerk(Math.min(Math.max((sb - 0.1) / 0.8, 0), 1));
     }
