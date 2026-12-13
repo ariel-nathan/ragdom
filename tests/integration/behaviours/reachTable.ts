@@ -97,6 +97,8 @@ export interface ReachRow {
   dist: number; palm: number; contact: boolean; time: number;
   events: string[]; assist: { hipFlexion: number; kneeFlexion: number; residual: number } | null;
   maxLimitViolationDeg: number;
+  /** Seconds the hand had been more than 2 cm off its contact point when the run ended (0 when within). */
+  offFor: number;
   /** Balanced posture only (else 0 / false): bodyBalanceB steps, balanceLost, the smallest
    *  stability margin (m), the largest capture-point excursion from where it was when the
    *  reach started (m), and the largest trunk (chest) lean from vertical (deg). */
@@ -176,7 +178,7 @@ export function spawnPosture(world: World, posture: Posture, x: number): Charact
   return ch;
 }
 
-interface Run { ch: Character; site: string; hand: Hand; posture: Posture; used: 'left' | 'right'; tIn: number; time: number; events: string[]; assist: ReachRow['assist']; peakShoulder: number; peakElbow: number;
+interface Run { ch: Character; site: string; hand: Hand; posture: Posture; used: 'left' | 'right'; tIn: number; tOff: number; time: number; events: string[]; assist: ReachRow['assist']; peakShoulder: number; peakElbow: number;
   started: boolean; steps: number; balanceLost: boolean; minMargin: number; cpExcursion: number; trunkLeanDeg: number; cp0: number[] }
 
 /** Relative angular speed (deg/s) of joint j: |ω_child − ω_parent| (state stride 13, ω at 10..12). */
@@ -195,10 +197,13 @@ export async function runReachTable(opts: {
   /** Base solver velocity iterations per substep of these worlds (a host configuring fewer than the
    *  default); behaviours may still request more (ControlFrame.minVelocityIterations). */
   velIters?: number;
+  /** Run only cases [from, to) of the full case list (batches still start at `from`): reproduces one batch of a larger table. */
+  slice?: readonly [number, number];
 }): Promise<ReachRow[]> {
   const postures = opts.postures ?? POSTURES, sites = opts.sites ?? TABLE_SITES, seconds = opts.seconds ?? 4;
   const cases: { site: string; hand: Hand; posture: Posture }[] = [];
   for (const posture of postures) for (const site of sites) for (const hand of (opts.hands ?? handsFor)(site)) cases.push({ site, hand, posture });
+  if (opts.slice) cases.splice(0, cases.length, ...cases.slice(opts.slice[0], opts.slice[1]));
   const rows: ReachRow[] = [];
   const batch = opts.batch ?? 48;
   const SP = new Float64Array(3), SN = new Float64Array(3), sw = new Float64Array(3), nw = new Float64Array(3);
@@ -212,7 +217,7 @@ export async function runReachTable(opts: {
       if (c.posture === BALANCED || c.posture === 'floor') world.addStatic({ name: 'floor', shape: { kind: 'box', halfExtents: [1.4, 0.5, 1.4] }, position: [3 * i, -0.5, 0], friction: 1 });
       const ch = spawnPosture(world, c.posture, 3 * i);
       if (c.posture === 'ground' || c.posture === 'floor') ch.behaviours.start(relax, { relaxation: 0.6, persist: true }, { priority: PRIORITY.idle });
-      return { ch, ...c, used: 'left', tIn: 0, time: NaN, events: [], assist: null, peakShoulder: 0, peakElbow: 0, started: false, steps: 0, balanceLost: false, minMargin: 0, cpExcursion: 0, trunkLeanDeg: 0, cp0: [0, 0] };
+      return { ch, ...c, used: 'left', tIn: 0, tOff: 0, time: NaN, events: [], assist: null, peakShoulder: 0, peakElbow: 0, started: false, steps: 0, balanceLost: false, minMargin: 0, cpExcursion: 0, trunkLeanDeg: 0, cp0: [0, 0] };
     });
     const startReach = (r: Run): void => {
       r.started = true;
@@ -261,7 +266,7 @@ export async function runReachTable(opts: {
         r.peakShoulder = Math.max(r.peakShoulder, jointSpeed(r.ch, rg.jointIndex('shoulder_l')), jointSpeed(r.ch, rg.jointIndex('shoulder_r')));
         r.peakElbow = Math.max(r.peakElbow, jointSpeed(r.ch, rg.jointIndex('elbow_l')), jointSpeed(r.ch, rg.jointIndex('elbow_r')));
         const m = measure(r);
-        if (m.dist < 0.02) { r.tIn += STEP; if (r.tIn >= 0.1 && Number.isNaN(r.time)) r.time = (k + 1) * STEP - 0.1; } else r.tIn = 0;
+        if (m.dist < 0.02) { r.tIn += STEP; r.tOff = 0; if (r.tIn >= 0.1 && Number.isNaN(r.time)) r.time = (k + 1) * STEP - 0.1; } else { r.tIn = 0; r.tOff += STEP; }
         if (k === steps - 1) finish(r, m);
       }
     }
@@ -270,7 +275,7 @@ export async function runReachTable(opts: {
   return rows;
 
   function finish(r: Run, m: { dist: number; palm: number; contact: boolean; handRest: [number, number, number] }): void {
-      rows.push({ site: r.site, hand: r.hand, posture: r.posture, used: r.used, dist: m.dist, palm: m.palm, contact: m.contact, time: r.time, events: r.events, assist: r.assist, maxLimitViolationDeg: r.ch.diagnostics().maxLimitViolationDeg, steps: r.steps, balanceLost: r.balanceLost, minMargin: r.posture === BALANCED ? r.minMargin : 0, cpExcursion: r.cpExcursion, trunkLeanDeg: r.trunkLeanDeg, peakShoulder: r.peakShoulder, peakElbow: r.peakElbow, handRest: m.handRest });
+      rows.push({ site: r.site, hand: r.hand, posture: r.posture, used: r.used, dist: m.dist, palm: m.palm, contact: m.contact, time: r.time, events: r.events, assist: r.assist, maxLimitViolationDeg: r.ch.diagnostics().maxLimitViolationDeg, offFor: r.tOff, steps: r.steps, balanceLost: r.balanceLost, minMargin: r.posture === BALANCED ? r.minMargin : 0, cpExcursion: r.cpExcursion, trunkLeanDeg: r.trunkLeanDeg, peakShoulder: r.peakShoulder, peakElbow: r.peakElbow, handRest: m.handRest });
   }
 
   function measure(r: Run): { dist: number; palm: number; contact: boolean; handRest: [number, number, number] } {

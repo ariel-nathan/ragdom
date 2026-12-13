@@ -150,6 +150,14 @@ const BOTH_HALF_GAP = 0.07;
  *  distance so far restarts the clock of the decisions on a slow hand (replan, other hand, unreachable,
  *  assistNeeded). Without it those decisions flip on a few ms of arrival time (solver noise, the mirror side). */
 const PROGRESS = 0.01;
+/**
+ * No silent miss: every reach ends reached, 'unreachable' or 'assistNeeded'. A hand more than
+ * min(tolerance / 2, BLOCK_DIST) off its contact point that comes no BLOCK_PROGRESS closer for BLOCK_TIME
+ * (BLOCK_TIME_REACHED once it has been reached), or that is still off BLOCK_DEADLINE after its first planned
+ * arrival, reports 'unreachable' with residual = its distance: something the IK does not model stops it (a
+ * limb in the way), or the integral took the aim where the arm cannot follow. It keeps trying.
+ */
+const BLOCK_DIST = 0.02, BLOCK_PROGRESS = 0.003, BLOCK_TIME = 0.6, BLOCK_TIME_REACHED = 1.0, BLOCK_DEADLINE = 1.0;
 /** Dead band (m) of the closed-loop correction round the contact point. */
 const CORR_DEADBAND = 0.01;
 /** A cooperating leg stops once the hand is this close (m) to the contact point on it. */
@@ -171,6 +179,11 @@ const HOLD_EASE = 3;
 const STAB_MIN = 0.02, STAB_BAND = 0.035;
 /** Leg cooperation: cost (per m) of the contact point or the ankle lying out past the reaching shoulder. */
 const LEG_MEDIAL_K = 1;
+/** Leg cooperation, foot targets: the forearm needs this clearance (m) from thigh and shin on its way to the foot; cost per m short. */
+const FOREARM_CLEAR = 0.09, FOREARM_CLEAR_K = 3;
+/** Leg cooperation: cost per degree of hip flexion past what the hamstrings allow at that knee angle
+ *  (0.004 left the knee straight on a standing same-hand shin: the hand closed over a taut leg, 3.2 cm). */
+const LEG_HAMSTRING_K = 0.008;
 const ROUTE_R = 0.3;
 
 /** Torso + head keep-out in chest rest space, inflated by the hand radius. */
@@ -180,6 +193,38 @@ function insideKeepOut(x: number, y: number, z: number): boolean {
   const dy = y - HEAD_Y;
   if (x * x + dy * dy + z * z < (HEAD_R + m) * (HEAD_R + m)) return true;
   return y > NECK_Y0 && y < NECK_Y1 && x * x + z * z < (NECK_R + m) * (NECK_R + m);
+}
+
+/**
+ * Goal aim of hand h into W_4_7 (world): the contact point W[0..2] pressed press · 3 cm along -NR, plus
+ * the correction corr[3h..], from chest rest space. At module level (see trunkTargetInto), the press read
+ * from params inside: no double argument.
+ */
+function goalAimInto(rig: RigInfo, st: ArrayLike<number>, chestPart: number, part: number, params: { readonly press: number },
+  W: Float64Array, NR: Float64Array, corr: Float64Array, h: number, W_27_30: Float64Array, W_4_7: Float64Array): void {
+  const pressDepth = part >= 0 ? 0.03 * params.press : 0;
+  W[27] = W[0]! - pressDepth * NR[0]! + corr[3 * h]!;
+  W[28] = W[1]! - pressDepth * NR[1]! + corr[3 * h + 1]!;
+  W[29] = W[2]! - pressDepth * NR[2]! + corr[3 * h + 2]!;
+  partRestToWorld(rig, st, chestPart, W_27_30, W_4_7);
+}
+
+/** Configure a solver for the current target (finger-pad offset, the part it may press into). */
+function setupSolverFor(sv: ArmSolver, padOffset: Float64Array, h: number, fingers: boolean, part: number, params: { readonly press: number; readonly clavicle: number }): void {
+  const pressDepth = part >= 0 ? 0.03 * params.press : 0;
+  sv.fingerOffset = fingers ? padOffset[h]! : 0;
+  sv.allowPart = part;
+  sv.allowDepth = pressDepth + 0.01;
+  sv.setClavicleShare(2 * params.clavicle);
+}
+
+/** Squared distance from point p to the segment a → b. */
+function pointSegDist2(px: number, py: number, pz: number, ax: number, ay: number, az: number, bx: number, by: number, bz: number): number {
+  const ux = bx - ax, uy = by - ay, uz = bz - az, l = ux * ux + uy * uy + uz * uz;
+  let t = l > 1e-12 ? ((px - ax) * ux + (py - ay) * uy + (pz - az) * uz) / l : 0;
+  t = t < 0 ? 0 : t > 1 ? 1 : t;
+  const dx = ax + t * ux - px, dy = ay + t * uy - py, dz = az + t * uz - pz;
+  return dx * dx + dy * dy + dz * dz;
 }
 
 /** True when the straight segment a → b (chest rest space) passes through the keep-out. */
@@ -352,6 +397,7 @@ export const armReach = defineBehaviour({
     const nearTime = new Float64Array(2);
     const badTime = new Float64Array(2);
     const bestDist = new Float64Array(2); // closest the hand has come since its clock last restarted
+    const offTime = new Float64Array(2), offBest = new Float64Array(2), arriveT = Float64Array.of(-1, -1); // the no-silent-miss clock and its best distance
     const lateral = new Float64Array(2); // 'both': side-by-side shift along the surface (m)
     // trunk rotation vector (parent rest axes), tracked: 3 × (value, velocity, target)
     const TR = new Float64Array(9);
@@ -378,6 +424,8 @@ export const armReach = defineBehaviour({
     // 3 restart cost scratch, 4 stability gain (1 = free, 0 = the balance margin is used up)
     // 5 lean ramp: the path progress the trunk has reached (kept over a re-plan)
     const SC = Float64Array.of(0, 0, 0, 0, 1, 0);
+    /** rateLimitJoint step (rad per update). */
+    const RL = new Float64Array(1);
     const VT = 100 * DEG, AT = 1200 * DEG, VL = 90 * DEG, AL = 900 * DEG;
     // the other arm, when it is the target, is brought forward to meet the reaching hand
     // (as people do): shoulder flexion, adduction, internal rotation, elbow flexion (rad)
@@ -825,7 +873,7 @@ export const armReach = defineBehaviour({
               // hamstrings: a straight knee lets the hip flex to about 70° (straight-leg raise);
               // a bent knee frees it (Norkin & White: hip flexion 120° with the knee flexed)
               const hamstring = fl - 70 - 0.6 * 10 * i;
-              if (hamstring > 0) cost += 0.004 * hamstring;
+              if (hamstring > 0) cost += LEG_HAMSTRING_K * hamstring;
               if (kneeIn) cost += 0.2;
               if (fy > TORSO_Y0 && fx > -TORSO_X && fx < TORSO_X && fz < TORSO_Z + 0.06 && fz > -TORSO_Z - 0.06) cost += 0.2;
               {
@@ -834,6 +882,19 @@ export const armReach = defineBehaviour({
                 const sgn = shx >= 0 ? 1 : -1;
                 const ex1 = sgn * (cx - shx), ex2 = sgn * (fx - shx);
                 cost += LEG_MEDIAL_K * ((ex1 > 0 ? ex1 : 0) + (ex2 > 0 ? ex2 : 0));
+              }
+              if (footTarget) {
+                // the forearm's way in: from the contact point back toward the shoulder it must not pass
+                // between a thigh and shin folded onto each other (or through either): sampled at 8–32 cm
+                const ux = shx - cx, uy = shy - cy, uz = shz - cz, ul = Math.sqrt(ux * ux + uy * uy + uz * uz) || 1;
+                let clr = 1;
+                for (let q = 1; q <= 4; q++) {
+                  const r = 0.08 * q / ul, qx = cx + r * ux, qy = cy + r * uy, qz = cz + r * uz;
+                  const dT = pointSegDist2(qx, qy, qz, hx, hy, hz, kpx, kpy, kpz), dS = q > 1 ? pointSegDist2(qx, qy, qz, kpx, kpy, kpz, fx, fy, fz) : 1;
+                  const d = Math.sqrt(dT < dS ? dT : dS);
+                  if (d < clr) clr = d;
+                }
+                if (clr < FOREARM_CLEAR) cost += FOREARM_CLEAR_K * (FOREARM_CLEAR - clr);
               }
               if (fl === 0 && ab === 0 && ro === 0 && i === 0) zero = cost;
               cost += 0.01 * (Math.abs(fl) + ab + Math.abs(ro) + 10 * i) * DEG;
@@ -884,24 +945,8 @@ export const armReach = defineBehaviour({
       mulInto(dst, 4 * j, QM, 0, QM, 4);
     };
 
-    /** World aim for the goal solve of hand h: the live contact centre W[0..2] pressed in, plus the sag correction → W_4_7. */
-    const goalAim = (st: ArrayLike<number>, h: number): void => {
-      const pressDepth = part >= 0 ? 0.03 * params.press : 0; // (no double argument: a non-inlined call would box it)
-      W[27] = W[0]! - pressDepth * NR[0]! + corr[3 * h]!;
-      W[28] = W[1]! - pressDepth * NR[1]! + corr[3 * h + 1]!;
-      W[29] = W[2]! - pressDepth * NR[2]! + corr[3 * h + 2]!;
-      partRestToWorld(rig, st, chestPart, W_27_30, W_4_7);
-    };
-
-    /** Configure solver h for the current target (contact point, palm normal, part it may press into). */
-    const setupSolver = (h: number): void => {
-      const pressDepth = part >= 0 ? 0.03 * params.press : 0;
-      const sv = solvers[h]!;
-      sv.fingerOffset = fingerContact ? padOffset[h]! : 0;
-      sv.allowPart = part;
-      sv.allowDepth = pressDepth + 0.01;
-      sv.setClavicleShare(2 * params.clavicle);
-    };
+    const goalAim = (st: ArrayLike<number>, h: number): void => { goalAimInto(rig, st, chestPart, part, params, W, NR, corr, h, W_27_30, W_4_7); };
+    const setupSolver = (h: number): void => { setupSolverFor(solvers[h]!, padOffset, h, fingerContact, part, params); };
 
     /**
      * Final configuration of hand h (multi-start): seeds are the measured arm, the analytic
@@ -1119,7 +1164,7 @@ export const armReach = defineBehaviour({
             if (!active[h]) continue;
             L = Math.max(L, plan(ctx, h));
             corr[3 * h] = 0; corr[3 * h + 1] = 0; corr[3 * h + 2] = 0;
-            reached[h] = 0; unreachableSent[h] = 0; nearTime[h] = 0; badTime[h] = 0; bestDist[h] = 1e9;
+            reached[h] = 0; if (replans === 0) unreachableSent[h] = 0; nearTime[h] = 0; badTime[h] = 0; bestDist[h] = 1e9; offTime[h] = 0; offBest[h] = 1e9; if (replans === 0) arriveT[h] = -1;
             // the arm's configuration: start = measured now; goal = best final configuration
             const st = ctx.sensors.states;
             for (let k = 0; k < 4; k++) measureJoint(st, JOINTS[4 * h + k]!, measPose);
@@ -1223,12 +1268,12 @@ export const armReach = defineBehaviour({
           sv.writePose(qc, out.pose);
           const residual = sv.out[0]!;
           res.hand[0] = sv.hand[0]!; res.hand[1] = sv.hand[1]!; res.hand[2] = sv.hand[2]!;
-          const maxStep = params.maxJointSpeed * DEG * dt;
+          RL[0] = params.maxJointSpeed * DEG * dt;
           for (let k = 0; k < 4; k++) {
             const j = JOINTS[4 * h + k]!;
             if (j < 0) continue;
             if (!prevInit[h]) { for (let q = 0; q < 4; q++) prevPose[4 * j + q] = ctx.below.pose[4 * j + q]!; }
-            rateLimitJoint(prevPose, out.pose, j, maxStep);
+            rateLimitJoint(prevPose, out.pose, j, RL);
             leash(st, j, out.pose);
             out.poseWeight[j] = 1;
             out.tone[j] = params.tone;
@@ -1340,6 +1385,22 @@ export const armReach = defineBehaviour({
               badTime[h] = 0;
               bestDist[h] = dist;
             }
+          }
+          // no silent miss: the hand is judged from its first planned arrival on (a re-plan does not
+          // restart this clock); stalled, or still off at the deadline, it reports 'unreachable'
+          if (tau >= 1 && arriveT[h]! < 0) arriveT[h] = ctx.elapsed;
+          if (arriveT[h]! >= 0 && !unreachableSent[h]) {
+            const offLim = Math.min(0.5 * params.tolerance, BLOCK_DIST);
+            if (dist > offLim) {
+              if (dist < offBest[h]! - BLOCK_PROGRESS) { offBest[h] = dist; if (!reached[h]) offTime[h] = 0; }
+              offTime[h] = offTime[h]! + dt;
+              if (offTime[h]! >= (reached[h] ? BLOCK_TIME_REACHED : BLOCK_TIME) - 1e-9 || (!reached[h] && ctx.elapsed - arriveT[h]! >= BLOCK_DEADLINE - 1e-9)) {
+                unreachableSent[h] = 1;
+                const e = evUnreach[h]!;
+                e.residual = dist;
+                ctx.emit('unreachable', e);
+              }
+            } else { offTime[h] = 0; offBest[h] = dist; }
           }
           if (!reached[h]) allReached = false;
         }
