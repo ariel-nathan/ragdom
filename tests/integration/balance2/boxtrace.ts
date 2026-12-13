@@ -44,7 +44,7 @@ const r = await runOfficial(opt('scen', 'box-quiet'), seed, {
       }
       console.log(`  des ${f3(d.copDes[0]! - mx)},${f3(d.copDes[1]! - mz)} est ${f3(d.copEst[0]! - mx)},${f3(d.copEst[1]! - mz)} meas ${f3(px)},${f3(pz)} xi ${f3(d.xi[0]! - mx)},${f3(d.xi[1]! - mz)} com ${f3(com[0]! - mx)},${f3(com[2]! - mz)} I ${f3(d.copI[0]!)},${f3(d.copI[1]!)} tiltL ${f3(L.tilt)} tiltR ${f3(R.tilt)}`);
     }
-    console.log(`${(k / 60).toFixed(2)} m${ctrl.debug.mode} mn${f3(ctrl.debug.marginNow)} mp${f3(ctrl.debug.marginPred)} dCOM ${f3(com[0]! - c0x)},${f3(com[2]! - c0z)} vCOM ${f3(s.comVel[0]!)},${f3(s.comVel[2]!)} | L ${foot(s.footL)} | R ${foot(s.footR)}`);
+    console.log(`${(k / 60).toFixed(2)} m${ctrl.debug.mode} mn${f3(ctrl.debug.marginNow)} mp${f3(ctrl.debug.marginPred)} dCOM ${f3(com[0]! - c0x)},${f3(com[2]! - c0z)} vCOM ${f3(s.comVel[0]!)},${f3(s.comVel[2]!)} L ${s.angularMomentum[0]!.toFixed(1)},${s.angularMomentum[2]!.toFixed(1)} | L ${foot(s.footL)} | R ${foot(s.footR)}`);
   },
 });
 console.log(r.pass ? 'PASS' : 'FAIL', r.analysis?.summary ?? '', '|', r.checks.filter((x) => !x.pass).map((x) => `${x.name}=${x.value.toFixed(3)}`).join('; '));

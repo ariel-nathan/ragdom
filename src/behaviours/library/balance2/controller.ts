@@ -57,6 +57,13 @@ export const BALANCE_B_TUNING = {
   copKi: 4, copILimit: 0.05,
   // integral gain while balancing on one foot during a requested step / hold (a long hold winds the integral up)
   copKiVol: 2,
+  // trunk give: an impulse that brings angular momentum about the COM (horizontal |L| > giveL N·m·s, rising by more
+  // than giveJump in one frame) lets the trunk lean follow its measured tilt for giveT s (at most giveMax rad), then
+  // returns at giveRate rad/s: the drives do not take that momentum out through the ground (which moves the capture
+  // point 2-3 cm the wrong way). 0 = off.
+  giveOn: 1, giveL: 2.5, giveJump: 1.5, giveT: 0.2, giveMax: 0.3, giveRate: 0.4, giveLead: 0.1,
+  // only for what the ankles can hold: not above giveLMax N·m·s, and a step ends it (returning at giveRateStep rad/s)
+  giveLMax: 9, giveRateStep: 1.5,
   reanchor: 0.006, followLegs: 0, heightKp: 12000, heightKd: 1500,
   swingOuter: 1.2,
   hipLeadExtra: 0.02,
@@ -213,7 +220,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     started: false, emittedLost: false,
     accSw: 1, swingT: 0.5, swingDur: 0.36, swingHeight: 0.08, swingHold: 0.5, shiftT: 0.5, shiftMax: 0.15,
     startYaw: 0.5, targetYaw: 0.5, heading: 0.5, omega: 3.2, groundY: 0.5, weakness: 1.5,
-    desperation: 0.5, legDecay: 1.5, staggerT: 0.5, calmT: 0.5, lastLand: -10.5, failT: 0.5, bothOff: 0.5, bodyT: 0.5,
+    desperation: 0.5, legDecay: 1.5, giveTimer: -0.5, staggerT: 0.5, calmT: 0.5, lastLand: -10.5, failT: 0.5, bothOff: 0.5, bodyT: 0.5,
     time: 0.5, dt: 0.016, recoverySteps: 0, totalSteps: 0, closeSteps: 0, marginNow: 0.5, marginPred: 0.5, speed: 0.5,
     shortfall: 0.5, pelvisCmdY: 0.9, pelvisPoseY: 0.9, ffSum: 0.5, refGlide: 0.5, lastFoot: -1, calmLand: false, refHold: false, pickFoot: -1, pickT: 0.5, settleHold: false, fixed: false,
   };
@@ -254,6 +261,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   const pelvisCmd = new Float64Array(3), Qdes = Float64Array.of(0, 0, 0, 1);
   const announced = new Float64Array(2);
   const pelvisVy = new Float64Array(1);
+  const give = new Float64Array(2), give0 = new Float64Array(2), leanOut = new Float64Array(2), Lprev = new Float64Array(2);
   const lean = new Float64Array(2), copI = new Float64Array(2), refStart = new Float64Array(2), copEst = new Float64Array(2), prevVel = new Float64Array(3);
   const poly = new Float64Array(16);
   let polyN = 0;
@@ -1114,7 +1122,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   }
 
   // ---- pose targets ------------------------------------------------------------------
-  function computeLean(dt: number): void {
+  function computeLean(ctx: BehaviourContext, dt: number): void {
+    computeGive(ctx, dt);
     let lx = 0, lz = 0;
     if (v.desperation > 0 && v.speed > 0.05) {
       const amp = params.staggerLean * v.desperation * Math.min(1, v.speed / 0.8);
@@ -1123,11 +1132,46 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     const a = Math.min(1, dt / 0.1);
     lean[0] = lean[0]! + (lx - lean[0]!) * a;
     lean[1] = lean[1]! + (lz - lean[1]!) * a;
+    leanOut[0] = lean[0]! + give[0]!; leanOut[1] = lean[1]! + give[1]!;
+  }
+
+  /** Trunk give (see BALANCE_B_TUNING.giveOn): follow the measured chest tilt after an angular impulse, then return. */
+  function computeGive(ctx: BehaviourContext, dt: number): void {
+    const T = BALANCE_B_TUNING;
+    const Lm = ctx.sensors.angularMomentum;
+    const lx = Lm[0]!, lz = Lm[2]!;
+    const jump = Math.sqrt((lx - Lprev[0]!) ** 2 + (lz - Lprev[1]!) ** 2);
+    Lprev[0] = lx; Lprev[1] = lz;
+    // measured chest tilt: horizontal part of its up axis
+    const st = ctx.sensors.states, o = rig.chest * S + 3;
+    const qx = st[o]!, qy = st[o + 1]!, qz = st[o + 2]!, qw = st[o + 3]!;
+    const ux = 2 * (qx * qy - qw * qz), uz = 2 * (qy * qz + qw * qx);
+    const lh = Math.sqrt(lx * lx + lz * lz);
+    const standing = v.mode === MODE_STAND;
+    // a fresh disturbance while standing quietly, not a landing impact in a recovery
+    const quiet = v.time - v.lastLand > 1.0;
+    if (!standing) v.giveTimer = Math.min(v.giveTimer, 0);
+    if (T.giveOn === 1 && standing && quiet && v.giveTimer <= 0 && jump > T.giveJump && lh > T.giveL && lh < T.giveLMax) {
+      v.giveTimer = T.giveT;
+      give0[0] = ux - give[0]!; give0[1] = uz - give[1]!;
+    }
+    if (v.giveTimer > 0) {
+      v.giveTimer -= dt;
+      // lead the measured tilt by its rate (the drive's damping would otherwise still brake the trunk)
+      const wx = st[o + 7]!, wz = st[o + 9]!;
+      let gx = ux - give0[0]! - wz * T.giveLead, gz = uz - give0[1]! + wx * T.giveLead;
+      const gl = Math.sqrt(gx * gx + gz * gz);
+      if (gl > T.giveMax) { gx *= T.giveMax / gl; gz *= T.giveMax / gl; }
+      give[0] = gx; give[1] = gz;
+    } else {
+      const gl = Math.sqrt(give[0]! * give[0]! + give[1]! * give[1]!), step = (standing ? T.giveRate : T.giveRateStep) * dt;
+      if (gl <= step) { give[0] = 0; give[1] = 0; } else { give[0] = give[0]! * (1 - step / gl); give[1] = give[1]! * (1 - step / gl); }
+    }
   }
 
   function computeQdes(): void {
     // pelvis: heading yaw, tilted by half the lean
-    const ax = lean[0]! * 0.5, az = lean[1]! * 0.5;
+    const ax = leanOut[0]! * 0.5, az = leanOut[1]! * 0.5;
     const ang = Math.sqrt(ax * ax + az * az);
     let tx = 0, tz = 0, tw = 1;
     if (ang > 1e-9) { const s = Math.sin(ang / 2) / ang; tx = az * s; tz = -ax * s; tw = Math.cos(ang / 2); }
@@ -1379,8 +1423,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   function writeTrunk(ctx: BehaviourContext): void {
     const out = ctx.out;
     const fx = hfx(), fz = hfz();
-    const fl = (lean[0]! * fx + lean[1]! * fz) * 0.5;
-    const ll = (lean[0]! * fz - lean[1]! * fx) * 0.5;
+    const fl = (leanOut[0]! * fx + leanOut[1]! * fz) * 0.5;
+    const ll = (leanOut[0]! * fz - leanOut[1]! * fx) * 0.5;
     spineDofs[0] = fl * 0.5; spineDofs[1] = ll * 0.5; spineDofs[2] = 0;
     setJointDofs(rig, out.pose, lumbar, spineDofs);
     setJointDofs(rig, out.pose, thoracic, spineDofs);
@@ -1545,7 +1589,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       if (v.mode !== MODE_FAIL) {
         buildSupport();
         computeCop(ctx.dt);
-        computeLean(ctx.dt);
+        computeLean(ctx, ctx.dt);
         computePelvisCmd(ctx);
         writeLegs(ctx);
         writeTrunk(ctx);
