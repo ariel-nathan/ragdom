@@ -79,6 +79,8 @@ export function bandOf(impulse: number): PushBand {
 export const CLEAN_FALL = {
   minStepsAttempted: 1,
   pelvisFraction: 0.6,
+  /** A fall is real when the pelvis is below `pelvisFraction` within this long (s) of `balanceLost` (data: 0.05-0.38 s over 160 push 100/150 runs). */
+  fallAfterLost: 1.0,
   /** Max joint separation (m), joint limit violation (deg) and part speed (m/s). */
   maxJointSeparation: 0.03,
   maxLimitViolationDeg: 5,

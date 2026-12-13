@@ -175,6 +175,8 @@ export interface RunAnalysis {
   /** Time (s) the pelvis first dropped below the fall fraction, or NaN. */
   readonly fellAt: number;
   readonly balanceLostAt: number;
+  /** `balanceLost` was emitted but the pelvis did not fall below the fall fraction within CLEAN_FALL.fallAfterLost of it (or the run recovered). */
+  readonly balanceLostWithoutFall: boolean;
   readonly balanceLostReason: string;
   readonly balanceRecoveredEvents: number;
   /** Steps from `step` events (after tFirst) and from foot contacts (independent). */
@@ -477,6 +479,29 @@ export function analyseRun(rec: Recording): RunAnalysis {
   }
   const iFrom = Math.max(iFirst, settleStep);
 
+  // stable window
+  const hold = Math.max(1, Math.round(RECOVERY_HOLD / dt));
+  const stable = (i: number): boolean => rec.posture[i] === 'upright' && margin[i]! > 0 && comSpeed[i]! < RECOVERY_COM_SPEED && contactL[i]! > 0.5 && contactR[i]! > 0.5;
+  let recoveredStep = -1;
+  let run = 0;
+  for (let i = iLast; i < n; i++) {
+    run = stable(i) ? run + 1 : 0;
+    if (run >= hold) {
+      recoveredStep = i - hold + 1;
+      break;
+    }
+  }
+  const recovered = recoveredStep >= 0;
+
+  // fall
+  let fellStep = -1;
+  for (let i = iFirst; i < n; i++) {
+    if (pelvisAbove[i]! < CLEAN_FALL.pelvisFraction * standingPelvis) {
+      fellStep = i;
+      break;
+    }
+  }
+
   // events
   const ev = balanceEvents(rec);
   // Once the pelvis is falling, feet leaving the ground and step events are the fall, not stepping: both sides use the same window.
@@ -499,7 +524,16 @@ export function analyseRun(rec: Recording): RunAnalysis {
   const early = iFrom > iFirst ? detectContactSteps(rec, iFirst, footI).filter((s) => s.liftStep < iFrom) : [];
   const spawnSettling = { settledAt: settleStep * dt, steps: early.filter((s) => s.kind === 'step').length, shuffles: early.filter((s) => s.kind === 'shuffle').length };
 
-  const contactSteps = fallStart >= 0 ? allContactSteps.filter((s) => s.liftStep < fallStart) : allContactSteps;
+  // A lift-off (and its swing and landing) that begins at or after `balanceLost` is the fall, not a step: nothing sends the foot anywhere.
+  // Only when the fall is real (pelvis below the fall fraction within FALL_AFTER_LOST of the event, outcome not recovered); otherwise
+  // nothing is excluded here and "balanceLost without a fall" fails. Step EVENTS after balanceLost stay counted (phantom).
+  const lostStep = lost ? lost.step : -1;
+  const lostFall = lostStep >= 0 && !recovered && fellStep >= 0 && fellStep <= lostStep + Math.round(CLEAN_FALL.fallAfterLost / dt);
+  const balanceLostWithoutFall = lostStep >= 0 && !lostFall && !(fellStep >= 0 && fellStep <= lostStep);
+  const contactFallStart = fallStart >= 0 ? (lostFall ? Math.min(fallStart, lostStep) : fallStart) : lostFall ? lostStep : -1;
+  // the clean-fall rule ("at least one step attempted") keeps counting lift-offs up to the pelvis fall, as before: only the step CHECKS use the earlier window
+  const attemptedContact = fallStart >= 0 ? allContactSteps.filter((s) => s.liftStep < fallStart) : allContactSteps;
+  const contactSteps = contactFallStart >= 0 ? allContactSteps.filter((s) => s.liftStep < contactFallStart) : allContactSteps;
   const duringFall = { stepEvents: stepEventsAll.length - stepEvents.length, footDownEvents: downEventsAll.length - downEvents.length, liftOffs: allContactSteps.length - contactSteps.length };
 
   // phantom / unreported steps and landing errors
@@ -533,29 +567,6 @@ export function analyseRun(rec: Recording): RunAnalysis {
   const shuffleSteps = contactSteps.filter((s) => s.kind === 'shuffle');
   const unreported = realSteps.filter((s) => !matched.has(s)).length;
 
-  // stable window
-  const hold = Math.max(1, Math.round(RECOVERY_HOLD / dt));
-  const stable = (i: number): boolean => rec.posture[i] === 'upright' && margin[i]! > 0 && comSpeed[i]! < RECOVERY_COM_SPEED && contactL[i]! > 0.5 && contactR[i]! > 0.5;
-  let recoveredStep = -1;
-  let run = 0;
-  for (let i = iLast; i < n; i++) {
-    run = stable(i) ? run + 1 : 0;
-    if (run >= hold) {
-      recoveredStep = i - hold + 1;
-      break;
-    }
-  }
-  const recovered = recoveredStep >= 0;
-
-  // fall
-  let fellStep = -1;
-  for (let i = iFirst; i < n; i++) {
-    if (pelvisAbove[i]! < CLEAN_FALL.pelvisFraction * standingPelvis) {
-      fellStep = i;
-      break;
-    }
-  }
-
   // stance over the recovery window (or the last 0.5 s when not recovered)
   const w0 = recovered ? recoveredStep : Math.max(0, n - hold);
   const w1 = recovered ? recoveredStep + hold : n;
@@ -587,7 +598,7 @@ export function analyseRun(rec: Recording): RunAnalysis {
   // outcome
   const stepsEv = stepEvents.length;
   const stepsReal = realSteps.length;
-  const attempted = Math.max(stepsEv, stepsReal + shuffleSteps.length);
+  const attempted = Math.max(stepsEv, attemptedContact.length);
   let outcome: Outcome;
   let summary: string;
   const stepsText = `${stepsEv} step${stepsEv === 1 ? '' : 's'}`;
@@ -768,6 +779,7 @@ export function analyseRun(rec: Recording): RunAnalysis {
     recoveryTime: recovered ? recoveredStep * dt - tLast : Number.NaN,
     fellAt: fellStep >= 0 ? fellStep * dt : Number.NaN,
     balanceLostAt,
+    balanceLostWithoutFall,
     balanceLostReason,
     balanceRecoveredEvents,
     stepsEvents: stepsEv,

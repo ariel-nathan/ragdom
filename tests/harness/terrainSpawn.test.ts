@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createWorld } from '../../src/world/index.js';
 import type { World } from '../../src/world/types.js';
-import { boxGround, ledgeGround, slopeGround } from '../../src/harness/scenarios/terrain.js';
+import { boxGround, ledgeGround } from '../../src/harness/scenarios/terrain.js';
 import { holdSpawnPose, spawnOnTerrain, spawnPoseOnTerrain } from '../../src/harness/scenarios/terrainSpawn.js';
 import { setBalanceImpl, startBalance } from '../../src/harness/scenarios/phase2/index.js';
 import { createFakeWorld } from './fakeWorld.js';
@@ -89,7 +89,7 @@ describe('spawn on uneven ground', () => {
       const cases: Array<[string, (w: World) => ReturnType<typeof boxGround>, number]> = [
         ['box', (w) => boxGround(w, { height: 0.1, x: [0.02, 0.6], z: [-0.6, 0.6] }), 0],
         ['ledge', (w) => ledgeGround(w, 0, 0.1), Math.PI / 2],
-        ['slope across', (w) => slopeGround(w, 10), Math.PI / 2],
+        // slope across (3 cm between the feet) is below FOLD_MIN: it is spawned level on purpose, see terrainSpawn.ts
       ];
       for (const [name, mk, heading] of cases) {
         const w = await createWorld({ seed: 1 });

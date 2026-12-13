@@ -201,6 +201,7 @@ function outcomeCheck(a: RunAnalysis, fallAllowed: boolean): Check {
 /** Judge a disturbance run: outcome, recovery time, steps, stance, motion quality. */
 export function recoveryChecks(a: RunAnalysis, o: { readonly within: number; readonly steps: readonly [number, number]; readonly fallAllowed: boolean; readonly noBalanceLost?: boolean; readonly motion?: boolean }): Check[] {
   const out: Check[] = [outcomeCheck(a, o.fallAllowed)];
+  if (Number.isFinite(a.balanceLostAt)) out.push(expectTrue('balanceLost followed by a fall (not a pretext for lift-offs)', !a.balanceLostWithoutFall));
   if (a.outcome === 'fell-unclean' || a.outcome === 'unsettled') return out; // the outcome line says what happened
   if (a.outcome === 'recovered') {
     out.push(
