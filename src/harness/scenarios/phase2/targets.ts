@@ -225,6 +225,13 @@ export const MOTION = {
  * touchdown of a step of that foot within +-downWindow (s). Phantom = a `step` event with no foot activity of that foot in the window;
  * unreported = a counted step with no `step` event in the window.
  */
+/**
+ * A lift-off that begins within this long (s) after an impulse, with no step announced before it, is knocked off by the push (in a truthful fall).
+ * The controller's first step event comes 0.067 s after an impulse (4 steps, every run at push 75/100) and its first planned lift 0.083 s,
+ * so a lift within 0.05 s cannot have been planned.
+ */
+export const KNOCK_WINDOW = 0.05;
+
 export const EVENT_MATCH = { liftBefore: 0.1, liftAfter: 0.35, downWindow: 0.1 } as const;
 
 /** Foot load share thresholds (`foot.load`, 0..1 share of the normal impulse; 0.5/0.5 when standing evenly). */

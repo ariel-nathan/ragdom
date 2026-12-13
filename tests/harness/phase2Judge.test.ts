@@ -400,7 +400,7 @@ describe('judge: classification of synthetic runs', () => {
     expect(a.unreportedSteps).toBe(0);
     expect(a.stepsEvents).toBe(0);
     expect(a.footDownUnmatched).toBe(0);
-    expect(a.duringFall).toEqual({ stepEvents: 1, footDownEvents: 1, liftOffs: 1 });
+    expect(a.duringFall).toMatchObject({ stepEvents: 1, footDownEvents: 1, liftOffs: 1, knockedOff: 0 });
   });
 
   describe('fall window from balanceLost', () => {
@@ -443,6 +443,51 @@ describe('judge: classification of synthetic runs', () => {
     it('step events after balanceLost stay counted (phantom when the foot does not move)', () => {
       const rec = withMeta(synth({ fallAt: 2.0, stillAt: 9, events: [lost(1.5), { t: 1.6, type: 'step', data: { foot: 'r', x: -0.09, z: 0.3, length: 0.3 } }] }), { ...META, J: 150 });
       expect(analyseRun(rec).phantomSteps).toBe(1);
+    });
+  });
+
+  describe('knocked off by the push', () => {
+    const lost = (t: number) => ({ t, type: 'balanceLost', data: { reason: 'x' } });
+    const stepEv = (t: number) => ({ t, type: 'step', data: { foot: 'l', x: 0.09, z: 0.3, length: 0.3 } });
+    const lift = (t0: number): Move => ({ foot: 'l', t0, t1: t0 + 0.2, dz: 0.3 });
+    const J100 = { ...META, J: 100 }; // tFirst = tLast = 1.0
+
+    it('an unannounced lift within the window of the impulse, in a truthful fall, is knocked off and not judged', () => {
+      const a = analyseRun(withMeta(synth({ fallAt: 1.6, stillAt: 9, moves: [lift(1.0)], events: [lost(1.3)] }), J100));
+      expect(a.balanceLostWithoutFall).toBe(false);
+      expect(a.duringFall.knockedOff).toBe(1);
+      expect(a.unreportedSteps).toBe(0);
+      expect(a.attemptedVoluntary).toBe(0); // the clean-fall count (attempted) still includes the thrown foot
+    });
+
+    it('a step announced before the lift began is always judged', () => {
+      const a = analyseRun(withMeta(synth({ fallAt: 1.6, stillAt: 9, moves: [lift(1.03)], events: [stepEv(0.98), lost(1.4)] }), J100));
+      expect(a.duringFall.knockedOff).toBe(0);
+      expect(a.stepsContacts).toBe(1);
+    });
+
+    it('an event that arrives after the foot was already thrown off is adopted: not phantom, not a landing error', () => {
+      const a = analyseRun(withMeta(synth({ fallAt: 1.6, stillAt: 9, moves: [lift(1.0)], events: [stepEv(1.067), lost(1.4)] }), J100));
+      expect(a.duringFall.knockedOff).toBe(1);
+      expect(a.duringFall.knockedEvents).toBe(1);
+      expect(a.phantomSteps).toBe(0);
+      expect(a.landingErrors).toEqual([]);
+    });
+
+    it('a lift after the window is judged', () => {
+      const a = analyseRun(withMeta(synth({ fallAt: 1.6, stillAt: 9, moves: [lift(1.15)], events: [lost(1.4)] }), J100));
+      expect(a.duringFall.knockedOff).toBe(0);
+      expect(a.unreportedSteps).toBe(1);
+    });
+
+    it('in a run that recovers, or when balanceLost is no fall, nothing is knocked off', () => {
+      const rec = analyseRun(withMeta(synth({ stillAt: 2.5, moves: [lift(1.0)] }), J100));
+      expect(rec.duringFall.knockedOff).toBe(0);
+      expect(rec.unreportedSteps).toBe(1);
+      const noFall = analyseRun(withMeta(synth({ stillAt: 9, moves: [lift(1.0)], events: [lost(1.3)] }), J100));
+      expect(noFall.balanceLostWithoutFall).toBe(true);
+      expect(noFall.duringFall.knockedOff).toBe(0);
+      expect(noFall.unreportedSteps).toBe(1);
     });
   });
 
