@@ -220,6 +220,10 @@ export const BALANCE_B_TUNING = {
   // ... and the ground under the sole centre within tdOver m of the lowest sole corner (a sole resting on a lip with its centre over a
   // drop is not a landing)
   tdOver: 0.04,
+  // pelvis reach assist (swing): the pelvis pitches forward by reachPitch rad per m that the landing point lies more than reachB0 m behind
+  // the pelvis (at most reachMax rad; the hip's 25 deg extension limit otherwise caps a backward step), ramped in over the first
+  // reachRamp of the swing; reachYaw does the same for lateral steps, yawing the pelvis to bring the swing hip toward the target; 0 = off
+  reachPitch: 0, reachYaw: 0, reachB0: 0.15, reachMax: 0.3, reachRamp: 0.3,
   // liftN > 0: swing lift-off height profile 1 - (1 - u)^liftN up to the peak (default shape is liftN 4: the foot leaves at full speed
   // and decelerates at 12 h / T^2, whose reaction unloads the stance sole; 2 = constant deceleration 2 h / T^2, same peak time)
   liftN: 0,
@@ -1882,11 +1886,28 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
 
   function computeQdes(): void {
     // pelvis: heading yaw, tilted by half the lean
-    const ax = leanOut[0]! * 0.5, az = leanOut[1]! * 0.5;
+    let ax = leanOut[0]! * 0.5, az = leanOut[1]! * 0.5;
+    let yawAdd = 0;
+    if ((BALANCE_B_TUNING.reachPitch > 0 || BALANCE_B_TUNING.reachYaw > 0) && v.mode === MODE_SWING && v.swingHold === 0) {
+      const T = BALANCE_B_TUNING, fx = hfx(), fz = hfz();
+      const dx = swingTarget[0]! - P[0]!, dz = swingTarget[2]! - P[2]!;
+      const ramp = smooth01(v.swingT / Math.max(1e-3, v.swingDur * T.reachRamp));
+      const back = -(dx * fx + dz * fz);
+      if (T.reachPitch > 0 && back > T.reachB0) {
+        const p = Math.min(T.reachMax, T.reachPitch * (back - T.reachB0)) * ramp;
+        ax += fx * p; az += fz * p;
+      }
+      if (T.reachYaw > 0) {
+        // lateral offset of the target beyond the swing hip's side (positive = outward); yaw so the swing hip leads toward it
+        const lat = dx * fz - dz * fx, side = v.swingSide === 0 ? 1 : -1;
+        const out = lat * side - T.reachB0;
+        if (out > 0) yawAdd = -side * Math.min(T.reachMax, T.reachYaw * out) * ramp;
+      }
+    }
     const ang = Math.sqrt(ax * ax + az * az);
     let tx = 0, tz = 0, tw = 1;
     if (ang > 1e-9) { const s = Math.sin(ang / 2) / ang; tx = az * s; tz = -ax * s; tw = Math.cos(ang / 2); }
-    const hy = Math.sin(v.heading / 2), hw = Math.cos(v.heading / 2);
+    const hy = Math.sin((v.heading + yawAdd) / 2), hw = Math.cos((v.heading + yawAdd) / 2);
     Qdes[0] = tx * hw - tz * hy;
     Qdes[1] = tw * hy;
     Qdes[2] = tx * hy + tz * hw;
