@@ -124,7 +124,7 @@ import { ARM_DOFS, ArmSolver } from '../ik/armSolver.js';
 import { defineBehaviour } from '../params.js';
 import { clampJointInto } from '../poseKernels.js';
 import { conjInto, mulInto } from '../quat.js';
-import { KIND_HINGE, rigCache } from '../rigCache.js';
+import { KIND_HINGE, rigCache, type RigCache } from '../rigCache.js';
 import { TONE_MAX, type BehaviourContext } from '../types.js';
 import { addJointDofs, hingeD, normalize32, rateLimitJoint, shoulderD, trackDof, upperJoints } from './upperBody.js';
 
@@ -156,8 +156,21 @@ const CORR_DEADBAND = 0.01;
 const LEG_HOLD_DIST = 0.012;
 /** How deep (m) the pressing hand may sink into the skin before the correction draws it back. */
 const SINK = 0.004;
+/**
+ * Hold on a blocked press: a hand on the skin of its target (within HOLD_BAND of the contact centre along the
+ * normal) whose command runs more than HOLD_GAP past it is pressing against a rigid part, not sagging. Winding the
+ * correction further in only stores force that later slips (stick-slip round the site); instead the correction
+ * stops pulling along the normal, slides the hand along the surface toward the site, and eases its press into
+ * the part down to HOLD_PUSH (at HOLD_EASE /s).
+ */
+const HOLD_GAP = 0.03;
+const HOLD_BAND = 0.006;
+const HOLD_PUSH = 0.005;
+const HOLD_EASE = 3;
 /** Stability margin (m) at which a standing reach stops leaning / slows to its minimum, and the band above it where it gives way gradually. */
 const STAB_MIN = 0.02, STAB_BAND = 0.035;
+/** Leg cooperation: cost (per m) of the contact point or the ankle lying out past the reaching shoulder. */
+const LEG_MEDIAL_K = 1;
 const ROUTE_R = 0.3;
 
 /** Torso + head keep-out in chest rest space, inflated by the hand radius. */
@@ -176,6 +189,72 @@ function segmentBlocked(ax: number, ay: number, az: number, bx: number, by: numb
     if (insideKeepOut(ax + (bx - ax) * t, ay + (by - ay) * t, az + (bz - az) * t)) return true;
   }
   return false;
+}
+
+/**
+ * Trunk assistance target for hand h (the closure 'trunkTarget' in armReach): the rotation (about the lowest pivot
+ * pj, in its parent's rest axes) that brings the rest shoulder sj within 85 % of the arm's length of the contact
+ * centre CW (95 % on the feet, loaded), forward flexion first for targets below the pelvis. Writes the target
+ * rotation vector into TR[2], TR[5], TR[8]. At module level, not a per-instance closure: a reach started after an
+ * earlier one ran its copy of a closure unoptimized (the first instance's compiled code is tied to its context),
+ * boxing every number (~0.6 kB per update) until it tiered up again, ~25k updates later.
+ */
+function trunkTargetInto(
+  rig: RigInfo, states: Float32Array | Float64Array, cache: RigCache, params: { readonly trunk: number }, TR: Float64Array, W: Float64Array,
+  W_30_33: Float64Array, CW: Float64Array, armLen: readonly number[], h: number, pivots: number, pivotParent: number, pj: number, sj: number, loaded: boolean,
+): void {
+  TR[2] = 0; TR[5] = 0; TR[8] = 0;
+  if (pivots === 0 || params.trunk <= 0 || pivotParent < 0) return;
+  const an = cache.anchor;
+  // contact centre in the pivot parent's rest space
+  worldToPartRest(rig, states, pivotParent, CW, W_30_33);
+  const ax = an[3 * sj]! - an[3 * pj]!, ay = an[3 * sj + 1]! - an[3 * pj + 1]!, az = an[3 * sj + 2]! - an[3 * pj + 2]!;
+  const bx = W[30]! - an[3 * pj]!, by = W[31]! - an[3 * pj + 1]!, bz = W[32]! - an[3 * pj + 2]!;
+  const a = Math.sqrt(ax * ax + ay * ay + az * az), b = Math.sqrt(bx * bx + by * by + bz * bz);
+  if (a < 1e-6 || b < 1e-6) return;
+  // on the feet the arm extends further before the trunk leans (a forward lean moves the
+  // centre of mass toward the edge of the feet): 95 % of the arm's length, else 85 %
+  const D = (loaded ? 0.95 : 0.85) * armLen[h]!;
+  const d0 = Math.sqrt((ax - bx) ** 2 + (ay - by) ** 2 + (az - bz) ** 2);
+  if (d0 <= D) return;
+  // the upper pivot turns the shoulder on a shorter radius: a little extra angle
+  const gain = (pivots === 2 ? 1.15 : 1) * params.trunk;
+  let fl = 0, ax2 = ax, ay2 = ay, az2 = az;
+  if (pivots === 2 && by < 0) {
+    // a target below the pelvis: bend forward first (the spine's large range; a person
+    // reaching to the knee folds forward): the flexion (−20..80°) that brings the shoulder
+    // within reach for the least bend, 8 cm of shortfall per rad of bend; lateral bend and
+    // twist only finish what flexion cannot
+    let bestS = d0 - D;
+    for (let k = -10; k <= 40; k++) {
+      const t = 2 * k * DEG, c = Math.cos(t), sn = Math.sin(t);
+      const y2 = ay * c - az * sn, z2 = ay * sn + az * c;
+      const dd = Math.sqrt((ax - bx) ** 2 + (y2 - by) ** 2 + (z2 - bz) ** 2);
+      const sc = (dd > D ? dd - D : 0) + 0.08 * Math.abs(t);
+      if (sc < bestS) { bestS = sc; fl = t; }
+    }
+    const c = Math.cos(fl), sn = Math.sin(fl);
+    ay2 = ay * c - az * sn; az2 = ay * sn + az * c;
+    fl *= gain;
+    if (fl > 80 * DEG) fl = 80 * DEG;
+  }
+  TR[2] = fl; TR[5] = 0; TR[8] = 0;
+  const d1 = Math.sqrt((ax2 - bx) ** 2 + (ay2 - by) ** 2 + (az2 - bz) ** 2);
+  if (d1 <= D) return;
+  let cphi = (ax2 * bx + ay2 * by + az2 * bz) / (a * b);
+  cphi = cphi > 1 ? 1 : cphi < -1 ? -1 : cphi;
+  const phi = Math.acos(cphi);
+  let cn = (a * a + b * b - D * D) / (2 * a * b);
+  cn = cn > 1 ? 1 : cn < -1 ? -1 : cn;
+  let th = phi - Math.acos(cn);
+  if (th <= 0) return;
+  th *= gain;
+  if (th > 80 * DEG - Math.abs(fl)) th = Math.max(0, 80 * DEG - Math.abs(fl));
+  let nx = ay2 * bz - az2 * by, ny = az2 * bx - ax2 * bz, nz = ax2 * by - ay2 * bx;
+  const nl = Math.sqrt(nx * nx + ny * ny + nz * nz);
+  if (nl < 1e-9) return;
+  nx /= nl; ny /= nl; nz /= nl;
+  TR[2] = fl + nx * th; TR[5] = ny * th; TR[8] = nz * th;
 }
 
 export const armReach = defineBehaviour({
@@ -297,7 +376,8 @@ export const armReach = defineBehaviour({
     // scalars: 0 planTime, 1 duration
     // 2 time the target arm started to come forward
     // 3 restart cost scratch, 4 stability gain (1 = free, 0 = the balance margin is used up)
-    const SC = Float64Array.of(0, 0, 0, 0, 1);
+    // 5 lean ramp: the path progress the trunk has reached (kept over a re-plan)
+    const SC = Float64Array.of(0, 0, 0, 0, 1, 0);
     const VT = 100 * DEG, AT = 1200 * DEG, VL = 90 * DEG, AL = 900 * DEG;
     // the other arm, when it is the target, is brought forward to meet the reaching hand
     // (as people do): shoulder flexion, adduction, internal rotation, elbow flexion (rad)
@@ -363,7 +443,7 @@ export const armReach = defineBehaviour({
       // only a change of WHAT is reached (target kind, site, part, hand, approach) replans; moving
       // the point / offset just moves the live end of the current path (graceful moving targets)
       const key = params.target + '|' + params.site + '|' + params.part + '|' + params.hand + '|' + params.approach;
-      if (key !== lastKey) { lastKey = key; needPlan = true; legsPlanned = false; autoPrefer = -1; replans = 0; declined = false; }
+      if (key !== lastKey) { lastKey = key; needPlan = true; legsPlanned = false; autoPrefer = -1; replans = 0; declined = false; SC[5] = 0; }
       const site = params.target === 'part' && params.site !== '' ? BODY_SITES[params.site] : undefined;
       if (params.target === 'part' && params.site !== '' && !site) throw new RangeError(`armReach: unknown site '${params.site}'`);
       const partName = site ? site.part : params.part;
@@ -636,58 +716,8 @@ export const armReach = defineBehaviour({
     const trunkTarget = (ctx: BehaviourContext, h: number): void => {
       TR[2] = 0; TR[5] = 0; TR[8] = 0;
       if (pivots === 0 || params.trunk <= 0 || pivotParent < 0) return;
-      const pj = pivots === 2 ? UJ.lumbar : UJ.thoracic;
-      const sj = JOINTS[4 * h + 1]!;
-      const an = cache.anchor;
-      // contact centre in the pivot parent's rest space
-      worldToPartRest(rig, ctx.sensors.states, pivotParent, CW, W_30_33);
-      const ax = an[3 * sj]! - an[3 * pj]!, ay = an[3 * sj + 1]! - an[3 * pj + 1]!, az = an[3 * sj + 2]! - an[3 * pj + 2]!;
-      const bx = W[30]! - an[3 * pj]!, by = W[31]! - an[3 * pj + 1]!, bz = W[32]! - an[3 * pj + 2]!;
-      const a = Math.sqrt(ax * ax + ay * ay + az * az), b = Math.sqrt(bx * bx + by * by + bz * bz);
-      if (a < 1e-6 || b < 1e-6) return;
-      // on the feet the arm extends further before the trunk leans (a forward lean moves the
-      // centre of mass toward the edge of the feet): 95 % of the arm's length, else 85 %
-      const D = (legLoaded(ctx, 0) || legLoaded(ctx, 1) ? 0.95 : 0.85) * armLen[h]!;
-      const d0 = Math.sqrt((ax - bx) ** 2 + (ay - by) ** 2 + (az - bz) ** 2);
-      if (d0 <= D) return;
-      // the upper pivot turns the shoulder on a shorter radius: a little extra angle
-      const gain = (pivots === 2 ? 1.15 : 1) * params.trunk;
-      let fl = 0, ax2 = ax, ay2 = ay, az2 = az;
-      if (pivots === 2 && by < 0) {
-        // a target below the pelvis: bend forward first (the spine's large range; a person
-        // reaching to the knee folds forward): the flexion (−20..80°) that brings the shoulder
-        // within reach for the least bend, 8 cm of shortfall per rad of bend; lateral bend and
-        // twist only finish what flexion cannot
-        let bestS = d0 - D;
-        for (let k = -10; k <= 40; k++) {
-          const t = 2 * k * DEG, c = Math.cos(t), sn = Math.sin(t);
-          const y2 = ay * c - az * sn, z2 = ay * sn + az * c;
-          const dd = Math.sqrt((ax - bx) ** 2 + (y2 - by) ** 2 + (z2 - bz) ** 2);
-          const sc = (dd > D ? dd - D : 0) + 0.08 * Math.abs(t);
-          if (sc < bestS) { bestS = sc; fl = t; }
-        }
-        const c = Math.cos(fl), sn = Math.sin(fl);
-        ay2 = ay * c - az * sn; az2 = ay * sn + az * c;
-        fl *= gain;
-        if (fl > 80 * DEG) fl = 80 * DEG;
-      }
-      TR[2] = fl; TR[5] = 0; TR[8] = 0;
-      const d1 = Math.sqrt((ax2 - bx) ** 2 + (ay2 - by) ** 2 + (az2 - bz) ** 2);
-      if (d1 <= D) return;
-      let cphi = (ax2 * bx + ay2 * by + az2 * bz) / (a * b);
-      cphi = cphi > 1 ? 1 : cphi < -1 ? -1 : cphi;
-      const phi = Math.acos(cphi);
-      let cn = (a * a + b * b - D * D) / (2 * a * b);
-      cn = cn > 1 ? 1 : cn < -1 ? -1 : cn;
-      let th = phi - Math.acos(cn);
-      if (th <= 0) return;
-      th *= gain;
-      if (th > 80 * DEG - Math.abs(fl)) th = Math.max(0, 80 * DEG - Math.abs(fl));
-      let nx = ay2 * bz - az2 * by, ny = az2 * bx - ax2 * bz, nz = ax2 * by - ay2 * bx;
-      const nl = Math.sqrt(nx * nx + ny * ny + nz * nz);
-      if (nl < 1e-9) return;
-      nx /= nl; ny /= nl; nz /= nl;
-      TR[2] = fl + nx * th; TR[5] = ny * th; TR[8] = nz * th;
+      trunkTargetInto(rig, ctx.sensors.states, cache, params, TR, W, W_30_33, CW, armLen, h, pivots, pivotParent,
+        pivots === 2 ? UJ.lumbar : UJ.thoracic, JOINTS[4 * h + 1]!, legLoaded(ctx, 0) || legLoaded(ctx, 1));
     };
 
     /** Apply rotation vector (TR values) × share on spine joint j, additive on below, clamped. */
@@ -798,6 +828,13 @@ export const armReach = defineBehaviour({
               if (hamstring > 0) cost += 0.004 * hamstring;
               if (kneeIn) cost += 0.2;
               if (fy > TORSO_Y0 && fx > -TORSO_X && fx < TORSO_X && fz < TORSO_Z + 0.06 && fz > -TORSO_Z - 0.06) cost += 0.2;
+              {
+                // the leg stays medial to the arm: a foot or shin swung out past the shoulder (hip rotation
+                // with a bent knee) puts the knee and shin across the arm's way down to it
+                const sgn = shx >= 0 ? 1 : -1;
+                const ex1 = sgn * (cx - shx), ex2 = sgn * (fx - shx);
+                cost += LEG_MEDIAL_K * ((ex1 > 0 ? ex1 : 0) + (ex2 > 0 ? ex2 : 0));
+              }
               if (fl === 0 && ab === 0 && ro === 0 && i === 0) zero = cost;
               cost += 0.01 * (Math.abs(fl) + ab + Math.abs(ro) + 10 * i) * DEG;
               if (cost < best) { best = cost; bF = fl; bA = ab; bR = ro; bK = 10 * i; }
@@ -996,7 +1033,7 @@ export const armReach = defineBehaviour({
 
     return {
       onStart(ctx) {
-        TR.fill(0); LG.fill(0); assistSent = false; legsPlanned = false; legsOn = false; autoPrefer = -1; replans = 0; declined = false; SC[4] = 1;
+        TR.fill(0); LG.fill(0); assistSent = false; legsPlanned = false; legsOn = false; autoPrefer = -1; replans = 0; declined = false; SC[4] = 1; SC[5] = 0;
         SC[2] = ctx.elapsed;
       },
       onParams() {
@@ -1132,7 +1169,10 @@ export const armReach = defineBehaviour({
           if (!trunkDone) {
             trunkDone = true;
             trunkTarget(ctx, h);
-            const tg = u * SC[4]!;
+            // the lean ramps in with the path; a re-plan of the same target restarts the hand's path, not
+            // the lean (unbending and bending again at the knee threw a standing body off its feet)
+            if (u > SC[5]!) SC[5] = u;
+            const tg = SC[5]! * SC[4]!;
             TR[2] = TR[2]! * tg; TR[5] = TR[5]! * tg; TR[8] = TR[8]! * tg;
             trackDof(TR, 0, dt, 8, VT, AT); trackDof(TR, 1, dt, 8, VT, AT); trackDof(TR, 2, dt, 8, VT, AT);
             if (pivots === 2) { applyTrunk(ctx, UJ.lumbar, 0.55); applyTrunk(ctx, UJ.thoracic, 0.45); }
@@ -1202,6 +1242,7 @@ export const armReach = defineBehaviour({
           const dist = Math.sqrt(ex * ex + ey * ey + ez * ez);
           // anti-windup: a hand far from its own command is blocked (contact, collision), not sagging
           const gap = Math.sqrt((res.hand[0]! - W[8]!) ** 2 + (res.hand[1]! - W[9]!) ** 2 + (res.hand[2]! - W[10]!) ** 2);
+          let held = false;
           if (gap > 0.07) {
             const leak = 1 - 2 * dt;
             corr[3 * h] = corr[3 * h]! * leak; corr[3 * h + 1] = corr[3 * h + 1]! * leak; corr[3 * h + 2] = corr[3 * h + 2]! * leak;
@@ -1212,6 +1253,12 @@ export const armReach = defineBehaviour({
               // surface (outside) is still pulled in, and one sunk deeper is drawn back to it
               const en = ex * NR[0]! + ey * NR[1]! + ez * NR[2]!;
               if (en > 0) { const k = en > SINK ? SINK : en; ex -= k * NR[0]!; ey -= k * NR[1]!; ez -= k * NR[2]!; }
+              else if (en > -HOLD_BAND && gap > HOLD_GAP) {
+                // on the skin and blocked (the command is well past the hand): pushing harder only winds
+                // up and then slips; the hand slides along the surface toward the site instead
+                held = true;
+                ex -= en * NR[0]!; ey -= en * NR[1]!; ez -= en * NR[2]!;
+              }
             }
             // dead band: within CORR_DEADBAND of the site the hand is not pushed on (a pressed hand
             // sticks and then slips; integrating that last bit winds up and hunts round the site)
@@ -1221,6 +1268,11 @@ export const armReach = defineBehaviour({
             let cx = corr[3 * h]! + k * ex, cy = corr[3 * h + 1]! + k * ey, cz = corr[3 * h + 2]! + k * ez;
             const cl2 = Math.sqrt(cx * cx + cy * cy + cz * cz);
             if (cl2 > 0.08) { cx *= 0.08 / cl2; cy *= 0.08 / cl2; cz *= 0.08 / cl2; }
+            if (held) {
+              // hold budget: the press into the target eases back toward HOLD_PUSH
+              const cn = cx * NR[0]! + cy * NR[1]! + cz * NR[2]!;
+              if (cn < -HOLD_PUSH) { const k = (cn + HOLD_PUSH) * HOLD_EASE * dt; cx -= k * NR[0]!; cy -= k * NR[1]!; cz -= k * NR[2]!; }
+            }
             corr[3 * h] = cx; corr[3 * h + 1] = cy; corr[3 * h + 2] = cz;
           }
           if (legsOn && !legHeld && tau >= 1 && dist < LEG_HOLD_DIST) {

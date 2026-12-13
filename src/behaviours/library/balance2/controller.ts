@@ -248,6 +248,9 @@ export const BALANCE_B_TUNING = {
   // (round 7, off: rough-push pass 9 -> 7 (flatR 0.05) / 3 (0.08) of 40, recovered 24 -> 23)
   flat: 0, flatPatch: 0.06, flatTol: 0.015, flatR: 0.05, flatGain: 0.01,
   recShift: 0, recShiftLoad: 0.6, recShiftMax: 0.06,
+  // downShift: a step whose foot stands higher than the stance foot by more than fpTol (the trailing step down) and
+  // still carries more than recShiftLoad waits up to downShiftMax s for the load to move onto the lower foot
+  downShift: 0, downShiftMax: 0.3,
   trailGo: 0, trailLoad: 0.1, trailAct: 0.03, trailWin: 0.3, trailOut: 0.02, trailV: 0.6,
   // external acceleration observer for the planner: on/off, filter time (s), dead band and limit (m/s²)
   // (round 6, off: every variant tried loses badly, e.g. objective PASS 223 -> 113; shove unchanged)
@@ -255,10 +258,30 @@ export const BALANCE_B_TUNING = {
   // swing ground profile (sampleProfile): on/off and the sole clearance kept over the ground under the path (m)
   // (round 6: ledge pass 0 -> 6, recovered 0 -> 10 of 10; ungated it cost rough-push recovered 24 -> 15)
   profile: 1, profClear: 0.05, profMin: 0.08,
+  // profSole: the ground under the swing path counts the sole's extent, profSole m behind and ahead of the foot
+  // centre (the heel of a step down catches the lip otherwise)
+  profSole: 0,
+  fp: 0, fpShort: 0, fpTol: 0.03, fpHalfL: 0.13, fpHalfW: 0.045, fpStep: 0.02, fpMax: 0.3,
+  // fpPlane: the footprint test measures the departure from one plane (diagonals and centre) instead of the spread
+  // (a slope is one plane); fpClear: clearance added to the footprint's half sizes, the landing-error scale (flat
+  // ground p90 of the final-target error 0.07-0.08 m)
+  fpPlane: 0, fpClear: 0,
+  // fpCap: the foothold at an edge is chosen by capturability with the step-down time included: for each one-level
+  // footprint along the step direction, touchdown = flat swing time left + descTime(drop to its ground); the capture
+  // point is propagated to that time; the footprint within fpCapTol of it nearest the planned target wins, otherwise
+  // the one with the smallest residual
+  fpCap: 0, fpCapTol: 0.08, fpLat: 0, fpEdge: 0.08,
+  // dhSwing: the swing's duration includes the time the body needs to come down to the target's ground
+  // (descTime, stand-in 2*sqrt(dh/descA) until the execution side's descent-time model lands); the planner's
+  // touchdown time during the swing follows it
+  dhSwing: 0, dhDead: 0.02,
   ikReach: 0, ikReachTol: 0.05, ikGate: 0, ikGateRes: 0.3,
   // not capturable (plan.notCapturable): plan the step with the accurate reach table (REACH_TABLE_ACC)
   // (ncScale: on that table; at push 100 the falling body lands its first step at about half the accurate reach)
   ncAcc: 1, ncScale: 0.55,
+  // closeSet: a stance that needs a closing step closes once the body is settled: COM speed below closeSetV with the
+  // capture point more than closeSetM inside the support for closeSetT s (then one closing step, weight shifted first)
+  closeSet: 0, closeSetV: 0.15, closeSetM: 0.03, closeSetT: 0.3,
   closeEarly: 0.03, closeOff: 0.03, // (round 8, level ground only: push 30 pass 70 -> 80, push 75 7 -> 18; on slopes it cost slope-up pass) closeOff: closeOff: s off the ground (0 = off)
   // planner capturability test: longest step sequence (0 = off); see planner.ts and BalanceBDebug.notCapturable
   // capMargin (m): notCapturable only beyond this residual (push 60-75 recoveries miss by <= 1.1 m in the model, falls at
@@ -412,7 +435,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     startYaw: 0.5, targetYaw: 0.5, heading: 0.5, omega: 3.2, groundY: 0.5, weakness: 1.5,
     desperation: 0.5, legDecay: 1.5, giveTimer: -0.5, staggerT: 0.5, calmT: 0.5, lastLand: -10.5, failT: 0.5, bothOff: 0.5, bodyT: 0.5,
     time: 0.5, dt: 0.016, recoverySteps: 0, totalSteps: 0, closeSteps: 0, marginNow: 0.5, marginPred: 0.5, speed: 0.5,
-    shortfall: 0.5, notCapturable: 0, capSteps: 0, capResidual: 0.5, pelvisCmdY: 0.9, pelvisPoseY: 0.9, dropV: 0.5, dropVs: 0.5, resPrev: 0.5, resRun: 0, mgPrev: 0.5, mgRun: 0, descY: 0.9, descV: 0.5, descAcc: 0.5, descOn: false, ffSum: 0.5, refGlide: 0.5, lastFoot: -1, calmLand: false, refHold: false, pickFoot: -1, pickT: 0.5, settleHold: false, fixed: false, ncLanded: false, ncRun: 0, ncConfirmed: 0, thrown: 0, thrownFoot: -1, anchored: false, swingN: 0,
+    shortfall: 0.5, notCapturable: 0, capSteps: 0, capResidual: 0.5, pelvisCmdY: 0.9, pelvisPoseY: 0.9, dropV: 0.5, dropVs: 0.5, resPrev: 0.5, resRun: 0, mgPrev: 0.5, mgRun: 0, descY: 0.9, descV: 0.5, descAcc: 0.5, descOn: false, ffSum: 0.5, refGlide: 0.5, lastFoot: -1, calmLand: false, refHold: false, pickFoot: -1, pickT: 0.5, settleHold: false, fixed: false, ncLanded: false, ncRun: 0, ncConfirmed: 0, thrown: 0, thrownFoot: -1, anchored: false, swingN: 0, swingFlat: 0.5, setT: 0,
     marginReal: 0.5, realT: 0.5, copClamp: 0.5, extConf: 0.5, dsT: 0.5, efOn: 0.5, efSus: 0.5, efLast: -10.5,
   };
   // (the 0.5 literals above only give V8 a double field representation; real initial values here)
@@ -450,6 +473,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   const tmpRect = makeRect(footHX, footHZ);
   const P = new Float64Array(3), Q = new Float64Array(4);
   const com = new Float64Array(3), vel = new Float64Array(3);
+  const capP = new Float64Array(2);
   const xiP = new Float64Array(2), xiDot = new Float64Array(2), xiPrev = new Float64Array(2);
   const xi = new Float64Array(2), xiRef = new Float64Array(2), copDes = new Float64Array(2);
   const swingStart = new Float64Array(3), swingTarget = new Float64Array(3), swingNormal = Float64Array.of(0, 1, 0);
@@ -935,6 +959,119 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     flatOff[0] = bx; flatOff[1] = bz;
   }
 
+  /**
+   * Footprint test (fp): spread (max - min, m) of the ground under the sole footprint centred at (x, z) at heading yaw:
+   * the 4 corners and the centre (Infinity on a miss). Reused for ledges, stairs and rough ground.
+   */
+  function footprintSpread(ctx: BehaviourContext, x: number, z: number, yaw: number): number {
+    const T = BALANCE_B_TUNING, fx = Math.sin(yaw), fz = Math.cos(yaw), hl = T.fpHalfL + T.fpClear, hw = T.fpHalfW + T.fpClear;
+    let lo = Infinity, hi = -Infinity, y0 = 0, d1 = 0, d2 = 0;
+    for (let i = 0; i < 5; i++) {
+      const a = i === 0 ? 0 : i < 3 ? hl : -hl, b = i === 0 ? 0 : i % 2 === 1 ? hw : -hw;
+      const y = groundAt(ctx, x + fx * a + fz * b, z + fz * a - fx * b);
+      if (!Number.isFinite(y)) return Infinity;
+      if (y < lo) lo = y; if (y > hi) hi = y;
+      if (i === 0) y0 = y; else if (i === 1 || i === 4) d1 += y; else d2 += y;
+    }
+    // (fpPlane: on one plane both diagonals' means equal the centre)
+    return T.fpPlane > 0 ? 0.5 * Math.max(Math.abs(d1 - 2 * y0), Math.abs(d2 - 2 * y0)) : hi - lo;
+  }
+
+  /** Time the body needs to come down dh (m): stand-in 2*sqrt(dh/descA) for the execution side's descent model. */
+  function descTime(dh: number): number {
+    const a = BALANCE_B_TUNING.descA;
+    // (dhDead: a drop within the ground-height measurement noise does not count)
+    return a > 0 && dh > BALANCE_B_TUNING.dhDead ? 2 * Math.sqrt(dh / a) : 0;
+  }
+
+  /**
+   * Capture residual of a landing at (x, z) on ground height gy: the capture point propagated (centre of pressure held
+   * on the stance sole as close to it as the sole allows) to touchdown, which is the flat swing time left plus the
+   * time to come down to gy; residual = its distance from (x, z) beyond fpCapTol.
+   */
+  function capCop(): void {
+    const st = 1 - v.swingSide, fx = hfx(), fz = hfz();
+    const sx = footPos[3 * st]!, sz = footPos[3 * st + 2]!;
+    let lon = (xiP[0]! - sx) * fx + (xiP[1]! - sz) * fz, lat = (xiP[0]! - sx) * fz - (xiP[1]! - sz) * fx;
+    lon = Math.min(Math.max(lon, -0.08), 0.1); lat = Math.min(Math.max(lat, -0.03), 0.03);
+    capP[0] = sx + fx * lon + fz * lat; capP[1] = sz + fz * lon - fx * lat;
+  }
+
+  function capResidualAt(x: number, z: number, gy: number, px0: number, pz0: number): number {
+    const st = 1 - v.swingSide, px = capP[0]!, pz = capP[1]!;
+    // the planner's flat target (px0, pz0) is the capture point at the flat touchdown time (with its overshoot); the
+    // step-down time grows it about the centre of pressure by exp(omega * descTime)
+    const e = Math.exp(v.omega * descTime(groundH[st]! - gy));
+    const ex = px + (px0 - px) * e - x, ez = pz + (pz0 - pz) * e - z;
+    return Math.max(0, Math.sqrt(ex * ex + ez * ez) - BALANCE_B_TUNING.fpCapTol);
+  }
+
+  /**
+   * Foothold at an edge (fp > 0): when the planned footprint does not lie on one level (spread above fpTol), the target
+   * moves along the step direction to the nearest footprint that does: beyond the lip (onto the lower level, which the
+   * supported descent lowers the body for) when that stays within maxStepLength of the stance foot, otherwise short of
+   * it. Changes swingTarget x, z; the step event and any retarget carry the moved target.
+   */
+  function footholdFix(ctx: BehaviourContext): void {
+    const T = BALANCE_B_TUNING;
+    if (T.fp <= 0 || v.voluntary) return;
+    const x = swingTarget[0]!, z = swingTarget[2]!, yaw = v.targetYaw;
+    const st = 1 - v.swingSide, sx = footPos[3 * st]!, sz = footPos[3 * st + 2]!;
+    const ok0 = footprintSpread(ctx, x, z, yaw) <= T.fpTol;
+    // (fpCap: a one-level target with a step down is also checked: it lands later, the capture point is further)
+    // (fpEdge: a one-level target is checked only below a real step down, not a slope)
+    if (ok0 && (T.fpCap <= 0 || !(groundH[st]! - groundAt(ctx, x, z) > T.fpEdge))) return;
+    let dx = x - swingStart[0]!, dz = z - swingStart[2]!;
+    // (fpCap 3: along the ray from the stance centre of pressure through the planned target, on which the capture
+    // point grown by the step-down time lies)
+    if (T.fpCap >= 3) { capCop(); dx = x - capP[0]!; dz = z - capP[1]!; }
+    const d = Math.sqrt(dx * dx + dz * dz);
+    if (d < 1e-3) { dx = Math.sin(yaw); dz = Math.cos(yaw); } else { dx /= d; dz /= d; }
+    if (T.fpCap > 0) {
+      capCop();
+      // nearest first, both ways; the first footprint that captures ends the search
+      let bs = 0, br = Infinity;
+      for (let i = 0; i <= 2 * Math.round(T.fpMax / T.fpStep); i++) {
+        const s = (i & 1 ? -1 : 1) * Math.ceil(i / 2) * T.fpStep;
+        if (i > 0 && (i & 1) === 0 && s === 0) continue;
+        const cx = x + dx * s, cz = z + dz * s;
+        if (Math.hypot(cx - sx, cz - sz) > params.maxStepLength) continue;
+        if (!(s === 0 ? ok0 : footprintSpread(ctx, cx, cz, yaw) <= T.fpTol)) continue;
+        const gy = groundAt(ctx, cx, cz);
+        if (!Number.isFinite(gy)) continue;
+        const r = capResidualAt(cx, cz, gy, x, z);
+        // (fpCap 2: when nothing captures, the step that leaves the next one feasible: a footprint short of a step
+        // down leaves the same edge ahead with more speed, so it is taken only when it captures)
+        if (T.fpCap >= 2 && r > 0 && groundH[st]! - gy < T.fpTol && groundH[st]! - groundAt(ctx, x + dx * T.fpMax, z + dz * T.fpMax) > T.fpTol) continue;
+        if (r < br - 1e-4) { br = r; bs = s; }
+        if (r === 0) break;
+      }
+      if (br < Infinity) {
+        swingTarget[0] = x + dx * bs; swingTarget[2] = z + dz * bs;
+        // (fpLat: the planner's across overshoot grows with the capture point over the step-down time)
+        if (T.fpLat > 0) {
+          const gy = groundAt(ctx, swingTarget[0]!, swingTarget[2]!);
+          const g = Number.isFinite(gy) ? Math.exp(v.omega * descTime(groundH[st]! - gy)) - 1 : 0;
+          if (g > 0) {
+            const sg = v.swingSide === 0 ? 1 : -1, lx = hfz() * sg, lz = -hfx() * sg, m = T.fpLat * T.overLat * g;
+            if (footprintSpread(ctx, swingTarget[0]! + lx * m, swingTarget[2]! + lz * m, yaw) <= T.fpTol) { swingTarget[0] = swingTarget[0]! + lx * m; swingTarget[2] = swingTarget[2]! + lz * m; }
+          }
+        }
+      }
+      return;
+    }
+    let fwd = NaN, back = NaN;
+    for (let s = T.fpStep; s <= T.fpMax + 1e-9; s += T.fpStep) {
+      if (Number.isNaN(fwd) && footprintSpread(ctx, x + dx * s, z + dz * s, yaw) <= T.fpTol) fwd = s;
+      if (Number.isNaN(back) && footprintSpread(ctx, x - dx * s, z - dz * s, yaw) <= T.fpTol) back = s;
+      if (!Number.isNaN(fwd) && !Number.isNaN(back)) break;
+    }
+    // (fpShort: short of the lip whenever that footprint exists, beyond it only otherwise)
+    const fwdOk = !Number.isNaN(fwd) && Math.hypot(x + dx * fwd - sx, z + dz * fwd - sz) <= params.maxStepLength && !(T.fpShort > 0 && !Number.isNaN(back));
+    const s = fwdOk ? fwd : !Number.isNaN(back) ? -back : !Number.isNaN(fwd) ? fwd : 0;
+    swingTarget[0] = x + dx * s; swingTarget[2] = z + dz * s;
+  }
+
   /** Ground under the swing path at path parameter u (0 lift-off, 1 target) from the profile; NaN when unknown. */
   function profileAt(u: number): number {
     if (profN === 0) return NaN;
@@ -1020,8 +1157,11 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     flatOff[0] = 0; flatOff[1] = 0;
     if (BALANCE_B_TUNING.flat > 0 && !closing && !voluntary && !v.air) { flatPick(ctx, cand[0]!, cand[1]!); cand[0] = cand[0]! + flatOff[0]!; cand[1] = cand[1]! + flatOff[1]!; }
     swingTarget[0] = cand[0]!; swingTarget[2] = cand[1]!;
-    probeGround(ctx, cand[0]!, cand[1]!);
     v.targetYaw = v.heading + (sw === 0 ? 0.06 : -0.06);
+    v.swingFlat = T;
+    footholdFix(ctx);
+    probeGround(ctx, swingTarget[0]!, swingTarget[2]!);
+    if (BALANCE_B_TUNING.dhSwing > 0 && !closing && !voluntary) v.swingDur = T + descTime(groundH[1 - sw]! - swingTarget[1]!);
     v.shiftT = 0;
     const urg = urgency();
     v.shiftMax = closing || voluntary ? BALANCE_B_TUNING.shiftMaxCalm
@@ -1031,7 +1171,10 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     // to recShiftMax s for the load to move; lifting it loaded drags the sole (the judge's loaded-support slide)
     const recShift = !closing && !voluntary && BALANCE_B_TUNING.recShift > 0 && contact[sw] === 1 && load[sw]! > BALANCE_B_TUNING.recShiftLoad;
     if (recShift) v.shiftMax = Math.min(v.shiftMax, BALANCE_B_TUNING.recShiftMax);
-    if (needShift || recShift) v.mode = MODE_SHIFT;
+    const downShift = BALANCE_B_TUNING.downShift > 0 && !voluntary && contact[sw] === 1 && load[sw]! > BALANCE_B_TUNING.recShiftLoad
+      && groundH[sw]! - groundH[1 - sw]! > BALANCE_B_TUNING.fpTol;
+    if (downShift) v.shiftMax = Math.max(recShift ? v.shiftMax : 0, BALANCE_B_TUNING.downShiftMax);
+    if (needShift || recShift || downShift) v.mode = MODE_SHIFT;
     else liftOff();
   }
 
@@ -1163,10 +1306,13 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     if (renewNow) open[k] = 0;
     // a planned swing is announced delay s after its start (the judge accepts a lift up to 0.1 s before the event),
     // sooner when the foot was already sliding before its swing (the judge's lift-off is the start of that)
-    // (lift: at once while the foot is still quiet, i.e. before it leaves; a foot already moving when its swing
-    // begins was thrown first and keeps the delayed announcement, which adopts the throw; so does a step planned
-    // short of the capture point (not capturable, or shortfall at least eventLiftShort m): the body is likely falling
-    // and the foot thrown, not sent)
+    // Rule: a step is announced when its touchdown can be predicted. (lift) At once, before the foot leaves, when the
+    // plan reaches the capture point: the swing then lands where and when it was planned (first-target landing error
+    // median 0.03-0.05 m on flat ground). A plan short of the capture point (not capturable, or shortfall at least
+    // eventLiftShort m) is not: the fall, not the swing timer, ends that swing (push 100: announcing those at lift gives
+    // a landing error median 0.36 m), so it is announced once the fall has shown itself (eventDelay / eventActive) and
+    // is not retargeted. A foot already moving when its swing begins was thrown first and is likewise announced late,
+    // which adopts the throw.
     const liftNow = lift && (activeF[k] === 0 || activeF[k]! * dt < T.eventLiftAct) && plan.notCapturable === 0 && plan.shortfall < T.eventLiftShort;
     const planned = swinging && !v.air && (v.swingT >= delay || activeF[k]! * dt >= evA || liftNow)
       && (T.annMove === 0 || activeF[k]! > 0);
@@ -1459,11 +1605,19 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     // closeOff: a trailing foot that is off the ground follows at once, without waiting for the body to be over the new foot
     const offGo = (BALANCE_B_TUNING.closeOff > 0 && trOff && (BALANCE_B_TUNING.closeOffLevel === 0 || levelGround()) && BALANCE_B_TUNING.closeEarly > 0
       && touchOff[1 - v.lastFoot]! * dt >= BALANCE_B_TUNING.closeOff && clearance[1 - v.lastFoot]! > 0.006) || (trailAct && TG.trailGo === 2);
-    if (params.recentre && (v.refHold || offGo) && v.lastFoot >= 0 && sinceLand > closeAfter && v.speed < 0.8 && stance[0] === 1 && stance[1] === 1) {
+    {
+      const T = BALANCE_B_TUNING;
+      if (T.closeSet > 0 && params.recentre && v.lastFoot >= 0 && stance[0] === 1 && stance[1] === 1 && v.speed < T.closeSetV && v.marginNow > T.closeSetM
+        && abnormalStance() >= 0) v.setT += dt;
+      else v.setT = 0;
+    }
+    const setGo = BALANCE_B_TUNING.closeSet > 0 && v.setT >= BALANCE_B_TUNING.closeSetT;
+    if (params.recentre && (v.refHold || offGo || setGo) && v.lastFoot >= 0 && sinceLand > closeAfter && v.speed < 0.8 && stance[0] === 1 && stance[1] === 1) {
       const tr = 1 - v.lastFoot, ld = v.lastFoot;
       (ga[0] = xi[0]!, ga[1] = xi[1]!, ga[2] = 0, clampToRectA(rect[ld]!, ga, v2));
       const dIn = Math.sqrt((xi[0]! - v2[0]!) ** 2 + (xi[1]! - v2[1]!) ** 2);
-      if (load[tr]! < 0.25 && (dIn < 0.03 || offGo) && (offGo || abnormalStance() >= 0)) {
+      if ((load[tr]! < 0.25 || setGo) && (dIn < 0.03 || offGo || setGo) && (offGo || abnormalStance() >= 0)) {
+        v.setT = 0;
         closingTarget(tr, 0.15);
         v.swingHold = 0;
         beginStep(ctx, tr, params.stepDuration, true, false);
@@ -1652,7 +1806,9 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       const anc = BALANCE_B_TUNING.anchorLate > 0 ? v.anchored : ctlOpen[sw] === 1;
       const al = anc ? Math.sqrt(ax * ax + az * az) : 0;
       if (al > BALANCE_B_TUNING.maxDrift) { swingTarget[0] = driftAnc[0]! + ax * BALANCE_B_TUNING.maxDrift / al; swingTarget[2] = driftAnc[1]! + az * BALANCE_B_TUNING.maxDrift / al; }
+      footholdFix(ctx);
       probeGround(ctx, swingTarget[0]!, swingTarget[2]!);
+      if (BALANCE_B_TUNING.dhSwing > 0 && !v.closing && !v.voluntary) v.swingDur = v.swingFlat + descTime(groundH[1 - sw]! - swingTarget[1]!);
     }
     if (BALANCE_B_TUNING.profile > 0 && !v.air && v.swingHold === 0 && (profFrame++ % 3) === 0) sampleProfile(ctx);
     if (contact[sw] === 0 || clearance[sw]! > 0.025) v.lifted = true;
@@ -2110,7 +2266,13 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     }
     let y = swingStart[1]! + (swingTarget[1]! - swingStart[1]!) * vs + v.swingHeight * bump;
     if (profN > 0 && v.swingHold === 0 && !v.air && s < 1) {
-      const g = profileAt(hs);
+      let g = profileAt(hs);
+      if (BALANCE_B_TUNING.profSole > 0) {
+        const w = BALANCE_B_TUNING.profSole / Math.max(0.05, Math.hypot(swingTarget[0]! - swingStart[0]!, swingTarget[2]! - swingStart[2]!));
+        const ga = profileAt(hs - w), gb = profileAt(hs + w);
+        if (ga > g || !Number.isFinite(g)) g = ga;
+        if (gb > g || !Number.isFinite(g)) g = gb;
+      }
       if (Number.isFinite(g)) y = Math.max(y, g + BALANCE_B_TUNING.profClear * (1 - smooth01((hs - 0.8) / 0.2)));
     }
     if (v.air) { if (s > 1) y = swingTarget[1]!; }

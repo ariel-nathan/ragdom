@@ -116,6 +116,16 @@ failed and removed (an `error` event carries the message); others carry on.
      created per instance share optimised code once a second character exists and
      lose constant folding, and a cold branch that deoptimises boxes every double
      until re-optimised. A class with methods (see `headLook`) avoids the first problem.
+     A behaviour started after an earlier instance ran can also run a per-instance
+     helper closure unoptimised for a long time: the first instance's compiled code
+     is tied to its own context, and a helper that runs little bytecode per call
+     re-tiers only after tens of thousands of updates, boxing every number until
+     then (armReach's trunk target: ~0.6 kB per update). Put such helpers at module
+     scope, passing objects and integers (see `trunkTargetInto` in `armReach`).
+     Measure it with a second instance after the first has run a few thousand
+     updates. Check that `update` still inlines what it did before: each small
+     helper inlined into a large `update` uses TurboFan's inlining budget and can
+     push out another one that then boxes its double arguments.
    - Do not read imported numeric constants in hot code: under module runners that
      wrap imports in getters (vitest) each read is a call whose result is boxed.
      Copy them to a module-local `const`.
