@@ -111,6 +111,8 @@ function makeFoot(): CompleteFootSensor {
     force: 0.5,
     cop: new Float64Array(3),
     copMargin: 0.5,
+    copRaw: new Float64Array(3),
+    copRawMargin: 0.5,
   };
 }
 
@@ -150,6 +152,7 @@ function makeFrame(P: number): CompleteSensorFrame {
     weightFraction: 0.5,
     cop: new Float64Array(3),
     copMargin: 0.5,
+    partForce: new Float32Array(P),
     omega0: 0.5,
     capturePoint: new Float64Array(3),
     stabilityMargin: -Infinity,
@@ -306,6 +309,8 @@ export const createSensorSystem: (rig: RigInfo) => CompleteSensorSystem = (rig: 
   /** Ground reaction sums: [impL, impR, impTotal] and impulse-weighted point sums [L xyz, R xyz, total xyz]. */
   const grfImp = new Float64Array(3);
   const grfCop = new Float64Array(9);
+  /** Normal impulse per part (sum of its non-self slots). */
+  const partImp = new Float64Array(P);
   /** Sum of the supporting contact points' heights per foot (all of them, not only the kept ones). */
   const footPtsY = new Float64Array(2);
   const footPtsYN = new Int32Array(2);
@@ -624,6 +629,7 @@ export const createSensorSystem: (rig: RigInfo) => CompleteSensorSystem = (rig: 
     footPtsN.fill(0);
     grfImp.fill(0);
     grfCop.fill(0);
+    partImp.fill(0);
     footPtsY.fill(0);
     footPtsYN.fill(0);
     footCtBody.fill(-1);
@@ -656,6 +662,7 @@ export const createSensorSystem: (rig: RigInfo) => CompleteSensorSystem = (rig: 
       const s = footSide[p]!;
       const impN = data[d + 8]!;
       if (impN > 0 && impN < Infinity) {
+        partImp[p] = partImp[p]! + impN;
         grfImp[2] = grfImp[2]! + impN;
         grfCop[6] = grfCop[6]! + impN * data[d]!;
         grfCop[7] = grfCop[7]! + impN * data[d + 1]!;
@@ -995,9 +1002,13 @@ export const createSensorSystem: (rig: RigInfo) => CompleteSensorSystem = (rig: 
   }
 
   /** Ground reaction force and centres of pressure from the contact impulse slots (see types.ts). */
-  function stageGroundReaction(): void {
+  function stageGroundReaction(input: SensorInput): void {
     const dt = sc[S_DT]!;
     const inv = dt > 0 ? 1 / dt : 0;
+    const pf = frame.partForce;
+    for (let p = 0; p < P; p++) pf[p] = partImp[p]! * inv;
+    const raw = input.partCopRaw;
+    const rawOk = raw !== undefined && raw.length >= 3 * P;
     for (let s = 0; s < 3; s++) {
       const imp = grfImp[s]!;
       const force = imp * inv;
@@ -1021,12 +1032,35 @@ export const createSensorSystem: (rig: RigInfo) => CompleteSensorSystem = (rig: 
         cop[1] = Number.NaN;
         cop[2] = Number.NaN;
       }
-      if (s === 0) {
-        frame.footL.force = force;
-        frame.footL.copMargin = margin;
-      } else if (s === 1) {
-        frame.footR.force = force;
-        frame.footR.copMargin = margin;
+      if (s < 2) {
+        const foot = s === 0 ? frame.footL : frame.footR;
+        foot.force = force;
+        foot.copMargin = margin;
+        // unclamped CoP: the world's raw value when given, else the slot CoP
+        const cr = foot.copRaw;
+        let rm = Number.NaN;
+        if (force >= C.GRF_MIN_FORCE) {
+          const f3 = 3 * footIdx[s]!;
+          if (rawOk && raw![f3]! * 0 === 0 && raw![f3 + 1]! * 0 === 0 && raw![f3 + 2]! * 0 === 0) {
+            cr[0] = raw![f3]!;
+            cr[1] = raw![f3 + 1]!;
+            cr[2] = raw![f3 + 2]!;
+            pt2[0] = cr[0]!;
+            pt2[1] = cr[2]!;
+            signedDistanceToConvexPolygonArr(pt2, 0, foot.supportPoints, foot.supportPointCount, sc, S_MARGIN);
+            rm = sc[S_MARGIN]!;
+          } else {
+            cr[0] = cop[0]!;
+            cr[1] = cop[1]!;
+            cr[2] = cop[2]!;
+            rm = margin;
+          }
+        } else {
+          cr[0] = Number.NaN;
+          cr[1] = Number.NaN;
+          cr[2] = Number.NaN;
+        }
+        foot.copRawMargin = rm;
       } else {
         frame.groundForce = force;
         frame.copMargin = margin;
@@ -1256,7 +1290,7 @@ export const createSensorSystem: (rig: RigInfo) => CompleteSensorSystem = (rig: 
     stageGround(input);
     stageSupport();
     stageBalance();
-    stageGroundReaction();
+    stageGroundReaction(input);
     stageAirborne();
     stagePrediction(input);
     stagePosture();
