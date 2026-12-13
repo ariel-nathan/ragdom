@@ -357,13 +357,10 @@ export interface BalanceBDebug {
   readonly descGoal: Float64Array;
   /** descA: current descent profile [height (m; NaN when no descent runs), speed (m/s, down)]: the state geometry.ts descentTime takes. */
   readonly descState: Float64Array;
-<<<<<<< HEAD
   /** heelRise: commanded heel-up pitch per foot (rad) and the flat-foot dorsiflexion the stance IK asked for (rad). */
   readonly heel: Float64Array;
-=======
   /** Capture point (x, z), its reference (x, z) and the heading (rad). */
   readonly xiDbg: Float64Array;
->>>>>>> main
   recoverySteps: number;
   totalSteps: number;
   desperation: number;
@@ -544,11 +541,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     mode: 0, swingSide: -1, swingPhase: 0, swingDur: 0, shortfall: 0, notCapturable: 0, capSteps: 0, capResidual: 0, ncConfirmed: 0, recoverySteps: 0, totalSteps: 0, desperation: 0, legDecay: 1, disturbed: false, closing: false,
     failReason: '', weakness: 1, ffClamp: 1, ffTorque: 0, marginNow: 0, marginPred: 0,
     xi, xiP, xiRef, copDes, swingRef, swingTarget, pelvisCmd, copEst, copI, ffJoint: tq.joint, swingIk: new Float64Array(4),
-<<<<<<< HEAD
-    extForce, extConf: 0, ffHoriz, descGoal: new Float64Array(2), descState: new Float64Array(2), heel: new Float64Array(4),
-=======
-    extForce, extConf: 0, ffHoriz, descGoal: new Float64Array(2), descState: new Float64Array(2), xiDbg: new Float64Array(5),
->>>>>>> main
+    extForce, extConf: 0, ffHoriz, descGoal: new Float64Array(2), descState: new Float64Array(2), heel: new Float64Array(4), xiDbg: new Float64Array(5),
   };
 
   const hfx = (): number => Math.sin(v.heading);
