@@ -109,7 +109,7 @@ export async function runStep(o: { foot: number; dx: number; dz: number; T: numb
         const e = Math.hypot(ex, ey, ez);
         if (d.swingPhase <= 1) { sum2 += e * e; n++; maxE = Math.max(maxE, e); }
         if (o.air && arriveT < 0 && Math.hypot(fs.position[0]! - x, fs.position[1]! - y, fs.position[2]! - z) < 0.02) { arriveT = t; landPos = [fs.position[0]!, fs.position[2]!]; }
-        if (o.trace && i % 2 === 0) console.log(`${t.toFixed(3)} ph ${d.swingPhase.toFixed(2)} sole ${fs.position[0]!.toFixed(3)},${fs.position[1]!.toFixed(3)},${fs.position[2]!.toFixed(3)} ref ${d.swingRef[0]!.toFixed(3)},${d.swingRef[1]!.toFixed(3)},${d.swingRef[2]!.toFixed(3)} c${fs.contact ? 1 : 0}${fs.touching ? 1 : 0} e ${(e * 100).toFixed(1)}cm tilt ${fs.tilt.toFixed(2)} cl ${fs.clearance.toFixed(3)}`);
+        if (o.trace && i % 2 === 0) console.log(`${t.toFixed(3)} ph ${d.swingPhase.toFixed(2)} sole ${fs.position[0]!.toFixed(3)},${fs.position[1]!.toFixed(3)},${fs.position[2]!.toFixed(3)} ref ${d.swingRef[0]!.toFixed(3)},${d.swingRef[1]!.toFixed(3)},${d.swingRef[2]!.toFixed(3)} c${fs.contact ? 1 : 0}${fs.touching ? 1 : 0} e ${(e * 100).toFixed(1)}cm tilt ${fs.tilt.toFixed(2)} cl ${fs.clearance.toFixed(3)} corners(TL,TR,HR,HL) ${Array.from(fs.cornerClearance ?? []).map((c) => c.toFixed(3)).join(',')}`);
       }
       peak = Math.max(peak, swungAt >= 0 && landT < 0 ? fs.clearance : 0);
       // air time of the commanded step only (from its swing start to its landing), not of later closing steps

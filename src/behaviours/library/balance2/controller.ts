@@ -67,7 +67,7 @@ export const BALANCE_B_TUNING = {
   swingTravelA: 0.16, swingTravelB: 0.86, swingPeak: 0.42,
   liftHip: 2, liftKnee: 0.4,
   eventDelay: 0.1, eventActive: 0.06,
-  hopelessDist: 0.4, hopelessSpeed: 1.8,
+  hopelessDist: 0.4, hopelessSpeed: 1.8, toeLift: 1, toeLiftMax: 0.06,
 };
 
 
@@ -1188,6 +1188,16 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
           const el = Math.sqrt(ex * ex + ey * ey + ez * ez);
           if (el > 0.05) { ex *= 0.05 / el; ey *= 0.05 / el; ez *= 0.05 / el; }
           swingCmd[0] = swingCmd[0]! + ex; swingCmd[1] = swingCmd[1]! + ey; swingCmd[2] = swingCmd[2]! + ez;
+        }
+        // The swing height is meant for the whole sole, not its centre: in fast and backward swings the knee
+        // bends past what the ankle can undo (it sits on its plantarflexion limit) and the toes hang ~2-5 cm
+        // below the sole centre, scrape at lift-off and strike at ~60 % of the swing. Lift the command by how
+        // far the lowest corner hangs below the centre (until the set-down, where the foot is flattened anyway).
+        const cc = (k === 0 ? ctx.sensors.footL : ctx.sensors.footR).cornerClearance;
+        if (cc && BALANCE_B_TUNING.toeLift > 0 && s > 0.05 && s < 0.9) {
+          const cmin = Math.min(cc[0]!, cc[1]!, cc[2]!, cc[3]!);
+          const hang = Number.isFinite(cmin) ? Math.min(Math.max(clearance[k]! - cmin, 0), BALANCE_B_TUNING.toeLiftMax) : 0;
+          swingCmd[1] = swingCmd[1]! + BALANCE_B_TUNING.toeLift * hang * (1 - smooth01((s - 0.75) / 0.15));
         }
         // desired sole acceleration (for the inertial feed-forward), from the un-led reference
         swingPoint(s + ds, solePt);
