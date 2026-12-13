@@ -49,6 +49,9 @@ export async function runStep(o: { foot: number; dx: number; dz: number; T: numb
   const { world, ch, ctrl } = await setupStanding(o.seed ?? 1, process.env.B2PARAMS ? JSON.parse(process.env.B2PARAMS) : {});
   try {
     const steps = (t: number): void => { for (let i = 0; i < Math.round(t / FIXED_DT); i++) world.step(); };
+    if (o.trace && process.env.B2SETTLE) {
+      for (let i = 0; i < 60; i++) { world.step(); if (i % 6 === 0) { const sn = ch.sensors; const stt = new Float32Array(ch.rig.partCount * STATE_STRIDE); world.backend.readStates(ch.bodies, stt); console.log(`settle ${i} pelvisY ${stt[ch.rig.pelvis * STATE_STRIDE + 1]!.toFixed(3)} cmd ${ctrl.debug.pelvisCmd[1]!.toFixed(3)} comY ${sn.com[1]!.toFixed(3)} tilt ${(sn.tilt * 57.3).toFixed(1)} upr ${sn.uprightness.toFixed(3)} loadL ${sn.footL.load.toFixed(2)} ff ${ctrl.debug.ffTorque.toFixed(0)}`); } }
+    }
     steps(o.settle ?? 1.0);
     if (o.pinned) ch.setPinned('pelvis', true);
     steps(0.1);

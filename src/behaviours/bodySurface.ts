@@ -181,8 +181,8 @@ function buildSites(): Record<string, BodySite> {
     out[`${name}_r`] = { part, offset: [-off[0], off[1], off[2]], doc: `${doc} (right)` };
   }
   sided('shoulder', 'upperarm', [0.3, 1, 0.3], 'Top / front of the shoulder', out);
-  sided('upperarm', 'upperarm', [1, 0, 0.2], 'Upper arm, outer side', out);
-  sided('elbow', 'forearm', [0, 1, -1], 'Elbow (back)', out);
+  sided('upperarm', 'upperarm', [0.6, 0, 1], 'Upper arm, front-outer side (where it is gripped)', out);
+  sided('elbow', 'forearm', [0.6, 1, -0.6], 'Elbow (back-outer point)', out);
   sided('forearm', 'forearm', [0.3, 0, 1], 'Forearm', out);
   sided('hand', 'hand', [1, 0, 0], 'Back of the hand', out);
   sided('thigh_front', 'thigh', [0, 0, 1], 'Thigh, front', out);

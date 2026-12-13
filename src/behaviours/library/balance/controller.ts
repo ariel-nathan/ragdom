@@ -55,7 +55,8 @@ const MIN_DOUBLE_SUPPORT = 0.06;
 const SWING_LEAD = 0.05;
 
 /**
- * Internal gains (not user params; exposed for tuning experiments and tests).
+ * @internal Internal gains and debug hooks (not user params, not public API). Import them
+ * through './internal.js' only (tests, scripts, experiments); shared by all instances.
  */
 export const BALANCE_TUNING = {
   ki: 1, kiLimit: 0.04,
@@ -79,6 +80,12 @@ export const BALANCE_TUNING = {
   swingPeak: 0.35,
   /** Test hook: force one step at this time (s, <0 = off) with the given side and target offset from the stance foot. */
   noShift: false,
+  /** Debug: no automatic re-centring step after a step (voluntary-step tests). */
+  noRecentre: false,
+  /** Debug (stage S2): a forced step holds the foot at full clearance for this long (s). */
+  liftHold: 0,
+  /** Voluntary step: lift once the swing foot carries less than this share of the weight. */
+  voluntaryLoad: 0.4,
   predGain: 0.35,
   /** How far (m) re-planning may move an announced step target. */
   retargetMax: 0.1,
@@ -211,6 +218,7 @@ export function createBalanceController(params: BalanceParams, rig: RigInfo): Ba
     planShort: NaN,
     shortAtLift: NaN,
     ctxTime: NaN,
+    holdLeft: NaN,
   };
   v.swingT = 0;
   v.swingDur = 0.38;
@@ -238,6 +246,7 @@ export function createBalanceController(params: BalanceParams, rig: RigInfo): Ba
   v.planShort = 0;
   v.shortAtLift = 0;
   v.ctxTime = 0;
+  v.holdLeft = 0;
   let mode = MODE_STAND;
   const stance = new Uint8Array(2);
   const planted = new Float64Array(6);
@@ -267,6 +276,8 @@ export function createBalanceController(params: BalanceParams, rig: RigInfo): Ba
   let swingLifted = false;
   /** Whether the current step's 'step' event was emitted (see reportStep). */
   let stepReported = false;
+  /** The current step is a voluntary (debug-forced) step: full weight shift before the lift. */
+  let forcedSwing = false;
   let shifting = false;
   const swingStart = new Float64Array(3);
 
@@ -556,7 +567,7 @@ export function createBalanceController(params: BalanceParams, rig: RigInfo): Ba
     lastSwing = sw;
     v.shiftT = 0;
     const urg = urgency();
-    v.shiftMax = adjust ? 0.5 : BALANCE_TUNING.shiftMax + (BALANCE_TUNING.shiftMin - BALANCE_TUNING.shiftMax) * Math.max(urg, v.desperation);
+    v.shiftMax = forcedSwing ? 1.0 : adjust ? 0.5 : BALANCE_TUNING.shiftMax + (BALANCE_TUNING.shiftMin - BALANCE_TUNING.shiftMax) * Math.max(urg, v.desperation);
     // no weight shift when the body is already falling onto the swing foot: the shift could
     // not reverse that in time, the foot is pulled up instead (knee first)
     const st = 1 - sw;
@@ -618,6 +629,7 @@ export function createBalanceController(params: BalanceParams, rig: RigInfo): Ba
     noContact[sw] = 0;
     mode = MODE_STAND;
     swingSide = -1;
+    forcedSwing = false;
     // events tell the truth: footDown only closes a step that really left the ground
     if (stepReported) ctx.emit('footDown', { foot: sw === 0 ? 'l' : 'r', x: footPos[3 * sw]!, z: footPos[3 * sw + 2]! });
     stepReported = false;
@@ -762,6 +774,8 @@ export function createBalanceController(params: BalanceParams, rig: RigInfo): Ba
       const sw = BALANCE_TUNING.forceSide, st = 1 - sw, sg = sw === 0 ? 1 : -1;
       cand[0] = footPos[3 * st]! + sg * HF[1]! * BALANCE_TUNING.forceLat + HF[0]! * BALANCE_TUNING.forceLon;
       cand[1] = footPos[3 * st + 2]! - sg * HF[0]! * BALANCE_TUNING.forceLat + HF[1]! * BALANCE_TUNING.forceLon;
+      v.holdLeft = BALANCE_TUNING.liftHold;
+      forcedSwing = true;
       startSwing(ctx, sw, BALANCE_TUNING.forceT, true);
       return;
     }
@@ -789,7 +803,7 @@ export function createBalanceController(params: BalanceParams, rig: RigInfo): Ba
     const calm = speed < 0.12 && v.marginNow > 0.01 && sinceLand > 0.25;
     const settling = speed < BALANCE_TUNING.closeSpeed && v.marginNow > 0.015 && sinceLand > 0.2;
     let abnormal = -1;
-    if (params.recentre && settling && adjustSteps < 3 && stance[0] === 1 && stance[1] === 1) abnormal = abnormalStance();
+    if (params.recentre && !BALANCE_TUNING.noRecentre && settling && adjustSteps < 3 && stance[0] === 1 && stance[1] === 1) abnormal = abnormalStance();
     if (abnormal >= 0) {
       const st = 1 - abnormal;
       const sigma = abnormal === 0 ? 1 : -1;
@@ -865,11 +879,13 @@ export function createBalanceController(params: BalanceParams, rig: RigInfo): Ba
       }
       reportStep(ctx, sw);
       let done = lateralCapture(sw) < BALANCE_TUNING.shiftDone;
-      if (swingAdjust) done = comLoad(sw) < BALANCE_TUNING.closeLoad;
+      if (swingAdjust) done = comLoad(sw) < (forcedSwing ? BALANCE_TUNING.voluntaryLoad : BALANCE_TUNING.closeLoad);
       if (done || v.shiftT >= v.shiftMax || footContact[sw] === 0) liftOff(ctx);
       else return;
     }
-    v.swingT += dt;
+    // single-leg stance hold (debug): freeze the swing at full clearance
+    if (v.holdLeft > 0 && v.swingT >= 0.45 * v.swingDur) v.holdLeft -= dt;
+    else v.swingT += dt;
     const s = v.swingT / v.swingDur;
     if (disturbed) v.staggerTime += dt;
     // continuous re-planning toward the capture point (not for re-centring steps)

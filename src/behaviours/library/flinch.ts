@@ -44,7 +44,11 @@ import { partPointToWorld, worldDirToPartRest } from '../bodyFrame.js';
 import { createArmIKResult, solveArmIKInto, type ArmIKOptions } from '../ik/arm.js';
 import { defineBehaviour } from '../params.js';
 import { writeJointDofs } from '../anatomy.js';
-import { addJointDofs, spineD, clavicleD, shoulderD, hingeD, clavicleAngles, DEG, minJerk, MIN_JERK_PEAK, spineAngles, upperJoints } from './upperBody.js';
+import { addJointDofs, spineD, clavicleD, shoulderD, hingeD, clavicleAngles, MIN_JERK_PEAK, spineAngles, upperJoints } from './upperBody.js';
+
+/** Local (not imported): under module runners that wrap imports in getters (vitest), every read
+ *  of an imported number is a getter call whose double result is boxed (16 B) on hot paths. */
+const DEG = Math.PI / 180;
 
 // joint groups (index into the timing arrays)
 const G_HEAD = 0, G_CLAV = 1, G_SPINE = 3, G_SHOULDER = 4, G_ELBOW = 6, G_WRIST = 8, G_COUNT = 10;
@@ -123,8 +127,9 @@ export const flinch = defineBehaviour({
       V[3] = V[3]! / l; V[4] = V[4]! / l; V[5] = V[5]! / l;
     };
 
-    /** Head / neck targets into hd for joint m (0 neck, 1 head). */
-    const headTarget = (m: number, I: number): void => {
+    /** Head / neck targets into hd for joint m (0 neck, 1 head). (Reads the intensity itself: a double passed as an argument is boxed.) */
+    const headTarget = (m: number): void => {
+      const I = params.intensity;
       const away = frontal ? 0 : -S[3]!;
       const duck = (15 + 10 * (frontal ? 1 : 0) + 15 * S[4]!) * DEG * I;
       if (m === 0) { hd.flexion = 0.45 * duck; hd.lateralBend = away * 8 * DEG * I; hd.rotation = away * 18 * DEG * I; }
@@ -169,7 +174,7 @@ export const flinch = defineBehaviour({
       };
       // head / neck (absolute targets)
       for (let m = 0; m < 2; m++) {
-        headTarget(m, I);
+        headTarget(m);
         const j = m === 0 ? J.neck : J.head;
         writeJointDofs(rig, scratch, j, spineD(hd));
         need(G_HEAD, quatAngle(scratch, 4 * j, below, 4 * j));
@@ -209,8 +214,15 @@ export const flinch = defineBehaviour({
         if (!triggered) return 'running';
         const t = (S[0] = S[0]! + dt);
         // release weight (1 → 0)
-        const rel = t > S[2]! ? 1 - minJerk((t - S[2]!) / params.release) : 1;
-        for (let g = 0; g < G_COUNT; g++) W[g] = minJerk((t - ON[g]!) / DUR[g]!) * rel;
+        // (minimum-jerk inlined: a computed double passed to / returned from a call is boxed)
+        let ur = t > S[2]! ? (t - S[2]!) / params.release : 0;
+        ur = ur > 1 ? 1 : ur;
+        const rel = 1 - ur * ur * ur * (10 - 15 * ur + 6 * ur * ur);
+        for (let g = 0; g < G_COUNT; g++) {
+          let ug = (t - ON[g]!) / DUR[g]!;
+          ug = ug < 0 ? 0 : ug > 1 ? 1 : ug;
+          W[g] = ug * ug * ug * (10 - 15 * ug + 6 * ug * ug) * rel;
+        }
         if (!flinchSent && t >= ON[G_HEAD]!) {
           flinchSent = true;
           evFlinch.side = frontal ? 'front' : S[3]! > 0 ? 'left' : 'right';
@@ -248,10 +260,10 @@ export const flinch = defineBehaviour({
         // ---- head: turn away, tilt away, duck (absolute, weighted) ----
         const wh = W[G_HEAD]!;
         if (params.head) {
-          headTarget(0, I);
+          headTarget(0);
           writeJointDofs(rig, out.pose, J.neck, spineD(hd));
           out.poseWeight[J.neck] = wh;
-          headTarget(1, I);
+          headTarget(1);
           writeJointDofs(rig, out.pose, J.head, spineD(hd));
           out.poseWeight[J.head] = wh;
         }

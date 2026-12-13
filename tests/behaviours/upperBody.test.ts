@@ -5,7 +5,7 @@
  * tests/integration/behaviours/upperBody.real.test.ts.
  */
 import { Session } from 'node:inspector/promises';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   armReach, armsCounterbalance, breathe, createBehaviourStack, createRng, describeBehaviour, flinch, getJointAngles, headLook,
   LIBRARY, PRIORITY, type ControlFrame,
@@ -261,37 +261,61 @@ describe('determinism and allocation', () => {
       top = sites.slice(0, 4).map(([k, v]) => `${k} ${(v / k0).toFixed(0)} B`).join(', ');
       return bytes / k;
     };
-    type Cfg = [string, (s: ReturnType<typeof createBehaviourStack>) => void, number];
+    // Each configuration runs on a freshly evaluated copy of the behaviour modules
+    // (vi.resetModules + import): JIT feedback left by the other tests in this file (other
+    // params, modes, sensor shapes) would otherwise leak into the measurement. A throwaway
+    // instance of the same configuration runs first, so the measured one is a SECOND
+    // instance (shared optimised code), as with several characters.
+    type Lib = typeof import('../../src/behaviours/index.js');
+    type Cfg = [string, (s: ReturnType<typeof createBehaviourStack>, B: Lib) => void, number];
     const configs: Cfg[] = [
       ['empty stack', () => {}, 0],
-      ['breathe', (s) => s.start(breathe, {}, { priority: PRIORITY.idle }), 1],
-      ['armsCounterbalance (engaged)', (s) => s.start(armsCounterbalance, {}, { priority: PRIORITY.upperBody }), 1],
-      ['headLook', (s) => s.start(headLook, { mode: 'point', x: 1, y: 1.7, z: 3 }, { priority: 15 }), 1],
-      ['armReach (body part)', (s) => s.start(armReach, { part: 'spine_upper', hand: 'left' }, { priority: PRIORITY.upperBodyHigh }), 1],
-      ['armReach (point)', (s) => s.start(armReach, { target: 'point', x: 0.25, y: 1.3, z: 0.35, hand: 'left' }, { priority: PRIORITY.upperBodyHigh }), 1],
-      ['flinch (long hold)', (s) => s.start(flinch, { x: -1, y: 0.2, z: 0.3, hold: 1000 }, { priority: PRIORITY.reaction }), 1],
-      ['all five', (s) => {
-        s.start(breathe, {}, { priority: PRIORITY.idle });
-        s.start(armsCounterbalance, {}, { priority: PRIORITY.upperBody });
-        s.start(headLook, { mode: 'point', x: 1, y: 1.7, z: 3 }, { priority: 15 });
-        s.start(armReach, { part: 'spine_upper', hand: 'left' }, { priority: PRIORITY.upperBodyHigh });
-        s.start(flinch, { x: -1, y: 0.2, z: 0.3, hold: 1000 }, { priority: PRIORITY.reaction });
+      ['breathe', (s, B) => s.start(B.breathe, {}, { priority: B.PRIORITY.idle }), 1],
+      ['armsCounterbalance (engaged)', (s, B) => s.start(B.armsCounterbalance, {}, { priority: B.PRIORITY.upperBody }), 1],
+      ['headLook', (s, B) => s.start(B.headLook, { mode: 'point', x: 1, y: 1.7, z: 3 }, { priority: 15 }), 1],
+      ['armReach (body part)', (s, B) => s.start(B.armReach, { part: 'spine_upper', hand: 'left' }, { priority: B.PRIORITY.upperBodyHigh }), 1],
+      ['armReach (point)', (s, B) => s.start(B.armReach, { target: 'point', x: 0.25, y: 1.3, z: 0.35, hand: 'left' }, { priority: B.PRIORITY.upperBodyHigh }), 1],
+      // flinch is time-limited (hold ≤ 10 s): warmed up over many restarts, measured inside one hold
+      ['flinch (hold phase)', (s, B) => s.start(B.flinch, { x: -1, y: 0.2, z: 0.3, hold: 10 }, { priority: B.PRIORITY.reaction }), 1],
+      ['all five', (s, B) => {
+        s.start(B.breathe, {}, { priority: B.PRIORITY.idle });
+        s.start(B.armsCounterbalance, {}, { priority: B.PRIORITY.upperBody });
+        s.start(B.headLook, { mode: 'point', x: 1, y: 1.7, z: 3 }, { priority: 15 });
+        s.start(B.armReach, { part: 'spine_upper', hand: 'left' }, { priority: B.PRIORITY.upperBodyHigh });
+        s.start(B.flinch, { x: -1, y: 0.2, z: 0.3, hold: 10 }, { priority: B.PRIORITY.reaction });
       }, 5],
     ];
     const T = 12.5; // constant time argument: a fresh double per call would be the caller's boxing
     const rows: string[] = [];
     for (const [name, setup, n] of configs) {
-      const s = createBehaviourStack(rig, createRng(30));
-      setup(s);
-      const runN = (k: number): void => { for (let i = 0; i < k; i++) s.update(danger, noWorld, T, DT); };
+      vi.resetModules();
+      const B = (await import('../../src/behaviours/index.js')) as Lib;
+      const pre = B.createBehaviourStack(rig, B.createRng(29));
+      setup(pre, B);
+      for (let i = 0; i < 3000; i++) pre.update(danger, noWorld, T, DT);
+      const s = B.createBehaviourStack(rig, B.createRng(30));
+      setup(s, B);
+      const runN = (k: number): void => {
+        for (let i = 0; i < k; i++) {
+          if (s.layers.length < n) s.start(B.flinch, { x: -1, y: 0.2, z: 0.3, hold: 10 }, { priority: B.PRIORITY.reaction });
+          s.update(danger, noWorld, T, DT);
+        }
+      };
       runN(20000); // warm-up (JIT tiers up late in the vitest worker) and past every start transient
-      const best = await measure(runN, 20000);
+      const timed = s.layers.some((l) => l.behaviour === 'flinch');
+      if (timed) {
+        // a fresh flinch, past its attack: the window below lies inside its 10 s hold
+        s.stop('flinch', 0);
+        runN(2); // removed, then restarted by runN
+        runN(60);
+      }
+      const best = await measure(runN, timed ? 450 : 20000);
       rows.push(`  ${name.padEnd(30)} ${best.toFixed(1).padStart(6)} B/update`);
       expect(best, `${name} (top sites: ${top})`).toBeLessThan(16 * Math.max(1, n));
-      expect(s.layers.length).toBe(n);
+      expect(s.layers.length, name).toBe(n);
     }
     ses.disconnect();
     process.stderr.write('\nallocation per update inside src/behaviours (steady state, 20 000 updates, sampled):\n' + rows.join('\n') + '\n');
-  });
+  }, 60_000);
 
 });

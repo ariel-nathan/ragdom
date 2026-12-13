@@ -109,6 +109,14 @@ export interface JointTorques {
   /** Gravity compensation of joint j's child subtree (scaled). */
   addGravity(kin: BodyKinematics, j: number, scale: number): void;
   /**
+   * Hot-path forms (allocation-free: V8 boxes doubles passed to calls it does not inline):
+   * `arg` = [px, py, pz, fx, fy, fz] for addForceArg; `gravityScale` for addGravityS.
+   */
+  readonly arg: Float64Array;
+  gravityScale: number;
+  addForceArg(kin: BodyKinematics, chain: Int32Array, sign: number): void;
+  addGravityS(kin: BodyKinematics, j: number): void;
+  /**
    * Clamp each joint's torque norm to `limit[j]`, pair the torques (+τ child, −τ parent),
    * sum per part and write one `addTorque` per part with a non-negligible torque.
    * Returns the number of assist entries written.
@@ -121,13 +129,19 @@ export function createJointTorques(rig: RigInfo): JointTorques {
   const joint = new Float64Array(J * 3);
   const part = new Float64Array(P * 3);
   const vec: [number, number, number] = [0, 0, 0];
+  const arg = new Float64Array(6);
   const t: JointTorques = {
-    joint, part, lastClamp: 1,
+    joint, part, lastClamp: 1, arg, gravityScale: 0.5,
     clear() { joint.fill(0); },
     add(j, x, y, z) {
       joint[3 * j] = joint[3 * j]! + x; joint[3 * j + 1] = joint[3 * j + 1]! + y; joint[3 * j + 2] = joint[3 * j + 2]! + z;
     },
     addForceAt(kin, chain, sign, px, py, pz, fx, fy, fz) {
+      arg[0] = px; arg[1] = py; arg[2] = pz; arg[3] = fx; arg[4] = fy; arg[5] = fz;
+      t.addForceArg(kin, chain, sign);
+    },
+    addForceArg(kin, chain, sign) {
+      const px = arg[0]!, py = arg[1]!, pz = arg[2]!, fx = arg[3]!, fy = arg[4]!, fz = arg[5]!;
       const jp = kin.jointPos;
       for (let i = 0; i < chain.length; i++) {
         const j = chain[i]!;
@@ -138,8 +152,12 @@ export function createJointTorques(rig: RigInfo): JointTorques {
       }
     },
     addGravity(kin, j, scale) {
+      t.gravityScale = scale;
+      t.addGravityS(kin, j);
+    },
+    addGravityS(kin, j) {
       const c = rig.jointChild[j]!;
-      const f = kin.subMass[c]! * GRAVITY * scale;
+      const f = kin.subMass[c]! * GRAVITY * t.gravityScale;
       const rx = kin.subCom[3 * c]! - kin.jointPos[3 * j]!, rz = kin.subCom[3 * c + 2]! - kin.jointPos[3 * j + 2]!;
       // r × (0, f, 0) = (−rz f, 0, rx f)
       joint[3 * j] = joint[3 * j]! - rz * f;

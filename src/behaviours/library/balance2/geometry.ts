@@ -49,13 +49,25 @@ export function wrapPi(a: number): number {
 
 /** Closest point of the rect shrunk by `margin` to (px, pz), into out[0..1]. */
 export function clampToRect(r: Rect, px: number, pz: number, margin: number, out: Float64Array): void {
+  ARG[0] = px; ARG[1] = pz; ARG[2] = margin;
+  clampToRectA(r, ARG, out);
+}
+
+/**
+ * Hot-path variants take their numeric inputs in a Float64Array (`a`) and write results to `out`:
+ * V8 boxes doubles passed as call arguments or returned from calls it does not inline (allocation-free update).
+ */
+const ARG = new Float64Array(8);
+
+/** clampToRect with a = [px, pz, margin]. */
+export function clampToRectA(r: Rect, args: Float64Array, out: Float64Array): void {
   // rect axes: forward f, left l = (fz, −fx)
-  const dx = px - r.cx, dz = pz - r.cz;
+  const dx = args[0]! - r.cx, dz = args[1]! - r.cz;
   let a = dx * r.fx + dz * r.fz;
   let b = dx * r.fz - dz * r.fx;
-  const hz = Math.max(0, r.hz - margin), hx = Math.max(0, r.hx - margin);
-  a = clamp(a, -hz, hz);
-  b = clamp(b, -hx, hx);
+  const hz = Math.max(0, r.hz - args[2]!), hx = Math.max(0, r.hx - args[2]!);
+  a = Math.min(Math.max(a, -hz), hz);
+  b = Math.min(Math.max(b, -hx), hx);
   out[0] = r.cx + r.fx * a + r.fz * b;
   out[1] = r.cz + r.fz * a - r.fx * b;
 }
@@ -116,7 +128,15 @@ export function convexHull(pts: Float64Array, n: number, out: Float64Array, used
  * Works for either orientation.
  */
 export function polygonDistance(poly: Float64Array, n: number, px: number, pz: number): number {
-  if (n < 3) return -Infinity;
+  ARG[0] = px; ARG[1] = pz;
+  polygonDistanceA(poly, n, ARG, ARG, 2);
+  return ARG[2]!;
+}
+
+/** polygonDistance with args = [px, pz]; result written to out[o]. */
+export function polygonDistanceA(poly: Float64Array, n: number, args: Float64Array, out: Float64Array, o: number): void {
+  const px = args[0]!, pz = args[1]!;
+  if (n < 3) { out[o] = -Infinity; return; }
   // orientation sign from the area
   let area = 0;
   for (let i = 0; i < n; i++) {
@@ -142,11 +162,18 @@ export function polygonDistance(poly: Float64Array, n: number, px: number, pz: n
     const ds = Math.sqrt(qx * qx + qz * qz);
     if (ds < best) best = ds;
   }
-  return inside ? best : -best;
+  out[o] = inside ? best : -best;
 }
 
 /** Closest point to (px, pz) inside the polygon shrunk by `margin` (approximate for margins), into out. */
 export function polygonClamp(poly: Float64Array, n: number, px: number, pz: number, margin: number, out: Float64Array): void {
+  ARG[0] = px; ARG[1] = pz; ARG[2] = margin;
+  polygonClampA(poly, n, ARG, out);
+}
+
+/** polygonClamp with args = [px, pz, margin]. */
+export function polygonClampA(poly: Float64Array, n: number, args: Float64Array, out: Float64Array): void {
+  const px = args[0]!, pz = args[1]!, margin = args[2]!;
   if (n < 3) { out[0] = px; out[1] = pz; return; }
   let cx = 0, cz = 0;
   for (let i = 0; i < n; i++) { cx += poly[2 * i]!; cz += poly[2 * i + 1]!; }
@@ -174,4 +201,21 @@ export function polygonClamp(poly: Float64Array, n: number, px: number, pz: numb
     }
   }
   out[0] = x; out[1] = z;
+}
+
+/**
+ * Linear-inverted-pendulum capture point after T seconds with the COP held at (cx, cz):
+ * xi(T) = c + (xi0 - c) * e^(omega T). Writes (x, z) to out.
+ */
+export function capturePointAt(cx: number, cz: number, xix: number, xiz: number, omega: number, T: number, out: Float64Array): void {
+  ARG[0] = cx; ARG[1] = cz; ARG[2] = xix; ARG[3] = xiz; ARG[4] = omega; ARG[5] = T;
+  capturePointAtA(ARG, out);
+}
+
+/** capturePointAt with args = [cx, cz, xix, xiz, omega, T]. */
+export function capturePointAtA(args: Float64Array, out: Float64Array): void {
+  const cx = args[0]!, cz = args[1]!;
+  const e = Math.exp(args[4]! * args[5]!);
+  out[0] = cx + (args[2]! - cx) * e;
+  out[1] = cz + (args[3]! - cz) * e;
 }

@@ -36,7 +36,8 @@ export { holdPose, createHoldPose, relax, limp, armReach, headLook, flinch, arms
 export { createRng } from '../core/rng.js';
 
 export { partRestRotationDelta, worldToPartRest, partRestToWorld, worldDirToPartRest, partRestDirToWorld, partPointToWorld } from './bodyFrame.js';
+export { BODY_SITES, BODY_SITE_NAMES, projectToSurface, surfaceDistance, type BodySite } from './bodySurface.js';
 export {
-  armChain, solveArmIK, canReach, handPoint, palmNormal, createArmIKResult,
+  armChain, solveArmIK, solveArmIKInto, canReach, handPoint, palmNormal, createArmIKResult,
   type ArmSide, type ArmIKOptions, type ArmIKResult, type ArmChain,
 } from './ik/arm.js';

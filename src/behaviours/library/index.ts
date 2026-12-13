@@ -7,6 +7,7 @@ export { headLook } from './headLook.js';
 export { flinch } from './flinch.js';
 export { armsCounterbalance } from './armsCounterbalance.js';
 export { breathe } from './breathe.js';
+export { bodyBalanceB } from './balance2/index.js';
 
 import type { BehaviourDef } from '../types.js';
 import { holdPose as _holdPose } from './holdPose.js';
@@ -18,6 +19,7 @@ import { headLook as _headLook } from './headLook.js';
 import { flinch as _flinch } from './flinch.js';
 import { armsCounterbalance as _armsCounterbalance } from './armsCounterbalance.js';
 import { breathe as _breathe } from './breathe.js';
+import { bodyBalanceB as _bodyBalanceB } from './balance2/index.js';
 
 /**
  * Every library behaviour definition, for tools (the sandbox's behaviour panel
@@ -26,5 +28,5 @@ import { breathe as _breathe } from './breathe.js';
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const LIBRARY: readonly BehaviourDef<any>[] = Object.freeze([
-  _bodyBalance, _holdPose, _relax, _limp, _breathe, _armsCounterbalance, _headLook, _armReach, _flinch,
+  _bodyBalance, _bodyBalanceB, _holdPose, _relax, _limp, _breathe, _armsCounterbalance, _headLook, _armReach, _flinch,
 ]);

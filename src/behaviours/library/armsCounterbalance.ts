@@ -45,7 +45,11 @@ import { writeJointDofs } from '../anatomy.js';
 import { worldDirToPartRest } from '../bodyFrame.js';
 import { defineBehaviour } from '../params.js';
 import { SmoothNoise } from '../signals.js';
-import { addJointDofs, spineD, clavicleD, shoulderD, wristD, hingeD, clavicleAngles, DEG, shoulderAngles, spineAngles, trackDof, upperJoints } from './upperBody.js';
+import { addJointDofs, spineD, clavicleD, shoulderD, wristD, hingeD, clavicleAngles, shoulderAngles, spineAngles, trackDof, upperJoints } from './upperBody.js';
+
+/** Local (not imported): under module runners that wrap imports in getters (vitest), every read
+ *  of an imported number is a getter call whose double result is boxed (16 B) on hot paths. */
+const DEG = Math.PI / 180;
 
 export const armsCounterbalance = defineBehaviour({
   id: 'armsCounterbalance',

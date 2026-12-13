@@ -23,6 +23,7 @@ export interface OfficialOptions {
   readonly arms?: boolean;
   /** Called every step after world.step with the character and controller (for traces). */
   readonly onStep?: (c: Character, ctrl: BalanceBController | null, world: World) => void;
+  readonly keepRecording?: boolean;
 }
 
 export interface OfficialResult {
@@ -36,6 +37,8 @@ export interface OfficialResult {
   readonly assist: { netForcePeak: number; netForceMean: number; netTorquePeak: number; netTorqueMean: number; torqueSumMean: number };
   /** Saturation fraction of leg joints (any axis ≥ 98 %) over the run, from readJointTorques. */
   readonly legSaturation: number;
+  /** The recording (only when requested with keepRecording). */
+  readonly recording?: import('../../../src/harness/index.js').Recording;
 }
 
 const byName = new Map(ALL_SCENARIOS.map((s) => [s.name, s]));
@@ -117,5 +120,6 @@ export async function runOfficial(name: string, seed: number, opts: OfficialOpti
     scenario: r.scenario, seed: r.seed, pass: r.pass, checks: r.checks, analysis, meta: r.recording.meta,
     assist: { netForcePeak: nfPeak, netForceMean: n ? nfSum / n : 0, netTorquePeak: ntPeak, netTorqueMean: n ? ntSum / n : 0, torqueSumMean: n ? tSum / n : 0 },
     legSaturation: satN ? sat / satN : 0,
+    recording: opts.keepRecording ? r.recording : undefined,
   };
 }

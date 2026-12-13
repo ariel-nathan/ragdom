@@ -7,6 +7,9 @@
  * Allocation: `update(...)` returns the new value for convenience, but V8 boxes a
  * double returned from a call it does not inline (16 B each). In hot code call
  * `step(...)` (same arguments, returns nothing) and read `.value`, which is free.
+ * A computed double passed as an ARGUMENT to a call V8 does not inline is boxed too:
+ * where the input is computed every step, write it to the `target` field and call
+ * `advance(dt)` (SpringSmoother), or keep inputs in typed arrays.
  */
 import type { Rng } from '../core/types.js';
 
@@ -25,13 +28,17 @@ function checkPositive(x: number, name: string): void {
  */
 export class SpringSmoother {
   value = 0.5; // a number initialiser: a declared-only field is defined as undefined (ES2022 class fields), then every double store allocates
-  velocity = 0;
+  velocity = 0.5;
+  /** Input for advance(dt). */
+  target = 0.5;
   private omega = 0.5;
 
   constructor(responseTime: number, initial = 0) {
     checkPositive(responseTime, 'responseTime');
     this.omega = SETTLE_2PCT / responseTime;
     this.value = initial;
+    this.velocity = 0;
+    this.target = initial;
   }
 
   setResponseTime(responseTime: number): void {
@@ -48,6 +55,11 @@ export class SpringSmoother {
   update(target: number, dt: number): number {
     this.step(target, dt);
     return this.value;
+  }
+
+  /** step(this.target, dt): the allocation-free form when the target is computed every step. */
+  advance(dt: number): void {
+    this.step(this.target, dt);
   }
 
   /** As update() without the return value (read `value`). */

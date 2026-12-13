@@ -17,7 +17,11 @@
 import type { RigInfo } from '../../rig/types.js';
 import { defineBehaviour } from '../params.js';
 import { SmoothNoise } from '../signals.js';
-import { addJointDofs, spineD, clavicleD, shoulderD, wristD, hingeD, clavicleAngles, DEG, spineAngles, upperJoints } from './upperBody.js';
+import { addJointDofs, spineD, clavicleD, shoulderD, wristD, hingeD, clavicleAngles, spineAngles, upperJoints } from './upperBody.js';
+
+/** Local (not imported): under module runners that wrap imports in getters (vitest), every read
+ *  of an imported number is a getter call whose double result is boxed (16 B) on hot paths. */
+const DEG = Math.PI / 180;
 
 export const breathe = defineBehaviour({
   id: 'breathe',

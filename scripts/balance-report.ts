@@ -5,7 +5,11 @@
  * a ≥200-case random robustness sweep and motion-quality statistics. Writes
  * reports/balance-report.json.
  *
- *   npx tsx scripts/balance-report.ts [--jobs N] [--quick]
+ *   npx tsx scripts/balance-report.ts [--jobs N] [--quick] [--stages-only]
+ *
+ * First the bottom-up stages (main thread, each its own world): S1 swing tracking with the
+ * pelvis pinned, S2 single-leg stance, S3 voluntary steps (tests/integration/balance/stages.ts),
+ * with the task's targets; then the push battery.
  *
  * Cases run on worker threads (each case has its own world and seed), results are
  * assembled in plan order, so the output does not depend on the job count.
@@ -16,6 +20,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { isMainThread, parentPort, Worker } from 'node:worker_threads';
 import { runCase, dirVec, type CaseResult, type CaseSpec } from '../tests/integration/balance/run.js';
+import { runS1, runS2, runS3, S1_CASES, S3_CASES, type S1Result, type S2Result, type S3Result } from '../tests/integration/balance/stages.js';
 
 const DIRS = [0, 45, 90, 135, 180, 225, 270, 315];
 const DIR_NAME: Record<number, string> = { 0: 'F', 45: 'FL', 90: 'L', 135: 'BL', 180: 'B', 225: 'BR', 270: 'R', 315: 'FR' };
@@ -217,12 +222,21 @@ async function main(): Promise<void> {
   const quick = argv.includes('--quick');
   const ji = argv.indexOf('--jobs');
   const jobs = ji >= 0 ? Number(argv[ji + 1]) : Math.max(1, Math.min(10, availableParallelism() - 2));
+  const lines0: string[] = [];
+  const log0 = (x = ''): void => { lines0.push(x); console.log(x); };
+  const stages = await runStages(log0);
+  if (argv.includes('--stages-only')) {
+    mkdirSync('reports', { recursive: true });
+    writeFileSync('reports/balance-stages.json', JSON.stringify({ generated: new Date().toISOString(), stages, text: lines0 }, (_k, v) => (typeof v === 'number' && !Number.isFinite(v) ? null : v), 1));
+    console.log('wrote reports/balance-stages.json');
+    return;
+  }
   const tasks = plan(quick);
   process.stderr.write(`bodyBalance report: ${tasks.length} cases on ${jobs} workers\n`);
   const t0 = performance.now();
   const res = await runAll(tasks, jobs);
   const wall = (performance.now() - t0) / 1000;
-  const lines: string[] = [];
+  const lines: string[] = [...lines0];
   const log = (s = ''): void => { lines.push(s); console.log(s); };
 
   // ---- outcome matrix
@@ -344,6 +358,7 @@ async function main(): Promise<void> {
     cases: res.length,
     wallSeconds: wall,
     jobs,
+    stages,
     matrix,
     bands: bandRows,
     families,
@@ -359,6 +374,44 @@ async function main(): Promise<void> {
   mkdirSync('reports', { recursive: true });
   writeFileSync('reports/balance-report.json', JSON.stringify(report, (_k, v) => (typeof v === 'number' && !Number.isFinite(v) ? null : v), 1));
   console.log('wrote reports/balance-report.json');
+}
+
+/** S1–S3 with the task's targets; prints a table per stage. */
+async function runStages(log: (s?: string) => void): Promise<{ s1: (S1Result & { pass: boolean })[]; s2: (S2Result & { pass: boolean })[]; s3: (S3Result & { pass: boolean })[] }> {
+  const cm = (x: number): string => (Number.isFinite(x) ? (x * 100).toFixed(1) : '-');
+  log('== S1 swing tracking, pelvis pinned at standing height (targets: RMS <= 3 cm, arrival <= 2 cm and <= 30 ms late, no ground overshoot)');
+  log('case                              RMS cm  arrive cm  late ms  clear cm  under cm  pass');
+  const s1: (S1Result & { pass: boolean })[] = [];
+  for (const c of S1_CASES) {
+    const r = await runS1(c);
+    const pass = r.rms <= 0.03 && r.arrival <= 0.02 && r.lateness <= 0.03 && r.groundOvershoot <= 0.005;
+    s1.push({ ...r, pass });
+    log(`${c.label.padEnd(34)}${cm(r.rms).padStart(6)}  ${cm(r.arrival).padStart(9)}  ${(r.lateness * 1000).toFixed(0).padStart(7)}  ${cm(r.peakClearance).padStart(8)}  ${cm(r.groundOvershoot).padStart(8)}  ${pass ? 'yes' : 'NO'}`);
+  }
+  log();
+  log('== S2 single-leg stance: lift one foot ~8 cm and hold 1.5 s (targets: pelvis drop <= 2 cm, COM/CoP inside the stance sole, no fall)');
+  log('foot  air s  hold clear cm  pelvis drop cm  COM in sole (min) cm  stance slide cm  lost         pass');
+  const s2: (S2Result & { pass: boolean })[] = [];
+  for (const side of [0, 1] as const) {
+    const r = await runS2(side);
+    const pass = !r.lost && r.airTime >= 1.5 && r.pelvisDrop <= 0.02 && r.comInSoleMin > 0;
+    s2.push({ ...r, pass });
+    log(`${r.side.padEnd(4)}  ${r.airTime.toFixed(2).padStart(5)}  ${cm(r.holdClearanceMin).padStart(13)}  ${cm(r.pelvisDrop).padStart(14)}  ${cm(r.comInSoleMin).padStart(20)}  ${cm(r.stanceSlide).padStart(15)}  ${(r.lost || '-').padEnd(11)}  ${pass ? 'yes' : 'NO'}`);
+  }
+  log();
+  log('== S3 voluntary steps from quiet standing, foot stays (targets: lands <= 4 cm from the event target, air 0.3-0.45 s, support slide < 1 cm, one step, ends balanced)');
+  log('case              raw-contact steps (foot:air s/length m)            land cm  clear cm  slide cm  events  unrep  end       pass');
+  const s3: (S3Result & { pass: boolean })[] = [];
+  for (const c of S3_CASES) {
+    const r = await runS3(c);
+    const first = r.steps[0];
+    const pass = r.landingError <= 0.04 && !!first && first.air >= 0.3 && first.air <= 0.45 && r.supportSlide < 0.01 && r.steps.length === 1 && r.balanced;
+    s3.push({ ...r, pass });
+    const st = r.steps.map((x) => `${x.foot}:${x.air.toFixed(2)}/${x.length.toFixed(2)}`).join(' ');
+    log(`${c.label.padEnd(18)}${st.padEnd(52)}${cm(r.landingError).padStart(7)}  ${cm(r.peakClearance).padStart(8)}  ${cm(r.supportSlide).padStart(8)}  ${(r.stepEvents + '/' + r.footDownEvents).padStart(6)}  ${String(r.unreported).padStart(5)}  ${(r.balanced ? 'balanced' : r.lost || 'moving').padEnd(9)} ${pass ? 'yes' : 'NO'}`);
+  }
+  log();
+  return { s1, s2, s3 };
 }
 
 if (isMainThread) {

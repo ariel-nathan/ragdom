@@ -73,7 +73,7 @@ export const BALANCE_B_PARAMS = {
     doc: 'Shortest swing time (urgent and desperate steps).',
   },
   stepOvershoot: {
-    default: 0.05, min: 0, max: 0.2, unit: 'm',
+    default: 0.02, min: 0, max: 0.2, unit: 'm',
     doc: 'Land the sole this far beyond the predicted capture point, so the new foot can stop the motion.',
   },
   maxStepLength: {

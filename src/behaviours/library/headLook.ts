@@ -41,12 +41,200 @@
 import type { RigInfo } from '../../rig/types.js';
 import { partRestDirToWorld, worldDirToPartRest } from '../bodyFrame.js';
 import { defineBehaviour } from '../params.js';
+import type { BehaviourContext, BehaviourStatus } from '../types.js';
 import { SmoothNoise, SpringSmoother } from '../signals.js';
 import { writeJointDofs } from '../anatomy.js';
-import { addJointDofs, spineD, DEG, spineAngles, upperJoints } from './upperBody.js';
+import { addJointDofs, upperJoints } from './upperBody.js';
+
+/** Local (not imported): under module runners that wrap imports in getters (vitest), every read
+ *  of an imported number is a getter call whose double result is boxed (16 B) on hot paths. */
+const DEG = Math.PI / 180;
 
 /** Anatomical gaze limits (degrees) of the cervical spine (neck + head) and in total. */
 export const HEAD_LOOK_LIMITS = Object.freeze({ cervicalYaw: 80, thoracicYaw: 33, pitchUp: 70, pitchDown: 80 });
+
+const CERV_Y = HEAD_LOOK_LIMITS.cervicalYaw * DEG, TH_Y = HEAD_LOOK_LIMITS.thoracicYaw * DEG;
+const UP_P = HEAD_LOOK_LIMITS.pitchUp * DEG, DN_P = HEAD_LOOK_LIMITS.pitchDown * DEG;
+const J45 = 45 * DEG, I_MAX = 12 * DEG, I_GAIN = 1.5;
+
+interface HeadLookParams {
+  mode: 'point' | 'direction' | 'auto'; x: number; y: number; z: number; saccade: number; settle: number;
+  trunk: number; stabilise: number; drift: number;
+}
+
+/**
+ * The behaviour instance. A class rather than closures in create(): the methods are one
+ * function for all instances, so V8 optimises them fully however many characters run
+ * headLook (closures created per instance share feedback but get weaker code after the
+ * first, which boxes doubles: measured ~90 B per update).
+ */
+class HeadLook {
+  private readonly J: ReturnType<typeof upperJoints>;
+  private readonly ref: number;
+  private readonly headPart: number;
+  private readonly scratch: Float32Array;
+  private readonly V = new Float64Array(12);
+  // views made once: subarray() allocates a new object per call
+  private readonly V_3_6: Float64Array;
+  private readonly V_6_9: Float64Array;
+  private readonly V_9_12: Float64Array;
+  private readonly yawTotal: SpringSmoother;
+  private readonly pitchTotal: SpringSmoother;
+  private readonly yawSlow: SpringSmoother;
+  private readonly pitchSlow: SpringSmoother;
+  private noiseY: SmoothNoise | null = null;
+  private noiseP: SmoothNoise | null = null;
+  /** Joint DOFs (flexion, lateral bend, rotation). */
+  private readonly DV = new Float64Array(3);
+  private readonly evOnTarget = { error: 0.5 };
+  /** 0 capturedYaw, 1 capturedPitch, 2 integral yaw, 3 integral pitch. */
+  private readonly S = new Float64Array(4);
+  /**
+   * Numeric params copied at start / onParams (x, y, z, trunk, stabilise, drift): reading a
+   * double field of a params object whose hidden class varies between instances is a
+   * polymorphic load, which boxes the value.
+   */
+  private readonly P = new Float64Array(6);
+  private first = true;
+  private onTargetSent = false;
+  private captured = false;
+
+  constructor(private readonly params: Readonly<HeadLookParams>, private readonly rig: RigInfo) {
+    const J = (this.J = upperJoints(rig));
+    if (J.neck < 0 || J.head < 0) throw new RangeError('headLook: rig needs neck and head joints');
+    const chest = rig.partParent[rig.jointChild[J.neck]!]!;
+    // reference frame: the parent of the thoracic joint's child (lower trunk), else the chest
+    this.ref = J.thoracic >= 0 ? rig.partParent[rig.jointChild[J.thoracic]!]! : chest;
+    this.headPart = rig.jointChild[J.head]!;
+    this.scratch = new Float32Array(rig.jointCount * 4);
+    const V = this.V;
+    this.V_3_6 = V.subarray(3, 6); this.V_6_9 = V.subarray(6, 9); this.V_9_12 = V.subarray(9, 12);
+    V[6] = 0; V[7] = 0; V[8] = 1; // head forward (rest axes)
+    this.yawTotal = new SpringSmoother(params.saccade); this.pitchTotal = new SpringSmoother(params.saccade);
+    this.yawSlow = new SpringSmoother(params.settle); this.pitchSlow = new SpringSmoother(params.settle);
+  }
+
+  private copyParams(): void {
+    const p = this.params, P = this.P;
+    P[0] = p.x; P[1] = p.y; P[2] = p.z; P[3] = p.trunk; P[4] = p.stabilise; P[5] = p.drift;
+  }
+
+  onStart(ctx: BehaviourContext): void {
+    this.copyParams();
+    this.noiseY = new SmoothNoise(ctx.rng.fork(1), 0.35, 1);
+    this.noiseP = new SmoothNoise(ctx.rng.fork(2), 0.3, 1);
+    this.first = true;
+    this.onTargetSent = false;
+    this.captured = false;
+    this.S[2] = 0; this.S[3] = 0;
+  }
+
+  onParams(): void {
+    const p = this.params;
+    this.copyParams();
+    this.yawTotal.setResponseTime(p.saccade); this.pitchTotal.setResponseTime(p.saccade);
+    this.yawSlow.setResponseTime(p.settle); this.pitchSlow.setResponseTime(p.settle);
+    this.onTargetSent = false;
+    this.captured = false;
+  }
+
+  update(ctx: BehaviourContext): BehaviourStatus {
+    const params = this.params, P = this.P, rig = this.rig, J = this.J, V = this.V, S = this.S, DV = this.DV;
+    const yawTotal = this.yawTotal, pitchTotal = this.pitchTotal, yawSlow = this.yawSlow, pitchSlow = this.pitchSlow;
+    const s = ctx.sensors, st = s.states, dt = ctx.dt, out = ctx.out;
+    // desired gaze direction (world) into V[0..2]
+    const mode = params.mode;
+    if (mode === 'point') {
+      const h = 13 * this.headPart;
+      V[0] = P[0]! - st[h]!; V[1] = P[1]! - st[h + 1]!; V[2] = P[2]! - st[h + 2]!;
+    } else if (mode === 'direction') {
+      V[0] = P[0]!; V[1] = P[1]!; V[2] = P[2]!;
+    } else {
+      const vx = s.comVel[0]!, vz = s.comVel[2]!;
+      const sp = Math.sqrt(vx * vx + vz * vz);
+      if (s.stabilityMargin < 0 && s.supportCount > 0) {
+        V[0] = s.fallDirection[0]!; V[1] = -0.6; V[2] = s.fallDirection[2]!;
+      } else if (sp > 0.3) {
+        V[0] = vx / sp; V[1] = -0.15; V[2] = vz / sp;
+      } else {
+        V[0] = s.chestForward[0]!; V[1] = -0.15; V[2] = s.chestForward[2]!;
+      }
+    }
+    worldDirToPartRest(rig, st, this.ref, V, this.V_3_6);
+    let lx = V[3]!, ly = V[4]!, lz = V[5]!;
+    let hz = Math.sqrt(lx * lx + lz * lz);
+    let yaw = Math.atan2(lx, lz); // + = toward the character's left
+    let pitch = Math.atan2(ly, hz); // + = up
+    if (P[4]! < 1) {
+      if (!this.captured) { S[0] = yaw; S[1] = pitch; this.captured = true; }
+      yaw = S[0]! + (yaw - S[0]!) * P[4]!;
+      pitch = S[1]! + (pitch - S[1]!) * P[4]!;
+    }
+    const yMax = CERV_Y + (J.thoracic >= 0 && P[3]! > 0 ? TH_Y : 0);
+    yaw = Math.max(-yMax, Math.min(yMax, yaw));
+    pitch = Math.max(-DN_P, Math.min(UP_P, pitch));
+    const nY = this.noiseY, nP = this.noiseP;
+    if (P[5]! > 0 && nY && nP) {
+      nY.step(dt); nP.step(dt);
+      yaw += nY.value * P[5]! * DEG;
+      pitch += nP.value * P[5]! * 0.6 * DEG;
+    }
+    if (this.first) {
+      // start from the current neutral (below), not a jump: smoothers begin at zero gaze
+      yawTotal.reset(0); pitchTotal.reset(0); yawSlow.reset(0); pitchSlow.reset(0);
+      S[2] = 0; S[3] = 0;
+      this.first = false;
+    }
+    // inputs through the target field: a computed double passed as an argument is boxed
+    yawTotal.target = yaw; pitchTotal.target = pitch; yawSlow.target = yaw; pitchSlow.target = pitch;
+    yawTotal.advance(dt); pitchTotal.advance(dt); yawSlow.advance(dt); pitchSlow.advance(dt);
+    const ys = yawSlow.value, ps = pitchSlow.value;
+    // measured head direction in the reference frame → slow integral correction
+    partRestDirToWorld(rig, st, this.headPart, this.V_6_9, this.V_9_12);
+    worldDirToPartRest(rig, st, this.ref, this.V_9_12, this.V_3_6);
+    lx = V[3]!; ly = V[4]!; lz = V[5]!; hz = Math.sqrt(lx * lx + lz * lz);
+    const mYaw = Math.atan2(lx, lz), mPitch = Math.atan2(ly, hz);
+    // integrate only near the settled state (no wind-up during the saccade)
+    if (Math.abs(yaw - ys) < 3 * DEG && Math.abs(pitch - ps) < 3 * DEG) {
+      S[2] = Math.max(-I_MAX, Math.min(I_MAX, S[2]! + I_GAIN * dt * (yawTotal.value - mYaw)));
+      S[3] = Math.max(-I_MAX, Math.min(I_MAX, S[3]! + I_GAIN * dt * (pitchTotal.value - mPitch)));
+    }
+    const yt = yawTotal.value + S[2]!, pt = pitchTotal.value + S[3]!;
+    // yaw split: thoracic 15 % of the slow signal, or whatever the cervical spine cannot take
+    const trunkOn = J.thoracic >= 0 && P[3]! > 0;
+    const ay = Math.abs(ys);
+    const m = trunkOn ? Math.min(TH_Y, Math.max(0.15 * P[3]! * ay, ay - CERV_Y)) : 0;
+    const thYaw = ys < 0 ? -m : m;
+    const neckYaw = Math.max(-J45, Math.min(J45, 0.53 * (ys - thYaw)));
+    const headYaw = Math.max(-J45, Math.min(J45, yt - thYaw - neckYaw));
+    // pitch split: looking down, the thoracic flexes 15 %
+    const thPitch = trunkOn ? 0.15 * P[3]! * Math.min(0, ps) : 0;
+    const neckPitch = 0.45 * (ps - thPitch);
+    const headPitch = pt - thPitch - neckPitch;
+    // thoracic: light additive twist / flexion over the layers below
+    if (trunkOn) {
+      DV[0] = -thPitch; DV[1] = 0; DV[2] = thYaw;
+      addJointDofs(rig, ctx.below, out, this.scratch, J.thoracic, DV);
+    }
+    // neck and head: absolute (pitch up = negative flexion), clamped to the limits
+    DV[0] = -neckPitch; DV[1] = 0; DV[2] = neckYaw;
+    writeJointDofs(rig, out.pose, J.neck, DV);
+    DV[0] = -headPitch; DV[1] = 0; DV[2] = headYaw;
+    writeJointDofs(rig, out.pose, J.head, DV);
+    out.poseWeight[J.neck] = 1;
+    out.poseWeight[J.head] = 1;
+    if (!this.onTargetSent) {
+      const ey = yaw - yawTotal.value, ep = pitch - pitchTotal.value;
+      const err = Math.sqrt(ey * ey + ep * ep) / DEG;
+      if (err < 3) {
+        this.onTargetSent = true;
+        this.evOnTarget.error = err;
+        ctx.emit('onTarget', this.evOnTarget);
+      }
+    }
+    return 'running';
+  }
+}
 
 export const headLook = defineBehaviour({
   id: 'headLook',
@@ -63,151 +251,6 @@ export const headLook = defineBehaviour({
     drift: { default: 1.5, min: 0, max: 10, unit: 'deg', doc: 'Idle gaze drift amplitude (seeded noise).' },
   },
   create(params, rig: RigInfo) {
-    const J = upperJoints(rig);
-    if (J.neck < 0 || J.head < 0) throw new RangeError('headLook: rig needs neck and head joints');
-    const chest = rig.partParent[rig.jointChild[J.neck]!]!;
-    // reference frame: the parent of the thoracic joint's child (lower trunk), else the chest
-    const ref = J.thoracic >= 0 ? rig.partParent[rig.jointChild[J.thoracic]!]! : chest;
-    const headPart = rig.jointChild[J.head]!;
-    const scratch = new Float32Array(rig.jointCount * 4);
-    const V = new Float64Array(12);
-    // views made once: subarray() allocates a new object per call
-    const V_3_6 = V.subarray(3, 6), V_6_9 = V.subarray(6, 9), V_9_12 = V.subarray(9, 12);
-    V[6] = 0; V[7] = 0; V[8] = 1; // head forward (rest axes)
-    const yawTotal = new SpringSmoother(params.saccade), pitchTotal = new SpringSmoother(params.saccade);
-    const yawSlow = new SpringSmoother(params.settle), pitchSlow = new SpringSmoother(params.settle);
-    let noiseY: SmoothNoise | null = null, noiseP: SmoothNoise | null = null;
-    const ang = spineAngles();
-    const thAng = spineAngles();
-    const evOnTarget = { error: 0 };
-    // doubles live in a typed array (closure `let` doubles are re-boxed on every write)
-    // 0 capturedYaw, 1 capturedPitch, 2 integral yaw, 3 integral pitch
-    const S = new Float64Array(4);
-    let first = true;
-    let onTargetSent = false;
-    let captured = false;
-    const cervY = HEAD_LOOK_LIMITS.cervicalYaw * DEG, thY = HEAD_LOOK_LIMITS.thoracicYaw * DEG;
-    const upP = HEAD_LOOK_LIMITS.pitchUp * DEG, dnP = HEAD_LOOK_LIMITS.pitchDown * DEG;
-    const J45 = 45 * DEG, I_MAX = 12 * DEG, I_GAIN = 1.5;
-
-    const setTimes = (): void => {
-      yawTotal.setResponseTime(params.saccade); pitchTotal.setResponseTime(params.saccade);
-      yawSlow.setResponseTime(params.settle); pitchSlow.setResponseTime(params.settle);
-    };
-
-    return {
-      onStart(ctx) {
-        noiseY = new SmoothNoise(ctx.rng.fork(1), 0.35, 1);
-        noiseP = new SmoothNoise(ctx.rng.fork(2), 0.3, 1);
-        first = true;
-        onTargetSent = false;
-        captured = false;
-        S[2] = 0; S[3] = 0;
-      },
-      onParams() {
-        setTimes();
-        onTargetSent = false;
-        captured = false;
-      },
-      update(ctx) {
-        const s = ctx.sensors, st = s.states, dt = ctx.dt, out = ctx.out;
-        // desired gaze direction (world) into V[0..2]
-        const mode = params.mode;
-        if (mode === 'point') {
-          const h = 13 * headPart;
-          V[0] = params.x - st[h]!; V[1] = params.y - st[h + 1]!; V[2] = params.z - st[h + 2]!;
-        } else if (mode === 'direction') {
-          V[0] = params.x; V[1] = params.y; V[2] = params.z;
-        } else {
-          const vx = s.comVel[0]!, vz = s.comVel[2]!;
-          const sp = Math.sqrt(vx * vx + vz * vz);
-          if (s.stabilityMargin < 0 && s.supportCount > 0) {
-            V[0] = s.fallDirection[0]!; V[1] = -0.6; V[2] = s.fallDirection[2]!;
-          } else if (sp > 0.3) {
-            V[0] = vx / sp; V[1] = -0.15; V[2] = vz / sp;
-          } else {
-            V[0] = s.chestForward[0]!; V[1] = -0.15; V[2] = s.chestForward[2]!;
-          }
-        }
-        worldDirToPartRest(rig, st, ref, V, V_3_6);
-        let lx = V[3]!, ly = V[4]!, lz = V[5]!;
-        let hz = Math.sqrt(lx * lx + lz * lz);
-        let yaw = Math.atan2(lx, lz); // + = toward the character's left
-        let pitch = Math.atan2(ly, hz); // + = up
-        if (params.stabilise < 1) {
-          if (!captured) { S[0] = yaw; S[1] = pitch; captured = true; }
-          yaw = S[0]! + (yaw - S[0]!) * params.stabilise;
-          pitch = S[1]! + (pitch - S[1]!) * params.stabilise;
-        }
-        const yMax = cervY + (J.thoracic >= 0 && params.trunk > 0 ? thY : 0);
-        if (yaw > yMax) yaw = yMax; else if (yaw < -yMax) yaw = -yMax;
-        if (pitch > upP) pitch = upP; else if (pitch < -dnP) pitch = -dnP;
-        if (params.drift > 0 && noiseY && noiseP) {
-          noiseY.step(dt); noiseP.step(dt);
-          yaw += noiseY.value * params.drift * DEG;
-          pitch += noiseP.value * params.drift * 0.6 * DEG;
-        }
-        if (first) {
-          // start from the current neutral (below), not a jump: smoothers begin at zero gaze
-          yawTotal.reset(0); pitchTotal.reset(0); yawSlow.reset(0); pitchSlow.reset(0);
-          S[2] = 0; S[3] = 0;
-          first = false;
-        }
-        yawTotal.step(yaw, dt); pitchTotal.step(pitch, dt);
-        yawSlow.step(yaw, dt); pitchSlow.step(pitch, dt);
-        const ys = yawSlow.value, ps = pitchSlow.value;
-        // measured head direction in the reference frame → slow integral correction
-        partRestDirToWorld(rig, st, headPart, V_6_9, V_9_12);
-        worldDirToPartRest(rig, st, ref, V_9_12, V_3_6);
-        lx = V[3]!; ly = V[4]!; lz = V[5]!; hz = Math.sqrt(lx * lx + lz * lz);
-        const mYaw = Math.atan2(lx, lz), mPitch = Math.atan2(ly, hz);
-        // integrate only near the settled state (no wind-up during the saccade)
-        const settled = Math.abs(yaw - ys) < 3 * DEG && Math.abs(pitch - ps) < 3 * DEG;
-        if (settled) {
-          let iy = S[2]! + I_GAIN * dt * (yawTotal.value - mYaw), ip = S[3]! + I_GAIN * dt * (pitchTotal.value - mPitch);
-          if (iy > I_MAX) iy = I_MAX; else if (iy < -I_MAX) iy = -I_MAX;
-          if (ip > I_MAX) ip = I_MAX; else if (ip < -I_MAX) ip = -I_MAX;
-          S[2] = iy; S[3] = ip;
-        }
-        const yt = yawTotal.value + S[2]!, pt = pitchTotal.value + S[3]!;
-        // yaw split: thoracic 15 % of the slow signal, or whatever the cervical spine cannot take
-        let thYaw = 0;
-        if (J.thoracic >= 0 && params.trunk > 0) {
-          const a = Math.abs(ys);
-          let m = 0.15 * params.trunk * a;
-          if (a - cervY > m) m = a - cervY;
-          if (m > thY) m = thY;
-          thYaw = ys < 0 ? -m : m;
-        }
-        let neckYaw = 0.53 * (ys - thYaw);
-        if (neckYaw > J45) neckYaw = J45; else if (neckYaw < -J45) neckYaw = -J45;
-        let headYaw = yt - thYaw - neckYaw;
-        if (headYaw > J45) headYaw = J45; else if (headYaw < -J45) headYaw = -J45;
-        // pitch split: looking down, the thoracic flexes 15 %
-        const thPitch = J.thoracic >= 0 && params.trunk > 0 && ps < 0 ? 0.15 * params.trunk * ps : 0;
-        const neckPitch = 0.45 * (ps - thPitch);
-        const headPitch = pt - thPitch - neckPitch;
-        // thoracic: light additive twist / flexion over the layers below
-        if (J.thoracic >= 0 && params.trunk > 0) {
-          thAng.flexion = -thPitch; thAng.lateralBend = 0; thAng.rotation = thYaw;
-          addJointDofs(rig, ctx.below, out, scratch, J.thoracic, spineD(thAng));
-        }
-        // neck and head: absolute (pitch up = negative flexion), clamped to the limits
-        ang.flexion = -neckPitch; ang.lateralBend = 0; ang.rotation = neckYaw;
-        writeJointDofs(rig, out.pose, J.neck, spineD(ang));
-        ang.flexion = -headPitch; ang.lateralBend = 0; ang.rotation = headYaw;
-        writeJointDofs(rig, out.pose, J.head, spineD(ang));
-        out.poseWeight[J.neck] = 1;
-        out.poseWeight[J.head] = 1;
-        const ey = yaw - yawTotal.value, ep = pitch - pitchTotal.value;
-        const err = Math.sqrt(ey * ey + ep * ep) / DEG;
-        if (!onTargetSent && err < 3) {
-          onTargetSent = true;
-          evOnTarget.error = err;
-          ctx.emit('onTarget', evOnTarget);
-        }
-        return 'running';
-      },
-    };
+    return new HeadLook(params, rig);
   },
 });

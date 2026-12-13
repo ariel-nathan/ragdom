@@ -92,6 +92,9 @@ describe('bodyBalance (fixture rig, synthetic sensors)', () => {
     (sensors.comVel as Float64Array)[0] = 0.5;
     let step: Record<string, number | string | boolean> | undefined;
     for (let k = 30; k < 60 && !step; k++) {
+      // 'step' is only reported once the foot really leaves the ground: lift the left foot in
+      // the synthetic sensors after a few frames (a static sensor frame never shows a lift)
+      if (k === 40) { (sensors.footL as { touching?: boolean }).touching = false; (sensors.footL as { contact: boolean }).contact = false; }
       stack.update(sensors, noWorld, k * DT, DT);
       for (const e of stack.events) if (e.type === 'step') step = e.data;
     }
