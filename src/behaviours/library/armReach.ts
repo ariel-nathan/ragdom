@@ -124,7 +124,7 @@ import { ARM_DOFS, ArmSolver } from '../ik/armSolver.js';
 import { defineBehaviour } from '../params.js';
 import { clampJointInto } from '../poseKernels.js';
 import { conjInto, mulInto } from '../quat.js';
-import { rigCache } from '../rigCache.js';
+import { KIND_HINGE, rigCache } from '../rigCache.js';
 import { TONE_MAX, type BehaviourContext } from '../types.js';
 import { addJointDofs, hingeD, normalize32, rateLimitJoint, shoulderD, trackDof, upperJoints } from './upperBody.js';
 
@@ -307,6 +307,9 @@ export const armReach = defineBehaviour({
     const PV = new Float64Array(3);
     const PRESENT_TIME = 0.6;
     const shJ = [cl.shoulder, cr.shoulder], elJ = [cl.elbow, cr.elbow];
+    /** Leash per joint (rad): the elbow's is shorter (LEASH_EL). A table, not a branch on the joint. */
+    const leashLim = new Float64Array(rig.jointCount).fill(LEASH);
+    for (const e of elJ) if (e >= 0) leashLim[e] = LEASH_EL;
     let innerThigh = false;
     let part = -1;
     let ownArm = 0; // +1 when the target part is on the left arm, -1 right
@@ -932,17 +935,31 @@ export const armReach = defineBehaviour({
       mulInto(QM, 8, QM, 0, QM, 4); // measured D = A_parent⁻¹ · A_child
       const o = 4 * j;
       let dot = QM[8]! * pose[o]! + QM[9]! * pose[o + 1]! + QM[10]! * pose[o + 2]! + QM[11]! * pose[o + 3]!;
-      const sign = dot < 0 ? -1 : 1;
-      dot = Math.abs(dot);
-      const ang = 2 * Math.acos(dot > 1 ? 1 : dot);
-      const lim = j === elJ[0] || j === elJ[1] ? LEASH_EL : LEASH;
+      // (doubles only, no number/integer mixes: an optimising tier may box a value merged from both)
+      const neg = dot < 0;
+      if (neg) dot = -dot;
+      const ang = 2 * Math.acos(Math.min(dot, 1));
+      const lim = leashLim[j]!;
       if (ang > lim) {
-        const t = lim / ang, half = ang / 2, sn = Math.sin(half);
-        const a = Math.sin((1 - t) * half) / sn, b = (Math.sin(t * half) / sn) * sign;
+        const t = lim / ang, half = 0.5 * ang, sn = Math.sin(half);
+        const a = Math.sin((1 - t) * half) / sn;
+        let b = Math.sin(t * half) / sn;
+        if (neg) b = -b;
         for (let k = 0; k < 4; k++) pose[o + k] = a * QM[8 + k]! + b * pose[o + k]!;
         normalize32(pose, o);
-        // the shortest way from the measured rotation can leave the joint range: keep it inside
-        clampJointInto(cache, pose, j);
+        // the shortest way from the measured rotation can leave the joint range: keep it inside.
+        // A hinge (the elbow, whose shorter lead makes this the steady path) is clamped here: the
+        // shared clampJointInto passes the clamped angle as a call argument, which V8 boxes (16 B)
+        // whenever that callee is not inlined, as under load.
+        if (cache.kind[j] === KIND_HINGE) {
+          const b3 = 3 * j, ax = cache.axis[b3]!, ay = cache.axis[b3 + 1]!, az = cache.axis[b3 + 2]!;
+          let ha = 2 * Math.atan2(pose[o]! * ax + pose[o + 1]! * ay + pose[o + 2]! * az, pose[o + 3]!);
+          if (ha > Math.PI) ha -= 2 * Math.PI; else if (ha < -Math.PI) ha += 2 * Math.PI;
+          const lo = cache.lim[6 * j]!, hi = cache.lim[6 * j + 1]!;
+          if (ha < lo) ha = lo; else if (ha > hi) ha = hi;
+          const hs = Math.sin(0.5 * ha);
+          pose[o] = ax * hs; pose[o + 1] = ay * hs; pose[o + 2] = az * hs; pose[o + 3] = Math.cos(0.5 * ha);
+        } else clampJointInto(cache, pose, j);
         for (let k = 0; k < 4; k++) prevPose[o + k] = pose[o + k]!;
       }
     };
