@@ -51,7 +51,9 @@
  *    stick there (seen on overhead targets).
  *  - The other arm as target: it comes forward to meet the hand (additive, 0.6 s):
  *    for the forearm and hand shoulder flexion 30°, internal rotation 50°, elbow
- *    90°; for the shoulder, upper arm and elbow higher and across (flexion 60°,
+ *    90°; for the upper arm out to the side (flexion 30°, abduction 30°, elbow 60°: the
+ *    forearm points forward, out of the reaching hand's way); for the shoulder and elbow
+ *    higher and across (flexion 60°,
  *    adduction 20°, internal rotation 40°, elbow 100°), which opens those faces to
  *    the other hand. The hand plans once the arm is mostly there and rises over it
  *    on its own side (first, for the high pose).
@@ -296,6 +298,11 @@ export const armReach = defineBehaviour({
     // opening those faces to the other hand (solved offline: all three then reachable with the
     // palm square on, inside the limits)
     const PRESENT_HIGH = Float64Array.of(60 * DEG, -20 * DEG, 40 * DEG, 100 * DEG);
+    // for the upper arm the arm comes out to the side and a little forward with the elbow half bent:
+    // the front-outer face opens to the other hand and the forearm points forward, out of the way
+    // (held across the chest, as for the shoulder, the forearm and hand caught the reaching hand
+    // under them when standing on the feet)
+    const PRESENT_UPPER = Float64Array.of(30 * DEG, 30 * DEG, 0, 60 * DEG);
     let PRESENT = PRESENT_LOW;
     const PV = new Float64Array(3);
     const PRESENT_TIME = 0.6;
@@ -344,7 +351,7 @@ export const armReach = defineBehaviour({
       if (params.target === 'part' && part < 0) throw new RangeError(`armReach: unknown part '${partName}'`);
       const region = part >= 0 ? rig.partRegion[part]! : null;
       ownArm = region === 'arm_l' ? 1 : region === 'arm_r' ? -1 : 0;
-      PRESENT = site && (params.site.startsWith('shoulder') || params.site.startsWith('upperarm') || params.site.startsWith('elbow')) ? PRESENT_HIGH : PRESENT_LOW;
+      PRESENT = site && params.site.startsWith('upperarm') ? PRESENT_UPPER : site && (params.site.startsWith('shoulder') || params.site.startsWith('elbow')) ? PRESENT_HIGH : PRESENT_LOW;
       if (site) { offset[0] = site.offset[0]; offset[1] = site.offset[1]; offset[2] = site.offset[2]; }
       else { offset[0] = params.x; offset[1] = params.y; offset[2] = params.z; }
       ikOpts.clavicle = params.clavicle;

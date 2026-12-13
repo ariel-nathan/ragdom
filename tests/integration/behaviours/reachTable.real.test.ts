@@ -105,13 +105,9 @@ describe('armReach reach table (real physics)', () => {
         expect(ok(r) || r.events.some((e) => e.startsWith('assistNeeded')), `${site}`).toBe(true);
       } else if (!ok(r)) misses.push(r);
     }
-    // every upper-body, head, neck, trunk, hip and thigh site is reached by the best hand; the one
-    // known exception is the upper arm with the other hand, which can be caught under the presented
-    // forearm (lying across the chest) and stay caught after the one re-plan: it is reached alone
-    // but not in every world (the result depends on tiny physics differences)
+    // every upper-body, head, neck, arm, trunk, hip and thigh site is reached by the best hand
     for (const r of misses) report(`  miss: ${r.site} (${r.hand}) ${(100 * r.dist).toFixed(1)} cm ${r.events.join(',')}`);
-    expect(misses.length, misses.map((r) => r.site).join(', ')).toBeLessThanOrEqual(1);
-    for (const r of misses) expect(r.site).toMatch(/^upperarm_/);
+    expect(misses.map((r) => `${r.site} (${r.hand}) ${(100 * r.dist).toFixed(1)} cm`)).toEqual([]);
     for (const r of rows) expect(r.events.some((e) => e.startsWith('error')), `${r.site} ${r.hand}: no behaviour error`).toBe(false);
   }, 600_000);
 
