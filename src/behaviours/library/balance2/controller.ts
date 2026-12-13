@@ -143,6 +143,7 @@ export const BALANCE_B_TUNING = {
   tdLeadV: 0.45, tdLeadFast: 0.07, tdLeadLevel: 0.02,
   // crossover via point distance ahead of the stance foot (m; with crossMax > 0)
   crossVia: 0.22,
+  ncConfRes: 0.8, ncConfK: 2,
   // external acceleration observer for the planner: on/off, filter time (s), dead band and limit (m/s²)
   // (round 6, off: every variant tried loses badly, e.g. objective PASS 223 -> 113; shove unchanged)
   extObs: 0, extTau: 0.1, extDead: 0.5, extMax: 3,
@@ -203,6 +204,8 @@ export interface BalanceBDebug {
   capSteps: number;
   /** How far (m) the capture point stays outside the last foot of that sequence when it is not caught, else 0. */
   capResidual: number;
+  /** 1 once the plan missed by more than ncConfRes at ncConfK consecutive recovery touchdowns (for the give-up). */
+  ncConfirmed: number;
   recoverySteps: number;
   totalSteps: number;
   desperation: number;
@@ -295,7 +298,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     startYaw: 0.5, targetYaw: 0.5, heading: 0.5, omega: 3.2, groundY: 0.5, weakness: 1.5,
     desperation: 0.5, legDecay: 1.5, giveTimer: -0.5, staggerT: 0.5, calmT: 0.5, lastLand: -10.5, failT: 0.5, bothOff: 0.5, bodyT: 0.5,
     time: 0.5, dt: 0.016, recoverySteps: 0, totalSteps: 0, closeSteps: 0, marginNow: 0.5, marginPred: 0.5, speed: 0.5,
-    shortfall: 0.5, notCapturable: 0, capSteps: 0, capResidual: 0.5, pelvisCmdY: 0.9, pelvisPoseY: 0.9, ffSum: 0.5, refGlide: 0.5, lastFoot: -1, calmLand: false, refHold: false, pickFoot: -1, pickT: 0.5, settleHold: false, fixed: false, ncLanded: false,
+    shortfall: 0.5, notCapturable: 0, capSteps: 0, capResidual: 0.5, pelvisCmdY: 0.9, pelvisPoseY: 0.9, ffSum: 0.5, refGlide: 0.5, lastFoot: -1, calmLand: false, refHold: false, pickFoot: -1, pickT: 0.5, settleHold: false, fixed: false, ncLanded: false, ncRun: 0, ncConfirmed: 0,
   };
   // (the 0.5 literals above only give V8 a double field representation; real initial values here)
   v.desperation = 0; v.legDecay = 1; v.staggerT = 0; v.calmT = 0; v.bothOff = 0; v.bodyT = 0; v.failT = 0;
@@ -365,7 +368,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   let reqPending = false;
 
   const debug: BalanceBDebug = {
-    mode: 0, swingSide: -1, swingPhase: 0, swingDur: 0, shortfall: 0, notCapturable: 0, capSteps: 0, capResidual: 0, recoverySteps: 0, totalSteps: 0, desperation: 0, legDecay: 1, disturbed: false, closing: false,
+    mode: 0, swingSide: -1, swingPhase: 0, swingDur: 0, shortfall: 0, notCapturable: 0, capSteps: 0, capResidual: 0, ncConfirmed: 0, recoverySteps: 0, totalSteps: 0, desperation: 0, legDecay: 1, disturbed: false, closing: false,
     failReason: '', weakness: 1, ffClamp: 1, ffTorque: 0, marginNow: 0, marginPred: 0,
     xi, xiP, xiRef, copDes, swingRef, swingTarget, pelvisCmd, copEst, copI, ffJoint: tq.joint, swingIk: new Float64Array(4),
   };
@@ -790,6 +793,13 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
 
   function touchdown(ctx: BehaviourContext): void {
     const sw = v.swingSide;
+    if (!v.closing && !v.voluntary) {
+      // confirmed not capturable: the plan's residual above ncConfRes at ncConfK consecutive recovery touchdowns
+      // (round 6, ten seeds of push 60/75/100, shove, double, slope and rough pushes: 2 x 0.8 m flags no run that
+      // recovers; a single touchdown flags recovered push-75 runs at every margin that flags any fall)
+      v.ncRun = v.capResidual > BALANCE_B_TUNING.ncConfRes ? v.ncRun + 1 : 0;
+      v.ncConfirmed = v.ncRun >= BALANCE_B_TUNING.ncConfK ? 1 : 0;
+    }
     if (BALANCE_B_TUNING.ncFail === 1 && v.notCapturable === 1 && !v.closing && !v.voluntary) v.ncLanded = true;
     stance[sw] = 1;
     stRamp[sw] = 0;
@@ -1814,7 +1824,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     debug.mode = v.mode;
     debug.swingSide = v.swingSide;
     debug.swingDur = v.swingDur;
-    debug.shortfall = v.shortfall; debug.notCapturable = v.notCapturable; debug.capSteps = v.capSteps; debug.capResidual = v.capResidual;
+    debug.shortfall = v.shortfall; debug.notCapturable = v.notCapturable; debug.capSteps = v.capSteps; debug.capResidual = v.capResidual; debug.ncConfirmed = v.ncConfirmed;
     debug.swingPhase = v.mode === MODE_SWING ? v.swingT / (v.swingDur + v.swingHold) : v.mode === MODE_SHIFT ? -v.shiftT : 0;
     debug.recoverySteps = v.recoverySteps;
     debug.totalSteps = v.totalSteps;
