@@ -145,7 +145,7 @@ export const BALANCE_B_TUNING = {
   crossVia: 0.22,
   ncConfRes: 0.8, ncConfK: 2,
   // trailGo (standLogic): 1 recovery step only, 2 also the closing step; trailing load below trailLoad, active for trailAct s, within trailWin s of the landing, ξ beyond the landed foot by trailOut m
-  unplHold: 0.2,
+  unplHold: 0.2, annLate: 0.11,
   recShift: 0, recShiftLoad: 0.6, recShiftMax: 0.06,
   trailGo: 0, trailLoad: 0.1, trailAct: 0.03, trailWin: 0.3, trailOut: 0.02, trailV: 0.6,
   // external acceleration observer for the planner: on/off, filter time (s), dead band and limit (m/s²)
@@ -910,7 +910,10 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       const hold = BALANCE_B_TUNING.unplHold > 0 && v.disturbed && v.mode === MODE_STAND && v.lastFoot === 1 - k && v.time - v.lastLand < BALANCE_B_TUNING.unplHold;
       const unpl = !hold && (!swinging || v.air) && !falling && !(BALANCE_B_TUNING.failNoUnpl === 1 && v.mode === MODE_FAIL) && everTouched[k] === 1 && clearance[k]! > BALANCE_B_TUNING.unplClr
         && (touchOff[k]! * ctx.dt >= BALANCE_B_TUNING.unplT || actT >= BALANCE_B_TUNING.unplActive) && actT <= BALANCE_B_TUNING.unplLate;
-      if (planned || unpl) {
+      // annLate: a foot active (off the ground or sliding) for longer than the judge's pairing window cannot be paired
+      // with this announcement any more (e.g. knocked off by the push): announcing it would only add a phantom step
+      const late = BALANCE_B_TUNING.annLate > 0 && actT > BALANCE_B_TUNING.annLate;
+      if ((planned || unpl) && !late) {
         stepOpen[k] = 1;
         if (planned) { announced[0] = swingTarget[0]!; announced[1] = swingTarget[2]!; }
         const x = planned ? swingTarget[0]! : footPos[3 * k]!, z = planned ? swingTarget[2]! : footPos[3 * k + 2]!;
