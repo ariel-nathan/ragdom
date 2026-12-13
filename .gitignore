@@ -3,3 +3,4 @@ dist/
 sandbox/dist/
 reports/
 *.log
+.claude/worktrees/

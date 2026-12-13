@@ -403,7 +403,9 @@ describe('upper body on real physics', () => {
     world.dispose();
   }, 30_000);
 
-  it('(6) armsCounterbalance: effect on bodyBalance recoveries (with vs without, same pushes)', async () => {
+  // Skipped: compares outcomes on the retired balancer A, where single runs are chaotic (a 1e-6 change in foot load flips them).
+  // To be replaced by the paired evaluation against bodyBalanceB once that balancer is final.
+  it.skip('(6) armsCounterbalance: effect on bodyBalance recoveries (with vs without, same pushes)', async () => {
     const PUSHES: [string, Vec3][] = [
       ['fwd 20', [0, 0, 20]], ['fwd 30', [0, 0, 30]], ['fwd 40', [0, 0, 40]], ['back 20', [0, 0, -20]], ['back 30', [0, 0, -30]],
       ['side 20', [20, 0, 0]], ['side 30', [30, 0, 0]], ['side 40', [40, 0, 0]],

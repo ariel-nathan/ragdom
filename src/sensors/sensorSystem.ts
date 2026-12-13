@@ -108,6 +108,11 @@ function makeFoot(): CompleteFootSensor {
     phaseTime: 0.5,
     groundBody: -1,
     groundVelocity: new Float64Array(3),
+    force: 0.5,
+    cop: new Float64Array(3),
+    copMargin: 0.5,
+    copRaw: new Float64Array(3),
+    copRawMargin: 0.5,
   };
 }
 
@@ -143,6 +148,11 @@ function makeFrame(P: number): CompleteSensorFrame {
     supportCenter: new Float64Array(3),
     groundVelocity: new Float64Array(3),
     pendulumHeight: 0.5,
+    groundForce: 0.5,
+    weightFraction: 0.5,
+    cop: new Float64Array(3),
+    copMargin: 0.5,
+    partForce: new Float32Array(P),
     omega0: 0.5,
     capturePoint: new Float64Array(3),
     stabilityMargin: -Infinity,
@@ -296,6 +306,11 @@ export const createSensorSystem: (rig: RigInfo) => CompleteSensorSystem = (rig: 
   /** Supporting contact points (x, z) per foot this step. */
   const footPts = new Float64Array(2 * 2 * MAX_FOOT_RAW_POINTS);
   const footPtsN = new Int32Array(2);
+  /** Ground reaction sums: [impL, impR, impTotal] and impulse-weighted point sums [L xyz, R xyz, total xyz]. */
+  const grfImp = new Float64Array(3);
+  const grfCop = new Float64Array(9);
+  /** Normal impulse per part (sum of its non-self slots). */
+  const partImp = new Float64Array(P);
   /** Sum of the supporting contact points' heights per foot (all of them, not only the kept ones). */
   const footPtsY = new Float64Array(2);
   const footPtsYN = new Int32Array(2);
@@ -612,6 +627,9 @@ export const createSensorSystem: (rig: RigInfo) => CompleteSensorSystem = (rig: 
     footEvidence.fill(0);
     footImpulse.fill(0);
     footPtsN.fill(0);
+    grfImp.fill(0);
+    grfCop.fill(0);
+    partImp.fill(0);
     footPtsY.fill(0);
     footPtsYN.fill(0);
     footCtBody.fill(-1);
@@ -642,6 +660,20 @@ export const createSensorSystem: (rig: RigInfo) => CompleteSensorSystem = (rig: 
       pcn[3 * p + 2] = pcn[3 * p + 2]! + nz;
       if (approach > pis[p]!) pis[p] = approach;
       const s = footSide[p]!;
+      const impN = data[d + 8]!;
+      if (impN > 0 && impN < Infinity) {
+        partImp[p] = partImp[p]! + impN;
+        grfImp[2] = grfImp[2]! + impN;
+        grfCop[6] = grfCop[6]! + impN * data[d]!;
+        grfCop[7] = grfCop[7]! + impN * data[d + 1]!;
+        grfCop[8] = grfCop[8]! + impN * data[d + 2]!;
+        if (s >= 0) {
+          grfImp[s] = grfImp[s]! + impN;
+          grfCop[3 * s] = grfCop[3 * s]! + impN * data[d]!;
+          grfCop[3 * s + 1] = grfCop[3 * s + 1]! + impN * data[d + 1]!;
+          grfCop[3 * s + 2] = grfCop[3 * s + 2]! + impN * data[d + 2]!;
+        }
+      }
       if (s >= 0) {
         footCount[s] = footCount[s]! + 1;
         footNormalSum[3 * s] = footNormalSum[3 * s]! + nx;
@@ -969,6 +1001,74 @@ export const createSensorSystem: (rig: RigInfo) => CompleteSensorSystem = (rig: 
     }
   }
 
+  /** Ground reaction force and centres of pressure from the contact impulse slots (see types.ts). */
+  function stageGroundReaction(input: SensorInput): void {
+    const dt = sc[S_DT]!;
+    const inv = dt > 0 ? 1 / dt : 0;
+    const pf = frame.partForce;
+    for (let p = 0; p < P; p++) pf[p] = partImp[p]! * inv;
+    const raw = input.partCopRaw;
+    const rawOk = raw !== undefined && raw.length >= 3 * P;
+    for (let s = 0; s < 3; s++) {
+      const imp = grfImp[s]!;
+      const force = imp * inv;
+      const cop = s === 0 ? frame.footL.cop : s === 1 ? frame.footR.cop : frame.cop;
+      let margin = Number.NaN;
+      if (force >= C.GRF_MIN_FORCE) {
+        cop[0] = grfCop[3 * s]! / imp;
+        cop[1] = grfCop[3 * s + 1]! / imp;
+        cop[2] = grfCop[3 * s + 2]! / imp;
+        pt2[0] = cop[0]!;
+        pt2[1] = cop[2]!;
+        if (s < 2) {
+          const foot = s === 0 ? frame.footL : frame.footR;
+          signedDistanceToConvexPolygonArr(pt2, 0, foot.supportPoints, foot.supportPointCount, sc, S_MARGIN);
+        } else {
+          signedDistanceToConvexPolygonArr(pt2, 0, frame.supportPolygon, frame.supportCount, sc, S_MARGIN);
+        }
+        margin = sc[S_MARGIN]!;
+      } else {
+        cop[0] = Number.NaN;
+        cop[1] = Number.NaN;
+        cop[2] = Number.NaN;
+      }
+      if (s < 2) {
+        const foot = s === 0 ? frame.footL : frame.footR;
+        foot.force = force;
+        foot.copMargin = margin;
+        // unclamped CoP: the world's raw value when given, else the slot CoP
+        const cr = foot.copRaw;
+        let rm = Number.NaN;
+        if (force >= C.GRF_MIN_FORCE) {
+          const f3 = 3 * footIdx[s]!;
+          if (rawOk && raw![f3]! * 0 === 0 && raw![f3 + 1]! * 0 === 0 && raw![f3 + 2]! * 0 === 0) {
+            cr[0] = raw![f3]!;
+            cr[1] = raw![f3 + 1]!;
+            cr[2] = raw![f3 + 2]!;
+            pt2[0] = cr[0]!;
+            pt2[1] = cr[2]!;
+            signedDistanceToConvexPolygonArr(pt2, 0, foot.supportPoints, foot.supportPointCount, sc, S_MARGIN);
+            rm = sc[S_MARGIN]!;
+          } else {
+            cr[0] = cop[0]!;
+            cr[1] = cop[1]!;
+            cr[2] = cop[2]!;
+            rm = margin;
+          }
+        } else {
+          cr[0] = Number.NaN;
+          cr[1] = Number.NaN;
+          cr[2] = Number.NaN;
+        }
+        foot.copRawMargin = rm;
+      } else {
+        frame.groundForce = force;
+        frame.copMargin = margin;
+        frame.weightFraction = (force * invTotalMass) / g;
+      }
+    }
+  }
+
   function stageBalance(): void {
     const com = frame.com, v = frame.comVel, gv = frame.groundVelocity;
     const poly = frame.supportPolygon, ns = frame.supportCount;
@@ -1190,6 +1290,7 @@ export const createSensorSystem: (rig: RigInfo) => CompleteSensorSystem = (rig: 
     stageGround(input);
     stageSupport();
     stageBalance();
+    stageGroundReaction(input);
     stageAirborne();
     stagePrediction(input);
     stagePosture();

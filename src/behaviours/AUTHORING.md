@@ -102,9 +102,26 @@ failed and removed (an `error` event carries the message); others carry on.
      shapes through it go megamorphic and box every number (kilobytes per step).
      On hot paths use `setJointDofs(rig, pose, j, dofs)` with a `Float64Array` in
      `jointDofs` order.
-   - V8 also boxes a double passed to or returned from a helper it does not inline.
-     That is harmless young garbage (16 B each), but keep such calls modest. The
-     stack itself is verified allocation-free.
+   - V8 boxes a double (16 B) that is returned from, or computed and passed to, a
+     helper it does not inline. Hot helpers therefore come in void `...Into` forms
+     that leave results in arrays: `writeJointDofs` (clamp correction left in
+     `CLAMP_OUT[0]`), `solveArmIKInto` (residual in `result.residual`),
+     `clampJointInto`. Smoothers take their input through a field
+     (`smoother.target = x; smoother.advance(dt)`; `noise.step(dt); noise.value`).
+     The wrappers that return numbers (`setJointDofs`, `solveArmIK`, `update(x, dt)`)
+     remain for use off the hot path.
+   - Initialise numeric class fields with a double (`value = 0.5`, then reset them),
+     keep per-instance numeric constants at module scope or in a typed array, and
+     prefer branch-free `Math.min/max` clamps to rarely taken branches. Closures
+     created per instance share optimised code once a second character exists and
+     lose constant folding, and a cold branch that deoptimises boxes every double
+     until re-optimised. A class with methods (see `headLook`) avoids the first problem.
+   - Do not read imported numeric constants in hot code: under module runners that
+     wrap imports in getters (vitest) each read is a call whose result is boxed.
+     Copy them to a module-local `const`.
+   - Budget: < 16 B per update per behaviour in steady state, framework included.
+     `tests/behaviours/upperBody.test.ts` measures it with the sampling heap profiler,
+     on a second instance with freshly loaded modules.
 3. **Only touch the joints you are about.** Write weights only for your joints;
    leave the rest at weight 0. The caller can further restrict you with
    `regions`; outside them your writes are discarded.
@@ -194,7 +211,16 @@ can be told apart.
     clamping, and keeping the arm out of the trunk (swivel search);
   - the result holds the residual, inRange, clamp correction, swivel, penetration,
     and the hand, elbow and shoulder positions;
-  - also `canReach`, `handPoint`, `palmNormal`, `armChain`.
+  - also `solveArmIKInto` (void, allocation-free), `canReach`, `handPoint`,
+    `palmNormal`, `armChain`.
+- Joint limits: one source of truth, `src/rig/limits.ts`. The physics joints and
+  every clamp here use it; `tests/behaviours/limitAgreement.test.ts` and
+  `tests/integration/behaviours/limitBoundary.real.test.ts` check the agreement.
+- Body surface (`bodySurface.ts`): `BODY_SITES` / `BODY_SITE_NAMES` are named points
+  on the body (head_front, face, chest_l, lower_back, kidney_r, forearm_l,
+  thigh_inner_r, shin_l, foot_r, ...). `projectToSurface` projects a direction from a
+  part's COM onto its collision shape and gives the outward normal; `surfaceDistance`
+  is the signed distance of a world point to a part's surface.
 - Library:
   - `holdPose`, `createHoldPose`;
   - `relax`, which removes a fraction of the tone and fades back;
@@ -202,10 +228,21 @@ can be told apart.
     `rampTime`, and persists. Start it with `{ fadeIn: 0 }` for an instant switch.
   - upper body. Each file's header documents its params, events, regions and
     recommended priority:
-    - `headLook`: gaze at a point or direction, live;
-    - `armReach`: hand to a world point or a point on the body, with a press;
-    - `flinch`: protective reaction;
-    - `armsCounterbalance`: arms windmill against a fall;
+    - `headLook`: gaze at a point or direction, live. The yaw is split over the
+      thoracic spine, neck and head, up to ±113° (cervical 80° + thoracic 33°,
+      `HEAD_LOOK_LIMITS`);
+    - `armReach`: hand to a world point, a named `site` or a point on a part. It
+      routes round the trunk, approaches along the surface normal, then presses,
+      with trunk assistance (`trunk`) and closed-loop correction on the measured
+      hand. When the target is on the other arm, that arm comes forward to meet the
+      hand. Events: `reached`, `unreachable`, `lost`, and `assistNeeded` {hand,
+      residual, leg, hipFlexion, kneeFlexion} for leg targets beyond arm + trunk
+      reach (`legs: true` applies that flexion);
+    - `flinch`: protective reaction, with per-joint latencies (neck first, arms
+      later) and minimum-jerk profiles at human peak speeds (sources in the file
+      header);
+    - `armsCounterbalance`: arms windmill against a fall, with capped joint speeds
+      and accelerations and a 0.1 s reaction latency;
     - `breathe`: idle breathing.
   - `LIBRARY`: an array of every library definition, for tools such as the sandbox panel.
 - Signals: `SpringSmoother(3)`, `LowPass`, `Envelope` (attack-hold-release),

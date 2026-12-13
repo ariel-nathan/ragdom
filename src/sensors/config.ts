@@ -196,3 +196,6 @@ export const PART_NEAR_GROUND = 0.05;
  * is always near the ground when standing.
  */
 export const KNEE_DOWN_MAX_HEIGHT = 0.12;
+
+/** Ground reaction (N) below which a centre of pressure is not defined (NaN). ~0.7 % of body weight. */
+export const GRF_MIN_FORCE = 5;
