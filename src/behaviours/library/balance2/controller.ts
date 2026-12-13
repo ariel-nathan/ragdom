@@ -177,6 +177,10 @@ export const BALANCE_B_TUNING = {
   // edgeFail: give up (reason footRoll) when the capture point is more than edgeM m outside the support and a supporting foot
   // already rolls about its edge (tilt above edgeTilt rad): the body pitches over the foot, the lift that follows is the fall
   edgeFail: 1, edgeM: 0.3, edgeTilt: 0.2,
+  // rollFail: in single support, give up (reason footRoll) when the capture point is more than rollM m outside the support and the only
+  // supporting foot is starting to roll (tilt above rollTilt rad and rising faster than rollRate rad/s): a hard backward push pitches
+  // the body over the heel and kicks that foot up before the edge test (edgeTilt) sees it; 0 = off (on: push 100 68 -> 78/80, recoveries identical)
+  rollFail: 1, rollM: 0.3, rollTilt: 0.06, rollRate: 1.5,
   // trailSup 1: a foot carrying less than trailSupLoad of the weight and moving faster than trailSupV m/s (dragged) is not support
   trailSup: 0, trailSupLoad: 0.1, trailSupV: 0.3,
   // swing leg solved from where the pelvis will be: orientation advanced by its angular velocity over swQLead s and height by its
@@ -401,7 +405,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   const footPos = new Float64Array(6), footVel = new Float64Array(6), footNrm = new Float64Array(6), footFwd = new Float64Array(4);
   const contact = new Uint8Array(2), touching = new Uint8Array(2);
   const groundH = new Float64Array(2);
-  const clearance = new Float64Array(2), cornerLow = new Float64Array(2), ftilt = new Float64Array(2), load = new Float64Array(2), fForce = new Float64Array(2);
+  const clearance = new Float64Array(2), cornerLow = new Float64Array(2), ftilt = new Float64Array(2), ftiltRate = new Float64Array(2), load = new Float64Array(2), fForce = new Float64Array(2);
   const rect: Rect[] = [makeRect(footHX, footHZ), makeRect(footHX, footHZ)];
   /** Real support: hull of the stance feet's sensor supportPoints (realN = 0 when fewer than 3), per-foot share of the sole area. */
   const realPts = new Float64Array(64), realPoly = new Float64Array(16), realUsed = new Uint8Array(32), footArea = new Float64Array(2);
@@ -511,6 +515,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         cornerLow[k] = lo;
       }
       groundH[k] = Number.isFinite(f.groundHeight) ? f.groundHeight : footPos[3 * k + 1]! - clearance[k]!;
+      ftiltRate[k] = ctx.dt > 0 ? (f.tilt - ftilt[k]!) / ctx.dt : 0;
       ftilt[k] = f.tilt;
       load[k] = f.load;
       fForce[k] = f.force ?? 0;
@@ -1216,6 +1221,10 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       for (let k = 0; k < 2; k++) {
         if (contact[k] === 1 && stance[k] === 1 && ftilt[k]! > BALANCE_B_TUNING.edgeTilt) { startFail(ctx, 'footRoll'); return; }
       }
+    }
+    if (BALANCE_B_TUNING.rollFail > 0 && v.disturbed && v.mode === MODE_SWING && v.marginNow < -BALANCE_B_TUNING.rollM) {
+      const k = 1 - v.swingSide;
+      if (contact[k] === 1 && ftilt[k]! > BALANCE_B_TUNING.rollTilt && ftiltRate[k]! > BALANCE_B_TUNING.rollRate) { startFail(ctx, 'footRoll'); return; }
     }
     if (contact[0] === 0 && contact[1] === 0) v.bothOff += ctx.dt; else v.bothOff = 0;
     if (v.bothOff > 0.25 && ctx.elapsed > 0.5) { startFail(ctx, 'feetOffGround'); return; }
