@@ -146,6 +146,9 @@ export const BALANCE_B_TUNING = {
   ncConfRes: 0.8, ncConfK: 2,
   // trailGo (standLogic): 1 recovery step only, 2 also the closing step; trailing load below trailLoad, active for trailAct s, within trailWin s of the landing, ξ beyond the landed foot by trailOut m
   unplHold: 0.2, annLate: 0.11,
+  // flatPick (rough ground): on/off, patch half-size, unevenness tolerance, search radius, minimum gain (m)
+  // (round 7, off: rough-push pass 9 -> 7 (flatR 0.05) / 3 (0.08) of 40, recovered 24 -> 23)
+  flat: 0, flatPatch: 0.06, flatTol: 0.015, flatR: 0.05, flatGain: 0.01,
   recShift: 0, recShiftLoad: 0.6, recShiftMax: 0.06,
   trailGo: 0, trailLoad: 0.1, trailAct: 0.03, trailWin: 0.3, trailOut: 0.02, trailV: 0.6,
   // external acceleration observer for the planner: on/off, filter time (s), dead band and limit (m/s²)
@@ -356,6 +359,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   /** Numeric call arguments for the geometry helpers (see geometry.ts: no boxed doubles on the hot path). */
   const ga = new Float64Array(8);
   const crossV = new Float64Array(2);
+  const flatOff = new Float64Array(2);
   const profY = new Float64Array(PROFILE_N);
   let profN = 0, profFrame = 0;
   const pPred = new Float64Array(3), ikUp = new Float64Array(3), ikFwd = new Float64Array(3), ikPt = new Float64Array(3), ikFootQ = new Float64Array(4);
@@ -682,6 +686,41 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     profN = hi - lo > BALANCE_B_TUNING.profMin ? PROFILE_N : 0;
   }
 
+  /** Ground height under (x, z) from above the pelvis; NaN on a miss. */
+  function groundAt(ctx: BehaviourContext, x: number, z: number): number {
+    rayO[0] = x; rayO[1] = P[1]! + 0.3; rayO[2] = z;
+    return ctx.world.raycast(rayO, rayD, 3, hit) ? hit.point[1] : NaN;
+  }
+
+  /** Unevenness of the sole patch at (x, z): spread of the ground at the centre and 4 points flatPatch m away. */
+  function patchRough(ctx: BehaviourContext, x: number, z: number): number {
+    const r = BALANCE_B_TUNING.flatPatch;
+    let lo = Infinity, hi = -Infinity;
+    for (let i = 0; i < 5; i++) {
+      const y = groundAt(ctx, x + (i === 1 ? r : i === 2 ? -r : 0), z + (i === 3 ? r : i === 4 ? -r : 0));
+      if (!Number.isFinite(y)) return Infinity;
+      if (y < lo) lo = y; if (y > hi) hi = y;
+    }
+    return hi - lo;
+  }
+
+  /**
+   * Flatter ground near the landing point (rough terrain): when the sole patch at the plan is uneven by more than
+   * flatTol, the flattest of 8 points flatR m around it (rougher by at least flatGain less) gives flatOff, kept for
+   * the swing's replans.
+   */
+  function flatPick(ctx: BehaviourContext, x: number, z: number): void {
+    const T = BALANCE_B_TUNING, r0 = patchRough(ctx, x, z);
+    if (!(r0 > T.flatTol)) return;
+    let best = r0 - T.flatGain, bx = 0, bz = 0;
+    for (let i = 0; i < 8; i++) {
+      const a = i * Math.PI / 4, dx = Math.cos(a) * T.flatR, dz = Math.sin(a) * T.flatR;
+      const rr = patchRough(ctx, x + dx, z + dz);
+      if (rr < best) { best = rr; bx = dx; bz = dz; }
+    }
+    flatOff[0] = bx; flatOff[1] = bz;
+  }
+
   /** Ground under the swing path at path parameter u (0 lift-off, 1 target) from the profile; NaN when unknown. */
   function profileAt(u: number): number {
     if (profN === 0) return NaN;
@@ -764,6 +803,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     v.voluntary = voluntary;
     v.cross = closing || voluntary ? 0 : v.crossPlan;
     v.lifted = false;
+    flatOff[0] = 0; flatOff[1] = 0;
+    if (BALANCE_B_TUNING.flat > 0 && !closing && !voluntary && !v.air) { flatPick(ctx, cand[0]!, cand[1]!); cand[0] = cand[0]! + flatOff[0]!; cand[1] = cand[1]! + flatOff[1]!; }
     swingTarget[0] = cand[0]!; swingTarget[2] = cand[1]!;
     probeGround(ctx, cand[0]!, cand[1]!);
     v.targetYaw = v.heading + (sw === 0 ? 0.06 : -0.06);
@@ -1224,6 +1265,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     const s = v.swingT / total;
     if (!v.closing && !v.voluntary && !v.fixed && s < BALANCE_B_TUNING.replanUntil) {
       planTarget(sw, Math.max(0.05, BALANCE_B_TUNING.tdFrac * total - v.swingT) / BALANCE_B_TUNING.tdFrac);
+      cand[0] = cand[0]! + flatOff[0]!; cand[1] = cand[1]! + flatOff[1]!;
       const maxMove = BALANCE_B_TUNING.maxTargetSpeed * dt;
       let dx = cand[0]! - swingTarget[0]!, dz = cand[1]! - swingTarget[2]!;
       const d = Math.sqrt(dx * dx + dz * dz);
