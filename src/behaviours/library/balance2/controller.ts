@@ -164,7 +164,7 @@ export const BALANCE_B_TUNING = {
   crossVia: 0.22,
   ncConfRes: 0.8, ncConfK: 2,
   // trailGo (standLogic): 1 recovery step only, 2 also the closing step; trailing load below trailLoad, active for trailAct s, within trailWin s of the landing, ξ beyond the landed foot by trailOut m
-  unplHold: 0.2, annLate: 0.11, eventActiveLevel: 0, sameWait: 0, anchorLate: 0, reannounce: 0, reannTol: 0.03,
+  unplHold: 0.2, annLate: 0.11, eventActiveLevel: 0, sameWait: 0, anchorLate: 0, reannounce: 0, reannTol: 0.03, ikAnn: 1, efPlan: 0, efPlanMax: 3,
   // (round 9, off: hit 60 pass 66 -> 88 but push 45 69 -> 50 and ledge 8 -> 0; gating on foot speed or COM speed removes both)
   // thrown foot (swing): on/off, speed (m/s), lead time (s), detection window from lift (s), settle wait before re-stepping it (s)
   thrown: 0, thrownV: 2, thrownTau: 0.07, thrownMix: 0.3, thrownCom: 0, thrownWin: 0.08, thrownWait: 0.15, closeOffLevel: 1, levelTol: 0.02, // (eventActiveLevel 0.03 fixes push-135-45 but takes ledge recovered to 0)
@@ -406,7 +406,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   const ga = new Float64Array(8);
   const crossV = new Float64Array(2);
   const thrPlan = new Float64Array(2);
-  const firstAnn = new Float64Array(2);
+  const firstAnn = new Float64Array(2), annP = new Float64Array(2);
   const flatOff = new Float64Array(2);
   const profY = new Float64Array(PROFILE_N);
   let profN = 0, profFrame = 0;
@@ -716,6 +716,13 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       const T = BALANCE_B_TUNING, al = Math.sqrt(v.exAx * v.exAx + v.exAz * v.exAz);
       const k = T.extObs > 0 && al > T.extDead ? Math.min(al - T.extDead, T.extMax) / al : 0;
       planIn.exAx = v.exAx * k; planIn.exAz = v.exAz * k;
+      // efPlan: the execution side's measured external force (extForce, N) while it is sustained (efSus): the landing
+      // point moves F/(m*omega^2) beyond the predicted capture point (planner exAx/exAz), at most efPlanMax m/s^2
+      if (T.efPlan > 0 && v.efSus > 0) {
+        const ax = T.efPlan * v.efSus * extForce[0]! / M, az = T.efPlan * v.efSus * extForce[1]! / M, am = Math.sqrt(ax * ax + az * az);
+        const c = am > T.efPlanMax ? T.efPlanMax / am : 1;
+        planIn.exAx = ax * c; planIn.exAz = az * c;
+      }
     }
     planIn.capSteps = BALANCE_B_TUNING.capSteps; planIn.capT = params.minStepDuration; planIn.capMargin = BALANCE_B_TUNING.capMargin;
     planFoothold(planIn, plan);
@@ -762,6 +769,21 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       }
     }
     plan.shortfall += Math.abs(back);
+  }
+
+  /**
+   * ikAnn: the landing point the swing leg can actually reach for the current target (ikReachClamp applied to a
+   * copy): a backward target beyond the hip-extension limit is announced where the foot will land, while the swing
+   * still aims at the target (aiming shorter re-times the step, which cost push 75 in round 5).
+   */
+  function ikAnnPoint(sw: number, ttd: number): void {
+    const ox = plan.x, oz = plan.z, os = plan.shortfall, g = BALANCE_B_TUNING.ikGate;
+    plan.x = swingTarget[0]!; plan.z = swingTarget[2]!;
+    BALANCE_B_TUNING.ikGate = 0;
+    ikReachClamp(sw, ttd);
+    BALANCE_B_TUNING.ikGate = g;
+    annP[0] = plan.x; annP[1] = plan.z;
+    plan.x = ox; plan.z = oz; plan.shortfall = os;
   }
 
   /** ikReachClamp's test: t = 1 the plan, t = 0 level with the predicted pelvis along the heading. */
@@ -1076,8 +1098,12 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       if ((planned || unpl) && !late) {
         stepOpen[k] = 1;
         if (planned && BALANCE_B_TUNING.anchorLate === 0) { announced[0] = swingTarget[0]!; announced[1] = swingTarget[2]!; }
-        const x = planned ? swingTarget[0]! : footPos[3 * k]!, z = planned ? swingTarget[2]! : footPos[3 * k + 2]!;
+        let x = planned ? swingTarget[0]! : footPos[3 * k]!, z = planned ? swingTarget[2]! : footPos[3 * k + 2]!;
         const sx = planned ? swingStart[0]! : footPos[3 * k]!, sz = planned ? swingStart[2]! : footPos[3 * k + 2]!;
+        if (planned && BALANCE_B_TUNING.ikAnn > 0 && !v.closing && !v.voluntary) {
+          ikAnnPoint(k, Math.max(0.05, v.swingDur - v.swingT));
+          x = annP[0]!; z = annP[1]!;
+        }
         firstAnn[0] = x; firstAnn[1] = z;
         ctx.emit('step', { foot: k === 0 ? 'l' : 'r', x, z, length: Math.sqrt((x - sx) * (x - sx) + (z - sz) * (z - sz)) });
       }
