@@ -5,6 +5,7 @@
  *
  *  - footContactL/R : the sensor's `contact` (SUPPORTING; has a proximity rule and a hold time) - used for stability
  *  - footTouchL/R   : raw `touching` (any real contact this step), falling back to `contact` - used for lift-off/touchdown
+ *  - footLoadL/R    : share of the foot normal impulse carried by each foot (0..1)
  *  - footClearL/R   : sole-centre height above the ground below (m)
  *  - assistNetForce / assistNetTorque : net external force (N) and net torque about the COM (N·m) of all assists, NaN
  *    when the diagnostics do not provide them (older worlds)
@@ -19,6 +20,8 @@ export function phase2Probe(ctx: ScenarioContext): void {
   ctx.track('footContactR', s.footR.contact ? 1 : 0);
   ctx.track('footTouchL', (s.footL.touching ?? s.footL.contact) ? 1 : 0);
   ctx.track('footTouchR', (s.footR.touching ?? s.footR.contact) ? 1 : 0);
+  ctx.track('footLoadL', s.footL.load);
+  ctx.track('footLoadR', s.footR.load);
   ctx.track('footClearL', s.footL.clearance);
   ctx.track('footClearR', s.footR.clearance);
   ctx.track('facingX', s.facing[0] ?? 0);

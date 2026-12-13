@@ -18,3 +18,4 @@ export {
 export function applicableScenarios<T extends { readonly tags: readonly string[] }>(scenarios: readonly T[]): T[] {
   return balanceHasStrength() ? [...scenarios] : scenarios.filter((s) => !s.tags.includes('strength'));
 }
+export * from './families.js';

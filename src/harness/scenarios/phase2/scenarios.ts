@@ -133,7 +133,8 @@ export function motionChecks(a: RunAnalysis): Check[] {
   if (a.stepsEvents === 0 && a.stepsContacts === 0 && a.shuffles === 0) return [];
   const out: Check[] = [];
   const m = a.motion;
-  if (a.motion.stanceCount > 0) out.push(expectAtMost('support-foot slide per stance (p95)', m.supportSlideP95, MOTION.supportSlideP95, 'm'));
+  if (a.motion.stanceCount > 0) out.push(expectAtMost('loaded-support slide per stance (p95)', m.supportSlideP95, MOTION.supportSlideP95, 'm'));
+  if (Number.isFinite(m.dragP95)) out.push(expectAtMost('foot drag while lightly loaded (p95 per step)', m.dragP95, MOTION.dragP95, 'm'));
   if (Number.isFinite(m.stepLengthMin)) {
     out.push(
       expectAtLeast('shortest step length', m.stepLengthMin, MOTION.stepLength.min, 'm'),
@@ -183,7 +184,7 @@ export function recoveryChecks(a: RunAnalysis, o: { readonly within: number; rea
     );
     if (o.noBalanceLost !== false) out.push(expectTrue('no balanceLost although recovered', !Number.isFinite(a.balanceLostAt)));
   } else if (a.outcome === 'fell-clean') {
-    out.push(...motionChecks(a).filter((c) => !/clearance|slide/.test(c.name)));
+    out.push(...motionChecks(a).filter((c) => !/clearance|slide|drag/.test(c.name)));
   }
   return out;
 }

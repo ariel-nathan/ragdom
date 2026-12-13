@@ -73,6 +73,9 @@ export interface SummaryJson {
   readonly jobs?: number;
   /** Balance implementation the phase 2 suite ran against ('A' | 'B'). */
   readonly balance?: string;
+  /** Phase 2: per-family counts (see familyTable in scenarios/phase2/report.ts) and the PASS / RECOVERED totals. */
+  readonly families?: readonly object[];
+  readonly phase2Totals?: object;
   readonly counts: SuiteCounts;
   readonly runs: readonly {
     readonly scenario: string;

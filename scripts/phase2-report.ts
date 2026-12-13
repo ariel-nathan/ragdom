@@ -16,9 +16,9 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { ALL_SCENARIOS, buildSummary, filterScenarios, planRuns, summaryToJson } from '../src/harness/index.js';
 import type { SummaryJson } from '../src/harness/index.js';
-import { aggregate, renderHtml, worstKeys } from '../src/harness/scenarios/phase2/report.js';
+import { aggregate, familyTable, formatFamilyTable, renderHtml, worstKeys } from '../src/harness/scenarios/phase2/report.js';
 import { SEEDS } from '../src/harness/scenarios/phase2/targets.js';
-import { applicableScenarios, currentBalanceImpl, parseBalanceImpl } from '../src/harness/scenarios/phase2/index.js';
+import { applicableScenarios, filterSubset, currentBalanceImpl, parseBalanceImpl } from '../src/harness/scenarios/phase2/index.js';
 import { defaultJobs, runPool } from './scenario-pool.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -27,6 +27,9 @@ const { values } = parseArgs({
     jobs: { type: 'string' },
     out: { type: 'string' },
     balance: { type: 'string' },
+    family: { type: 'string', multiple: true },
+    dirs: { type: 'string' },
+    impulses: { type: 'string' },
     seeds: { type: 'string' },
     worst: { type: 'string', default: '12' },
     tag: { type: 'string', default: 'phase2' },
@@ -37,7 +40,7 @@ const { values } = parseArgs({
   strict: true,
 });
 if (values.help) {
-  console.log('Usage: npm run phase2:report -- [--jobs N] [--out dir] [--seeds 1,2,3] [--worst N] [--tag phase2] [--sandbox-url url] [--from-summary]');
+  console.log('Usage: npm run phase2:report -- [--jobs N] [--out dir] [--seeds 1,2,3] [--worst N] [--tag phase2] [--sandbox-url url] [--from-summary]\n  Subsets for quick iteration (written to reports/phase2-<A|B>-subset unless --out is given):\n    --family push-30 --family hit-60 (repeatable; ids: stand-quiet, push-<J>, hit-<J>, shove, double-push, slope-quiet, slope-push, box-quiet, ledge, rough-quiet, rough-push, strength, random; push = all pushes; terrain = slope/box/rough/ledge)\n    --dirs 0,180  --impulses 30,45');
   process.exit(0);
 }
 
@@ -50,7 +53,10 @@ if (values.balance !== undefined) {
   process.env.BALANCE_IMPL = impl; // read by the scenarios; inherited by the worker threads
 }
 const balance = currentBalanceImpl();
-const outRel = values.out ?? `reports/phase2-${balance}`;
+const numList = (v: string | undefined): number[] | undefined => (v ? v.split(',').map(Number) : undefined);
+const subset = { families: values.family?.flatMap((f) => f.split(',')), dirs: numList(values.dirs), impulses: numList(values.impulses) };
+const isSubset = !!(subset.families?.length || subset.dirs?.length || subset.impulses?.length);
+const outRel = values.out ?? `reports/phase2-${balance}${isSubset ? '-subset' : ''}`;
 const outDir = resolve(root, outRel);
 const summaryPath = join(outDir, 'summary.json');
 const previousPath = join(outDir, 'summary.previous.json');
@@ -79,7 +85,7 @@ if (values['from-summary']) {
   previous = readSummary(summaryPath);
   const seeds = values.seeds ? values.seeds.split(',').map(Number) : [...SEEDS];
   const jobs = values.jobs ? Number(values.jobs) : defaultJobs();
-  const selected = applicableScenarios(filterScenarios(ALL_SCENARIOS, { tags: [values.tag!] }));
+  const selected = filterSubset(applicableScenarios(filterScenarios(ALL_SCENARIOS, { tags: [values.tag!] })), subset);
   const plan = planRuns(selected, seeds);
   if (plan.length === 0) {
     console.error(`No scenarios tagged ${values.tag}.`);
@@ -104,7 +110,9 @@ if (values['from-summary']) {
     for (const s of saved) if (s.recordingFile) files.set(`${s.scenario}#${s.seed}`, s.recordingFile);
   }
   const wall = (performance.now() - t0) / 1000;
-  summary = buildSummary(asResults, files, undefined, details, { suiteWallSeconds: Math.round(wall * 10) / 10, jobs, balance });
+  const built = buildSummary(asResults, files, undefined, details, { suiteWallSeconds: Math.round(wall * 10) / 10, jobs, balance });
+  const ft = familyTable(built);
+  summary = { ...built, families: ft.rows, phase2Totals: ft.totals };
   if (existsSync(summaryPath)) renameSync(summaryPath, previousPath);
   writeFileSync(summaryPath, summaryToJson(summary));
 }
@@ -116,6 +124,8 @@ writeFileSync(join(outDir, 'report.html'), html);
 writeFileSync(join(outDir, 'report.json'), JSON.stringify(report, null, 2) + '\n');
 
 const failing = report.totals.runs - report.totals.passed;
+const fam = familyTable(summary);
+console.log(`\n${formatFamilyTable(fam)}`);
 console.log(`\n${report.totals.runs} runs: ${report.totals.passed} passed, ${failing} failed.`);
 if (report.diff) console.log(`vs previous: ${report.diff.regressions.length} regression(s), ${report.diff.fixes.length} fixed.`);
 console.log(`Summary: ${summaryPath}\nReport:  ${join(outDir, 'report.html')}`);

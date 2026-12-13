@@ -8,8 +8,8 @@ import type { RecordedEvent } from '../../src/harness/index.js';
 import { ALL_SCENARIOS } from '../../src/harness/index.js';
 import { analyseRun, detectContactSteps, percentile, segmentDistance } from '../../src/harness/scenarios/phase2/judge.js';
 import { directionVector, motionChecks, pushScenario, randomPushParams, recoveryChecks } from '../../src/harness/scenarios/phase2/scenarios.js';
-import { PHASE2_SCENARIOS, SEEDS } from '../../src/harness/scenarios/phase2/index.js';
-import { aggregate, renderHtml, stableCheckName } from '../../src/harness/scenarios/phase2/report.js';
+import { PHASE2_SCENARIOS, SEEDS, dirOfName, familyIdOf, filterSubset, impulseOfName } from '../../src/harness/scenarios/phase2/index.js';
+import { aggregate, familyTable, formatFamilyTable, renderHtml, stableCheckName } from '../../src/harness/scenarios/phase2/report.js';
 import { buildSummary } from '../../src/harness/report.js';
 import { body, makeRecording } from './helpers.js';
 
@@ -42,6 +42,8 @@ interface Synth {
   /** Shin offset making the legs overlap. */
   readonly shinOverlap?: boolean;
   readonly probeBehavioursMs?: number;
+  /** Load share per foot (default: 0.5 each, 0 for a foot that is in the air). With `drag`, a lifted foot trails on the ground at low load. */
+  readonly loads?: boolean;
 }
 
 function synth(o: Synth = {}) {
@@ -100,6 +102,7 @@ function synth(o: Synth = {}) {
       footContactR: (i) => (airborne('r', i * DT) ? 0 : 1),
       footTouchL: (i) => (airborne('l', i * DT) ? 0 : 1),
       footTouchR: (i) => (airborne('r', i * DT) ? 0 : 1),
+      ...(o.loads ? { footLoadL: (i: number) => (airborne('l', i * DT) ? 0 : 0.5), footLoadR: (i: number) => (airborne('r', i * DT) ? 0 : 0.5) } : {}),
       footClearL: (i) => clearance('l', i * DT),
       footClearR: (i) => clearance('r', i * DT),
       facingX: () => 0,
@@ -323,6 +326,74 @@ describe('judge: classification of synthetic runs', () => {
     expect(a.behavioursMsMean).toBeCloseTo(0.2, 3);
     const checks = pushScenario(0, 45).evaluate(withMeta(synth({ ...twoStepRecovery, probeBehavioursMs: 0.2 }), META));
     expect(checks.find((c) => c.name === 'behaviours cost per step (mean)')?.pass).toBe(false);
+  });
+});
+
+describe('judge: event matching window, slide split', () => {
+  const mv = (t0: number): Synth => ({ moves: [{ foot: 'l', t0, t1: t0 + 0.33, dz: 0.26 }], stillAt: 2.2 });
+  it('a step event 0.08 s before the lift-off (the decision) matches; one 0.4 s before does not', () => {
+    const early = { t: 1.02, type: 'step', data: { foot: 'l', x: 0.09, z: 0.26, length: 0.26 } };
+    const ok = analyseRun(withMeta(synth({ ...mv(1.1), events: [early] }), META));
+    expect(ok.phantomSteps).toBe(0);
+    expect(ok.unreportedSteps).toBe(0);
+    const late = analyseRun(withMeta(synth({ ...mv(1.45), events: [{ ...early, t: 1.02 }] }), META));
+    expect(late.phantomSteps).toBe(1);
+    expect(late.unreportedSteps).toBe(1);
+    // an event up to 0.10 s AFTER the lift-off still matches, 0.15 s after does not
+    expect(analyseRun(withMeta(synth({ ...mv(1.1), events: [{ ...early, t: 1.25 }] }), META)).phantomSteps).toBe(1);
+    expect(analyseRun(withMeta(synth({ ...mv(1.1), events: [{ ...early, t: 1.18 }] }), META)).phantomSteps).toBe(0);
+  });
+  it('footDown events are matched to a touchdown within 0.1 s', () => {
+    const base = { moves: mv(1.1).moves, stillAt: 2.2 };
+    const a = analyseRun(withMeta(synth({ ...base, events: [{ t: 1.43, type: 'footDown', data: { foot: 'l', x: 0.09, z: 0.26 } }] }), META));
+    expect(a.footDownUnmatched).toBe(0);
+    const b = analyseRun(withMeta(synth({ ...base, events: [{ t: 1.9, type: 'footDown', data: { foot: 'l', x: 0.09, z: 0.26 } }] }), META));
+    expect(b.footDownUnmatched).toBe(1);
+  });
+  it('loaded-support slide only counts loaded frames; a lightly loaded dragging foot is judged as drag', () => {
+    // foot slides 12 cm while touching: with load 0.5 that is loaded slide (fail), with load 0 it is drag (fail at 0.05 m) and not slide
+    const slide: Synth = { moves: [{ foot: 'l', t0: 1.0, t1: 1.1, dz: 0 }, { foot: 'l', t0: 1.2, t1: 1.6, dz: 0.12, slide: true }], stillAt: 2.2, loads: false };
+    const loaded = analyseRun(withMeta(synth({ ...slide, loads: true }), META));
+    expect(loaded.motion.supportSlideP95).toBeGreaterThan(0.02);
+    expect(Number.isFinite(loaded.motion.dragP95)).toBe(true);
+    expect(loaded.motion.dragP95).toBe(0);
+    // a real step with a toe drag: the foot is airborne (load 0) except we mark it touching at low load via a recording tweak
+    const rec = synth({ moves: [{ foot: 'l', t0: 1.0, t1: 1.4, dz: 0.2 }], stillAt: 2.2, loads: true });
+    const n = rec.steps;
+    const touch = Float32Array.from({ length: n }, () => 1);
+    const load = Float32Array.from({ length: n }, (_v, i) => (i * DT >= 1.0 && i * DT < 1.4 ? 0.05 : 0.5));
+    const clear = rec.tracks.extra.footClearL!;
+    const dragRec = { ...rec, meta: META, tracks: { ...rec.tracks, extra: { ...rec.tracks.extra, footTouchL: touch, footLoadL: load, footClearL: clear } } };
+    const d = analyseRun(dragRec);
+    expect(d.motion.dragP95).toBeGreaterThan(0.05);
+    expect(motionChecks(d).filter((c) => !c.pass).map((c) => c.name)).toContain('foot drag while lightly loaded (p95 per step)');
+    // without load tracks the drag metric does not exist
+    expect(Number.isNaN(analyseRun(withMeta(synth(mv(1.1)), META)).motion.dragP95)).toBe(true);
+  });
+});
+
+describe('families and subset filters', () => {
+  it('familyIdOf, dir / impulse parsing and filterSubset', () => {
+    expect(familyIdOf('push-045-30')).toBe('push-30');
+    expect(familyIdOf('hit-upperarm_l-090-60')).toBe('hit-60');
+    expect(familyIdOf('slope-push-up-180')).toBe('slope-push');
+    expect(familyIdOf('random-017')).toBe('random');
+    expect(dirOfName('hit-shin_l-270-30')).toBe(270);
+    expect(dirOfName('random-017')).toBeUndefined();
+    expect(impulseOfName('strength05-000-15')).toBe(15);
+    const names = PHASE2_SCENARIOS;
+    expect(filterSubset(names, { families: ['push-30', 'push-45'] })).toHaveLength(16);
+    expect(filterSubset(names, { families: ['push'], dirs: [0, 180], impulses: [30] }).map((s) => s.name)).toEqual(['push-000-30', 'push-180-30']);
+    expect(filterSubset(names, { families: ['terrain'] }).length).toBeGreaterThan(10);
+  });
+  it('familyTable counts recovered regardless of quality checks and the required-recovery total', () => {
+    const good = analyseRun(withMeta(synth(twoStepRecovery), META));
+    const mk = (name: string, pass: boolean, meta: Record<string, number | string | boolean>) => ({ scenario: name, seed: 1, pass, checks: [], wallMs: 1, recording: { steps: 1 } as never, analysis: good, meta });
+    const sum = buildSummary([mk('push-000-45', false, { ...META, p2kind: 'push', J: 45 }), mk('push-000-100', false, { ...META, p2kind: 'push', J: 100 })], new Map(), '2026', new Map([['push-000-45#1', { meta: { ...META, p2kind: 'push', J: 45 }, analysis: JSON.parse(JSON.stringify(good)) }], ['push-000-100#1', { meta: { ...META, p2kind: 'push', J: 100 }, analysis: JSON.parse(JSON.stringify(good)) }]]));
+    const t = familyTable(JSON.parse(JSON.stringify(sum)));
+    expect(t.totals).toMatchObject({ passed: 0, runs: 2, recovered: 2, requiredRuns: 1, requiredRecovered: 1 });
+    expect(t.rows[0]!.medianSteps).toBe(2);
+    expect(formatFamilyTable(t)).toContain('RECOVERED 1/1');
   });
 });
 

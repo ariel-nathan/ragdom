@@ -15,7 +15,7 @@
 import { POSE_STRIDE } from '../../../core/types.js';
 import { bodyIndex, barePartName, durationOf } from '../../metrics.js';
 import type { Recording } from '../../types.js';
-import { CLEAN_FALL, MOTION, RECOVERY_COM_SPEED, RECOVERY_HOLD, SANITY, STEP_CLASS } from './targets.js';
+import { CLEAN_FALL, EVENT_MATCH, LOAD, MOTION, RECOVERY_COM_SPEED, RECOVERY_HOLD, SANITY, STEP_CLASS } from './targets.js';
 
 // ---- small helpers ------------------------------------------------------------------
 
@@ -187,11 +187,15 @@ export interface RunAnalysis {
   readonly shuffles: number;
   readonly steps: readonly StepRecordLike[];
   readonly phantomSteps: number;
+  /** `footDown` events with no touchdown of that foot within +-0.1 s (information). */
+  readonly footDownUnmatched: number;
   readonly unreportedSteps: number;
   readonly landingErrors: readonly number[];
   readonly stance: { readonly width: number; readonly foreAft: number; readonly crossed: boolean; readonly valid: boolean };
   readonly motion: {
     readonly supportSlideP95: number;
+    /** p95 over steps of the distance a lightly loaded foot dragged along the ground (NaN without load tracks). */
+    readonly dragP95: number;
     readonly stanceCount: number;
     readonly stepLengthMin: number;
     readonly stepLengthMax: number;
@@ -382,8 +386,9 @@ export function analyseRun(rec: Recording): RunAnalysis {
   const matched = new Set<StepRecordLike>();
   for (const e of stepEvents) {
     const foot = e.data?.foot === 'r' ? 'r' : 'l';
-    const win = Math.round(MOTION.eventLiftWindow / dt);
-    const hit = contactSteps.find((s) => s.foot === foot && !matched.has(s) && s.liftStep >= e.step - 3 && s.liftStep <= e.step + win);
+    const before = Math.round(EVENT_MATCH.liftBefore / dt);
+    const after = Math.round(EVENT_MATCH.liftAfter / dt);
+    const hit = contactSteps.find((s) => s.foot === foot && !matched.has(s) && s.liftStep >= e.step - before && s.liftStep <= e.step + after);
     if (!hit) {
       phantom++;
       continue;
@@ -397,6 +402,11 @@ export function analyseRun(rec: Recording): RunAnalysis {
       landing.push(Math.hypot(p[0] - tx, p[2] - tz));
     }
   }
+  const dwin = Math.round(EVENT_MATCH.downWindow / dt);
+  const footDownUnmatched = downEvents.filter((e) => {
+    const foot = e.data?.foot === 'r' ? 'r' : 'l';
+    return !contactSteps.some((s) => s.foot === foot && s.downStep >= 0 && Math.abs(s.downStep - e.step) <= dwin);
+  }).length;
   const realSteps = contactSteps.filter((s) => s.kind === 'step');
   const shuffleSteps = contactSteps.filter((s) => s.kind === 'shuffle');
   const unreported = realSteps.filter((s) => !matched.has(s)).length;
@@ -482,9 +492,29 @@ export function analyseRun(rec: Recording): RunAnalysis {
 
   // motion quality (over stepping runs; values are NaN when nothing stepped)
   const slides: number[] = [];
+  const drags: number[] = [];
   let stanceCount = 0;
   for (const foot of ['l', 'r'] as const) {
-    const contact = foot === 'l' ? contactL : contactR;
+    const L = foot === 'l';
+    const touchT = track(rec, L ? 'footTouchL' : 'footTouchR') ?? (L ? contactL : contactR);
+    const loadT = track(rec, L ? 'footLoadL' : 'footLoadR');
+    // loaded = carrying load AND touching; without load tracks (old recordings) fall back to the supporting flag
+    const contact: ArrayLike<number> = loadT ? Float32Array.from({ length: n }, (_v, k) => (touchT[k]! > 0.5 && loadT[k]! >= LOAD.loaded ? 1 : 0)) : L ? contactL : contactR;
+    if (loadT) {
+      for (const sp of contactSteps) {
+        if (sp.foot !== foot) continue;
+        const e = sp.downStep >= 0 ? sp.downStep : n - 1;
+        let d = 0;
+        for (let k = Math.max(1, sp.liftStep); k <= e; k++) {
+          if (!(touchT[k]! > 0.5 && loadT[k]! < LOAD.light)) continue;
+          const a = pos(rec, footI[foot], k);
+          const b = pos(rec, footI[foot], k - 1);
+          const h = Math.hypot(a[0] - b[0], a[2] - b[2]);
+          if (h / dt > LOAD.dragSpeed) d += h;
+        }
+        drags.push(d);
+      }
+    }
     let i = Math.max(1, iFirst);
     while (i < n) {
       if (contact[i]! > 0.5 && contact[i - 1]! < 0.5) {
@@ -609,11 +639,13 @@ export function analyseRun(rec: Recording): RunAnalysis {
     shuffles: shuffleSteps.length,
     steps: contactSteps,
     phantomSteps: phantom,
+    footDownUnmatched,
     unreportedSteps: unreported,
     landingErrors: landing,
     stance,
     motion: {
       supportSlideP95: percentile(slides, 95),
+      dragP95: percentile(drags, 95),
       stanceCount,
       stepLengthMin: lens.length ? Math.min(...lens) : Number.NaN,
       stepLengthMax: lens.length ? Math.max(...lens) : Number.NaN,

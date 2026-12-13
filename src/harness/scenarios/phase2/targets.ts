@@ -176,8 +176,16 @@ export const STEP_CLASS = {
 
 /** Motion quality, judged on every run that takes at least one step (measured from foot contacts and poses). */
 export const MOTION = {
-  /** Support-foot slide during a stance phase (m), 95th percentile over the run's stance phases. */
+  /**
+   * LOADED-support slide: horizontal travel (m) of a sole while it carries load (`foot.load` share >= `LOAD.loaded` and touching),
+   * per stance phase (contiguous loaded frames, after `slideSettle`); 95th percentile over the run's stance phases.
+   */
   supportSlideP95: 0.02,
+  /**
+   * DRAG: distance (m) a foot travels while touching with a load share below `LOAD.light` and horizontal speed above
+   * `LOAD.dragSpeed` (toe/heel drag during lift-off or swing), summed per step/shuffle span; 95th percentile over the run's spans.
+   */
+  dragP95: 0.05,
   /** Ignore this long after each touchdown (s) while the foot settles. */
   slideSettle: 0.1,
   stepLength: { min: 0.1, max: 1.0 },
@@ -187,11 +195,20 @@ export const MOTION = {
   /** Step events must match foot reality: events without a lift-off, and lift-offs without an event. */
   phantomSteps: 0,
   unreportedSteps: 0,
-  /** Landing may miss the event target by at most this (m); reported, flagged beyond. */
-  landingError: 0.15,
-  /** A `step` event may precede the real lift-off by at most this (s). */
-  eventLiftWindow: 0.4,
+  /** Touchdown may miss the `step` event's target by at most this (m) (every landing must; the distribution is reported). */
+  landingError: 0.10,
 } as const;
+
+/**
+ * Event <-> foot matching. A `step` event is the DECISION (the weight shift precedes the lift-off): it matches a counted step or
+ * shuffle of the same foot whose lift-off lies within [event - liftBefore, event + liftAfter] (s). A `footDown` event matches the
+ * touchdown of a step of that foot within +-downWindow (s). Phantom = a `step` event with no foot activity of that foot in the window;
+ * unreported = a counted step with no `step` event in the window.
+ */
+export const EVENT_MATCH = { liftBefore: 0.1, liftAfter: 0.35, downWindow: 0.1 } as const;
+
+/** Foot load share thresholds (`foot.load`, 0..1 share of the normal impulse; 0.5/0.5 when standing evenly). */
+export const LOAD = { loaded: 0.5, light: 0.2, dragSpeed: 0.3 } as const;
 
 /** Per-character behaviour cost: ms of `world.timings.behaviours` per step. Fail above `fail`; the report warns above `warn`. */
 export const BEHAVIOUR_COST_MS = { warn: 0.05, fail: 0.15 } as const;

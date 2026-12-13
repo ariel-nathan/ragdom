@@ -113,7 +113,7 @@ export interface Phase2Report {
   readonly motion: readonly { metric: string; unit: string; n: number; min: number; median: number; p95: number; max: number }[];
   readonly cost: { behavioursMsMean: number; behavioursMsMax: number; overWarn: number; overFail: number; warn: number; fail: number; stepMsMean: number };
   readonly random: readonly { bin: string; runs: number; recovered: number; fellClean: number; failed: number }[];
-  readonly strength: readonly { direction: number; strength: number; largestRecovered: number; recoveredImpulses: readonly number[] }[];
+  readonly strength: readonly { direction: number; strength: number; largestRecovered: number; recoveredImpulses: readonly number[]; recovered: number; runs: number }[];
   readonly worst: readonly WorstCase[];
   readonly diff?: Diff;
 }
@@ -365,7 +365,7 @@ export function aggregate(summary: SummaryJson, previous?: SummaryJson): Phase2R
           (r) => (s === 1 ? r.meta.p2kind === 'push' : r.meta.p2kind === 'strength' && Number(r.meta.strength) === s) && r.meta.dir === dir && (STRENGTH.impulses as readonly number[]).includes(Number(r.meta.J)),
         );
         const rec = [...new Set(rs.filter((r) => r.a?.outcome === 'recovered').map((r) => Number(r.meta.J)))].sort((a, b) => a - b);
-        strength.push({ direction: dir, strength: s, largestRecovered: rec.length ? rec[rec.length - 1]! : 0, recoveredImpulses: rec });
+        strength.push({ direction: dir, strength: s, largestRecovered: rec.length ? rec[rec.length - 1]! : 0, recoveredImpulses: rec, recovered: rs.filter((r) => r.a?.outcome === 'recovered').length, runs: rs.length });
       }
     }
   }
@@ -645,7 +645,7 @@ export function renderHtml(r: Phase2Report, options: { readonly sandboxUrl?: str
   if (r.strength.length > 0) {
     sections.push(
       `<h2>Weakness envelope</h2><p>Largest impulse (N·s, from the ladder ${STRENGTH.impulses.join(', ')}) recovered, by strength. Reported, not pass/fail.</p>` +
-        table(['direction', 'strength', 'largest recovered', 'recovered impulses'], r.strength.map((s) => [`${s.direction}°`, String(s.strength), s.largestRecovered ? `${s.largestRecovered} N·s` : 'none', esc(s.recoveredImpulses.join(', ') || '-')])),
+        table(['direction', 'strength', 'recovered runs (ladder)', 'largest recovered', 'recovered impulses'], r.strength.map((s) => [`${s.direction}°`, String(s.strength), `${s.recovered}/${s.runs}`, s.largestRecovered ? `${s.largestRecovered} N·s` : 'none', esc(s.recoveredImpulses.join(', ') || '-')])),
     );
   }
 
@@ -669,4 +669,89 @@ export function renderHtml(r: Phase2Report, options: { readonly sandboxUrl?: str
     'table{border-collapse:collapse;margin:8px 0;font-size:13px}th,td{border:1px solid #ccc;padding:3px 8px;text-align:left;vertical-align:top}th{background:#f1f1f1}td code{font-size:12px}' +
     '.bad{color:#b00020}.good{color:#005a32}.meta{color:#444}.grid td{text-align:center;color:#111}.figs{display:flex;flex-wrap:wrap;gap:12px}figure{margin:0}figcaption{font-size:12px;color:#444}li.bad{font-weight:600}details{margin:8px 0}summary{cursor:pointer}';
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Phase 2 balance report</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>${css}</style></head><body>${sections.join('\n')}</body></html>\n`;
+}
+
+// ---- compact per-family summary (console and summary.json `families`) ---------------------------------
+
+export interface FamilyRow {
+  readonly family: string;
+  readonly runs: number;
+  readonly passed: number;
+  /** Runs that ended recovered (posture, margin, COM speed, both feet down for 0.5 s), regardless of the quality checks. */
+  readonly recovered: number;
+  readonly cleanFalls: number;
+  readonly medianSteps: number | null;
+  readonly medianLoadedSlide: number | null;
+  readonly medianLandingError: number | null;
+  /** Recovery is required in this family (push <= 75 N·s, hit at 30, shove, double push, slope/box/rough terrain). */
+  readonly recoveryRequired: boolean;
+}
+
+export interface FamilyTotals {
+  readonly passed: number;
+  readonly runs: number;
+  readonly recovered: number;
+  /** Runs of the families where recovery is required, and how many of them recovered. */
+  readonly requiredRuns: number;
+  readonly requiredRecovered: number;
+}
+
+const medianOrNull = (v: readonly number[]): number | null => {
+  const m = percentile(v, 50);
+  return Number.isFinite(m) ? m : null;
+};
+
+function recoveryRequired(meta: Readonly<Record<string, number | string | boolean>>): boolean {
+  const kind = String(meta.p2kind ?? '');
+  const J = Number(meta.J ?? 0);
+  if (kind === 'push') return J <= 75;
+  if (kind === 'hit') return J <= 30;
+  return kind === 'shove' || kind === 'double' || kind === 'terrain-quiet' || kind === 'terrain-push';
+}
+
+export function familyTable(summary: SummaryJson): { rows: FamilyRow[]; totals: FamilyTotals } {
+  const groups = new Map<string, { meta: Readonly<Record<string, number | string | boolean>>; runs: RunJson[] }>();
+  for (const r of summary.runs) {
+    const meta = r.meta ?? {};
+    const key = familyOf(meta);
+    const g = groups.get(key) ?? { meta, runs: [] };
+    g.runs.push(r);
+    groups.set(key, g);
+  }
+  const rows: FamilyRow[] = [...groups.entries()]
+    .sort((a, b) => familyRank(a[0]) - familyRank(b[0]))
+    .map(([family, g]) => {
+      const an = g.runs.map((r) => r.analysis as AnalysisJson | undefined).filter((a): a is AnalysisJson => !!a);
+      return {
+        family,
+        runs: g.runs.length,
+        passed: g.runs.filter((r) => r.pass).length,
+        recovered: an.filter((a) => a.outcome === 'recovered').length,
+        cleanFalls: an.filter((a) => a.outcome === 'fell-clean').length,
+        medianSteps: medianOrNull(an.map((a) => a.stepsContacts)),
+        medianLoadedSlide: medianOrNull(an.map((a) => num(a.motion.supportSlideP95)).filter(Number.isFinite)),
+        medianLandingError: medianOrNull(an.flatMap((a) => a.landingErrors.map(num)).filter(Number.isFinite)),
+        recoveryRequired: recoveryRequired(g.meta),
+      };
+    });
+  const req = rows.filter((r) => r.recoveryRequired);
+  return {
+    rows,
+    totals: {
+      passed: rows.reduce((s, r) => s + r.passed, 0),
+      runs: rows.reduce((s, r) => s + r.runs, 0),
+      recovered: rows.reduce((s, r) => s + r.recovered, 0),
+      requiredRuns: req.reduce((s, r) => s + r.runs, 0),
+      requiredRecovered: req.reduce((s, r) => s + r.recovered, 0),
+    },
+  };
+}
+
+/** The console table: one row per family plus the two totals. `*` marks families where recovery is required. */
+export function formatFamilyTable(t: { rows: readonly FamilyRow[]; totals: FamilyTotals }): string {
+  const f = (v: number | null, d: number): string => (v === null ? '-' : v.toFixed(d));
+  const w = Math.max(6, ...t.rows.map((r) => r.family.length)) + 2;
+  const head = `${'family'.padEnd(w)}${'pass'.padStart(9)}${'recovered'.padStart(11)}${'clean falls'.padStart(13)}${'med steps'.padStart(11)}${'med slide[m]'.padStart(14)}${'med land err[m]'.padStart(17)}`;
+  const lines = t.rows.map((r) => `${(r.family + (r.recoveryRequired ? ' *' : '')).padEnd(w)}${`${r.passed}/${r.runs}`.padStart(9)}${`${r.recovered}/${r.runs}`.padStart(11)}${String(r.cleanFalls).padStart(13)}${f(r.medianSteps, 1).padStart(11)}${f(r.medianLoadedSlide, 3).padStart(14)}${f(r.medianLandingError, 3).padStart(17)}`);
+  return [head, ...lines, `* = recovery required (push <= 75 N·s, hit 30, shove, double push, slope/box/rough terrain)`, `PASS ${t.totals.passed}/${t.totals.runs}`, `RECOVERED ${t.totals.requiredRecovered}/${t.totals.requiredRuns}  (families where recovery is required)`].join('\n');
 }
