@@ -73,10 +73,12 @@ export const BALANCE_B_TUNING = {
   hopelessDist: 0.4, hopelessSpeed: 1.8, toeLift: 0, toeLiftMax: 0.06,
   toeRef: 0, toeRefMax: 0.6, swingPelvisLead: 0,
   ankleFF: 1, failLegDown: 0,
-  // footEvents' 'on the ground': 0 = raw touch flag; 1 = lowest sole corner <= groundClr and force >= groundF;
-  // 2 = that test only for 'off the ground' (unplanned lift-off timer); foot activity and footDown from the raw flag
-  // (the touch flag also holds 2-4 cm up at speed: speculative contacts)
-  groundTest: 0, groundClr: 0.01, groundF: 20,
+  failNoUnpl: 1,
+  // uneven footing: while a standing foot is off the ground or carries < loadLow of the load, the neutral
+  // point stays over the loaded foot; that foot's weight comes back as it takes load (at most loadRefRate /s)
+  loadRef: 0, loadLow: 0.2, loadRefRate: 1.5,
+  // a hanging standing foot reaches down at once in the first 0.5 s (1) or at reachRate (0)
+  reachInstant: 1,
 };
 
 
@@ -119,6 +121,9 @@ export interface BalanceBDebug {
   ffClamp: number;
   /** Sum over joints of |feed-forward torque| last step (N·m). */
   ffTorque: number;
+  /** Capture-point margin to the support polygon now and predicted (m, < 0 = outside). */
+  marginNow: number;
+  marginPred: number;
   readonly xi: Float64Array;
   /** Planning capture point (currently equal to ξ). */
   readonly xiP: Float64Array;
@@ -205,6 +210,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   let failReason = '';
   const stance = new Uint8Array(2);
   const planted = new Float64Array(6);
+  const refW = Float64Array.of(1, 1); // per-foot weight of the neutral point (loadRef)
   const plantedYaw = new Float64Array(2);
   const airF = new Int32Array(2), touchOff = new Int32Array(2);
   /** Consecutive frames each foot has been "active" the way the judge sees it (off the ground or moving > 0.1 m/s). */
@@ -217,7 +223,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   const sNrm = Float64Array.of(0, 1, 0, 0, 1, 0);
   const sNrmAge = new Float64Array(2);
   const footPos = new Float64Array(6), footVel = new Float64Array(6), footNrm = new Float64Array(6), footFwd = new Float64Array(4);
-  const contact = new Uint8Array(2), touching = new Uint8Array(2), onGround = new Uint8Array(2);
+  const contact = new Uint8Array(2), touching = new Uint8Array(2);
   const groundH = new Float64Array(2);
   const clearance = new Float64Array(2), ftilt = new Float64Array(2), load = new Float64Array(2);
   const rect: Rect[] = [makeRect(footHX, footHZ), makeRect(footHX, footHZ)];
@@ -257,7 +263,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
 
   const debug: BalanceBDebug = {
     mode: 0, swingSide: -1, swingPhase: 0, swingDur: 0, shortfall: 0, recoverySteps: 0, totalSteps: 0, desperation: 0, legDecay: 1, disturbed: false, closing: false,
-    failReason: '', weakness: 1, ffClamp: 1, ffTorque: 0,
+    failReason: '', weakness: 1, ffClamp: 1, ffTorque: 0, marginNow: 0, marginPred: 0,
     xi, xiP, xiRef, copDes, swingRef, swingTarget, pelvisCmd, copEst, copI, ffJoint: tq.joint, swingIk: new Float64Array(4),
   };
 
@@ -293,13 +299,6 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         sNrm[3 * k] = nx / l; sNrm[3 * k + 1] = ny / l; sNrm[3 * k + 2] = nz / l;
       } else sNrmAge[k] = 0;
       touching[k] = f.touching ? 1 : 0;
-      if (BALANCE_B_TUNING.groundTest >= 1) {
-        const cc = f.cornerClearance;
-        let cmin = Number.POSITIVE_INFINITY;
-        if (cc) for (let j = 0; j < 4; j++) { const c = cc[j]!; if (c < cmin) cmin = c; }
-        if (!Number.isFinite(cmin)) cmin = Number.isFinite(f.clearance) ? f.clearance : 1;
-        onGround[k] = touching[k] === 1 && cmin <= BALANCE_B_TUNING.groundClr && (f.force ?? 0) >= BALANCE_B_TUNING.groundF ? 1 : 0;
-      } else onGround[k] = touching[k]!;
       clearance[k] = Number.isFinite(f.clearance) ? f.clearance : 1;
       groundH[k] = Number.isFinite(f.groundHeight) ? f.groundHeight : footPos[3 * k + 1]! - clearance[k]!;
       ftilt[k] = f.tilt;
@@ -363,9 +362,23 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   function neutralRef(): void {
     // between the planted ankles, comForward ahead
     let x = 0, z = 0, n = 0;
+    const T = BALANCE_B_TUNING;
+    if (T.loadRef === 1 && v.mode === MODE_STAND && stance[0] === 1 && stance[1] === 1) {
+      for (let k = 0; k < 2; k++) {
+        const o = 1 - k;
+        if (touching[o] === 1 && load[o]! > 1 - T.loadLow && (touching[k] === 0 || load[k]! < T.loadLow)) {
+          // this foot hangs or barely carries: drop it from the neutral point (latched until it takes load)
+          if (refW[k]! > load[k]! / 0.5) refW[k] = Math.max(0, load[k]! / 0.5);
+        } else if (refW[k]! < 1) {
+          // back as fast as the foot takes load, rate-limited
+          refW[k] = Math.min(1, refW[k]! + T.loadRefRate * v.dt, Math.max(refW[k]!, touching[k] === 1 ? load[k]! / 0.5 + 0.2 : refW[k]!));
+        }
+      }
+    } else { refW[0] = 1; refW[1] = 1; }
     for (let k = 0; k < 2; k++) {
       if (stance[k] !== 1) continue;
-      x += planted[3 * k]! - footFwd[2 * k]! * ankleBack; z += planted[3 * k + 2]! - footFwd[2 * k + 1]! * ankleBack; n++;
+      const wk = T.loadRef === 1 ? Math.max(refW[k]!, 1e-3) : 1;
+      x += wk * (planted[3 * k]! - footFwd[2 * k]! * ankleBack); z += wk * (planted[3 * k + 2]! - footFwd[2 * k + 1]! * ankleBack); n += wk;
     }
     if (n === 0) { xiRef[0] = com[0]!; xiRef[1] = com[2]!; return; }
     xiRef[0] = x / n + hfx() * params.comForward;
@@ -605,16 +618,15 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   function footEvents(ctx: BehaviourContext): void {
     for (let k = 0; k < 2; k++) {
       const swinging = v.mode === MODE_SWING && v.swingSide === k;
-      if (onGround[k] === 1) { touchOff[k] = 0; everTouched[k] = 1; }
+      if (touching[k] === 1) { touchOff[k] = 0; everTouched[k] = 1; }
       else touchOff[k] = touchOff[k]! + 1;
       const hv2 = footVel[3 * k]! * footVel[3 * k]! + footVel[3 * k + 2]! * footVel[3 * k + 2]!;
-      const gA = BALANCE_B_TUNING.groundTest === 2 ? touching : onGround;
-      activeF[k] = gA[k] === 0 || hv2 > 0.01 ? activeF[k]! + 1 : 0;
+      activeF[k] = touching[k] === 0 || hv2 > 0.01 ? activeF[k]! + 1 : 0;
       quietF[k] = activeF[k] === 0 ? quietF[k]! + 1 : 0;
       if (stepOpen[k] === 1) {
         // a step ends when its foot is down and still, as the judge sees it (a landing foot that slides or
         // bounces is still the same step: re-announcing it would be a step without foot motion)
-        if (gA[k] === 1 && !swinging && quietF[k]! >= BALANCE_B_TUNING.downQuiet) {
+        if (touching[k] === 1 && !swinging && quietF[k]! >= BALANCE_B_TUNING.downQuiet) {
           stepOpen[k] = 0;
           ctx.emit('footDown', { foot: k === 0 ? 'l' : 'r', x: footPos[3 * k]!, z: footPos[3 * k + 2]! });
         }
@@ -630,7 +642,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       // start of the foot's activity (sliding counts); an announcement more than 0.1 s after that cannot match it
       // and would only add a step event without foot motion, so it is not made (unplLate).
       const actT = activeF[k]! * ctx.dt;
-      const unpl = (!swinging || v.air) && !falling && everTouched[k] === 1 && clearance[k]! > BALANCE_B_TUNING.unplClr
+      // (failNoUnpl: once balanceLost is out, feet leaving the ground are the fall, not steps)
+      const unpl = (!swinging || v.air) && !falling && !(BALANCE_B_TUNING.failNoUnpl === 1 && v.mode === MODE_FAIL) && everTouched[k] === 1 && clearance[k]! > BALANCE_B_TUNING.unplClr
         && (touchOff[k]! * ctx.dt >= BALANCE_B_TUNING.unplT || actT >= BALANCE_B_TUNING.unplActive) && actT <= BALANCE_B_TUNING.unplLate;
       if (planned || unpl) {
         stepOpen[k] = 1;
@@ -648,17 +661,6 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     v.failT = 0;
     failReason = reason;
     failPose.set(lastPose);
-    // a foot in the air goes down: its leg straightens toward the rest pose (a leg held flexed while the body
-    // falls keeps the foot up for the whole fall)
-    if (BALANCE_B_TUNING.failLegDown > 0) {
-      for (let k = 0; k < 2; k++) {
-        if (contact[k] === 1) continue;
-        for (let i = 0; i < 3; i++) {
-          const o = 4 * legJ[3 * k + i]!;
-          failPose[o] = 0; failPose[o + 1] = 0; failPose[o + 2] = 0; failPose[o + 3] = 1;
-        }
-      }
-    }
     failTone0.set(lastTone);
     ctx.emit('balanceLost', { reason });
   }
@@ -702,7 +704,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       // a planted foot hovering over lower ground (rough terrain, a slope) reaches down to it instead of stepping
       if (stance[k] === 1 && touching[k] === 0 && clearance[k]! < BALANCE_B_TUNING.reachDown && !(v.mode === MODE_SWING && v.swingSide === k)) {
         const gy = groundH[k]! - 0.004;
-        if (planted[3 * k + 1]! > gy) planted[3 * k + 1] = v.time < 0.5 ? gy : Math.max(gy, planted[3 * k + 1]! - BALANCE_B_TUNING.reachRate * dt);
+        if (planted[3 * k + 1]! > gy) planted[3 * k + 1] = v.time < 0.5 && BALANCE_B_TUNING.reachInstant === 1 ? gy : Math.max(gy, planted[3 * k + 1]! - BALANCE_B_TUNING.reachRate * dt);
       }
       if (stance[k] !== 1 || contact[k] !== 1) continue;
       const fv = Math.abs(footVel[3 * k]!) + Math.abs(footVel[3 * k + 1]!) + Math.abs(footVel[3 * k + 2]!);
@@ -1405,6 +1407,17 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     const out = ctx.out;
     v.failT += ctx.dt;
     const a = smooth01(v.failT / params.failRampTime);
+    // a foot that leaves the ground while going down is brought down: its leg straightens toward the rest pose
+    // (a leg held flexed while the body falls keeps the foot up for the whole fall)
+    if (BALANCE_B_TUNING.failLegDown > 0) {
+      for (let k = 0; k < 2; k++) {
+        if (touching[k] === 1) continue;
+        for (let i = 0; i < 3; i++) {
+          const o = 4 * legJ[3 * k + i]!;
+          failPose[o] = 0; failPose[o + 1] = 0; failPose[o + 2] = 0; failPose[o + 3] = 1;
+        }
+      }
+    }
     for (let j = 0; j < J; j++) {
       const r = rig.jointRegion[j];
       if (r !== 'leg_l' && r !== 'leg_r' && r !== 'spine') continue;
@@ -1445,6 +1458,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     debug.weakness = v.weakness;
     debug.ffClamp = tq.lastClamp;
     debug.ffTorque = v.ffSum;
+    debug.marginNow = v.marginNow; debug.marginPred = v.marginPred;
   }
 
   const ctrl: BalanceBController = {
