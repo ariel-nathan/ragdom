@@ -149,4 +149,32 @@ describe('balance B planner: reach model and step sequences', () => {
   it('beyond N-step capturability the sequence diverges', () => {
     expect(stepsToCapture(1.2, -0.05, 0.22, 6)).toBe(-1);
   });
+
+  it('reports capturability of the reach-capped step sequence (notCapturable for the give-up logic)', () => {
+    const plan = (xiz: number, capSteps: number) => {
+      const p = input(-0.05, xiz), out = createStepPlan();
+      p.wx = 0.09; p.wz = 0.03; p.T = 0.22; p.Tswing = 0.27; p.tdFrac = 1; p.delay = 0; p.capSteps = capSteps; p.capT = 0.22;
+      planFoothold(p, out);
+      return out;
+    };
+    // off: never "not capturable"
+    expect(plan(1.2, 0).notCapturable).toBe(0);
+    expect(plan(1.2, 0).capSteps).toBe(0);
+    // one step is enough
+    const a = plan(0.25, 3);
+    expect(a.notCapturable).toBe(0);
+    expect(a.capSteps).toBe(1);
+    // beyond one step, caught by the sequence: agrees with the stepping simulation above
+    const b = plan(0.45, 6);
+    expect(b.notCapturable).toBe(0);
+    expect(b.capSteps).toBeGreaterThan(1);
+    expect(b.capSteps).toBe(stepsToCapture(0.45, -0.05, 0.22, 6));
+    // beyond any sequence of reach-capped steps
+    const c = plan(1.2, 3);
+    expect(c.notCapturable).toBe(1);
+    expect(c.capSteps).toBe(0);
+    // the plan itself (the one achievable step) is unchanged by the test
+    const d = plan(1.2, 0);
+    expect(c.x).toBe(d.x); expect(c.z).toBe(d.z);
+  });
 });
