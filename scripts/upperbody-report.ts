@@ -127,7 +127,7 @@ function standPinned(world: World): Character {
 if (only.has('reach')) {
   const t0 = Date.now();
   const rows: ReachRow[] = await runReachTable({ postures: POSTURES, sites: TABLE_SITES, seconds: 4 });
-  write('reach.json', { note: 'dist: hand centre to the contact centre (surface point + hand radius); palm: palm point to the surface point; contact: hand sphere within 1 cm of the target part; time: first time within 2 cm for 0.1 s (s); legs: false (assistNeeded only reports the hip/knee flexion that would bring a leg target within reach)', rows });
+  write('reach.json', { note: 'dist: hand centre to the contact centre (surface point + hand radius); palm: palm point to the surface point; contact: hand sphere within 1 cm of the target part; time: first time within 2 cm for 0.1 s (s); default params (cooperate: true: an unloaded leg is drawn toward the hand for knee / shin / foot / inner-thigh sites; the standing posture pins the pelvis at 1.3 m, so its feet hang and its legs are unloaded); peakShoulder / peakElbow: peak relative joint speed (deg/s) of either arm; best hand per site x posture is the row within 2 cm and in contact with the smallest distance', rows });
   console.log(`\nreach table (${rows.length} cases, ${((Date.now() - t0) / 1000).toFixed(0)} s): site × hand × posture → dist (cm) / contact / time (s)`);
   const byPosture = new Map<string, ReachRow[]>();
   for (const r of rows) byPosture.set(r.posture, [...(byPosture.get(r.posture) ?? []), r]);

@@ -235,6 +235,25 @@ export function armChain(rig: RigInfo, side: ArmSide): ArmChain {
   return chainsOf(rig)[side === 'left' ? 0 : 1]!;
 }
 
+/** Rest geometry of an arm (for solvers built on the same chain; read only). */
+export interface ArmChainGeometry extends ArmChain {
+  /** Rest-space anchors: clavicle (0), shoulder (3), elbow (6), wrist (9); hand centre (12). */
+  readonly geo: Float64Array;
+  /** Rest directions: upper arm (0), bend (3), hinge axis (6), elbow→hand (9), elbow→wrist (12), fingers (15), palm normal (18). */
+  readonly dirs: Float64Array;
+}
+
+/** Rest geometry of the arm on `side` (cached per rig). */
+export function armChainGeometry(rig: RigInfo, side: ArmSide): ArmChainGeometry {
+  return chainsOf(rig)[side === 'left' ? 0 : 1]!;
+}
+
+/** Finger-pad offset (m) of the hand: from the hand's centre of mass to the centre of its distal end (capsule tip sphere). */
+export function fingerPadOffset(rig: RigInfo, side: ArmSide): number {
+  const sh = rig.def.parts[chainsOf(rig)[side === 'left' ? 0 : 1]!.hand]!.shape;
+  return sh.kind === 'capsule' ? sh.halfHeight : sh.kind === 'box' ? Math.max(0, sh.halfExtents[1] - Math.min(sh.halfExtents[0], sh.halfExtents[2])) : 0;
+}
+
 // ---------------------------------------------------------------------------
 // scratch (module-level; single-threaded, never held across calls)
 
@@ -663,6 +682,27 @@ export function handPoint(
     mulInto(A, 4, states, s + 3, A, 4);
     rotateInto(P, 24, A, 4, ch.dirs, 18);
     for (let k = 0; k < 3; k++) out[k] = out[k]! + palmOffset * P[24 + k]!;
+  }
+  return out;
+}
+
+/**
+ * World position of the hand's contact point of `side`: the palm centre (hand centre of mass,
+ * `fingers` = 0) or the finger pad (`fingers` = fingerPadOffset metres along the fingers, the
+ * centre of the hand's distal end). Either point sits one hand radius off the skin when that
+ * part of the hand touches it. Allocation-free.
+ */
+export function handContactPoint(
+  rig: RigInfo, side: ArmSide, states: ArrayLike<number>, fingers: number, out: Float64Array, stride = STATE_STRIDE,
+): Float64Array {
+  const ch = chainsOf(rig)[side === 'left' ? 0 : side === 'right' ? 1 : badSide(side)]!;
+  const s = stride * ch.hand;
+  out[0] = states[s]!; out[1] = states[s + 1]!; out[2] = states[s + 2]!;
+  if (fingers !== 0) {
+    conjInto(A, 4, rig.partRestRotation, 4 * ch.hand);
+    mulInto(A, 4, states, s + 3, A, 4);
+    rotateInto(P, 24, A, 4, ch.dirs, 15);
+    for (let k = 0; k < 3; k++) out[k] = out[k]! + fingers * P[24 + k]!;
   }
   return out;
 }

@@ -55,7 +55,7 @@ describe('sample scenarios against the FakeWorld', () => {
     const res = await runSuite(runnable, create, { seeds: [1] });
     expect(res).toHaveLength(runnable.length);
     for (const r of res) expect(r.checks.filter((c) => /^(scenario|evaluate|recorder|world.dispose) error/.test(c.name)), r.scenario).toEqual([]);
-  });
+  }, 30_000); // 1.2 s alone; the 5 s default is exceeded when other suites load the machine
   it('stand-still and limp-collapse run as a suite', async () => {
     const res = await runSuite([standStill, limpCollapse], create, { seeds: [1, 2] });
     expect(res).toHaveLength(4);
