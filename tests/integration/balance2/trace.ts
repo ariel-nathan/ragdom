@@ -16,13 +16,25 @@ const withJt = args.includes('--jt');
 const f = (x: number, k = 3): string => (Number.isFinite(x) ? x.toFixed(k) : 'nan');
 let k = 0;
 const jt = new Float32Array(18 * 4);
+const pv = [0, 0, 0];
+const withGrf = args.includes('--grf');
 const r = await runOfficial(name, seed, {
   keepRecording: true,
   onStep: (c, ctrl) => {
     k++;
     const t = k / 60;
+    const s0 = c.sensors;
+    // total ground reaction (any external push aside) from the COM acceleration: tangential / normal
+    const ax = (s0.comVel[0]! - pv[0]!) * 60, ay = (s0.comVel[1]! - pv[1]!) * 60, az = (s0.comVel[2]! - pv[2]!) * 60;
+    pv[0] = s0.comVel[0]!; pv[1] = s0.comVel[1]!; pv[2] = s0.comVel[2]!;
+    const grf = Math.hypot(ax, az) / Math.max(0.1, 9.81 + ay);
     if (t < t0 || t > t1 || !ctrl) return;
     const s = c.sensors, d = ctrl.debug;
+    if (withGrf) {
+      const fl = s.footL, fr = s.footR;
+      console.log(`${f(t, 3)} m${d.mode} sw${d.swingSide} T/N ${f(grf, 2)} Ny/mg ${f(1 + ay / 9.81, 2)} | L v${f(Math.hypot(fl.velocity[0]!, fl.velocity[2]!), 2)} ${fl.touching ? 'T' : '-'} ld${f(fl.load, 2)} | R v${f(Math.hypot(fr.velocity[0]!, fr.velocity[2]!), 2)} ${fr.touching ? 'T' : '-'} ld${f(fr.load, 2)} | tilt ${f(s.tilt, 2)} comY ${f(s.com[1]!, 2)}`);
+      return;
+    }
     let line = `${f(t, 3)} m${d.mode} sw${d.swingSide} ph${f(d.swingPhase, 2)}`;
     for (const [nm, ft] of [['L', s.footL], ['R', s.footR]] as const) {
       const hv = Math.hypot(ft.velocity[0]!, ft.velocity[2]!);
