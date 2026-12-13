@@ -365,6 +365,38 @@ describe('judge: classification of synthetic runs', () => {
     expect(peakPartSpeed(make(1, 1.0, 1.1, 75), 50)).toBeGreaterThan(50); // beyond 1.15 J / m fails
   });
 
+  it('the impulse bound also covers the bodies jointed to the struck one, shortly after the push, and nothing else', () => {
+    const masses: Record<string, number> = { pelvis: 10, spine_upper: 12, clavicle_r: 0.5, clavicle_l: 0.5, upperarm_r: 2, forearm_r: 1.2, hand_r: 0.45, upperarm_l: 2, forearm_l: 1.2, hand_l: 0.45 };
+    const names = Object.keys(masses);
+    const J = 79; // hand_r bound with a struck forearm_r: 15 + 1.15 * 79 / (1.2 + 0.45) = 70 m/s; hand_l (path 19.85 kg): 15 + 4.6
+    const make = (part: string, fast: string, t0: number, t1: number, v: number) => {
+      const rec = makeRecording({ steps: 300, dt: DT, bodies: names.map((n) => ({ ...body('c0.' + n, 0, 'character', names.indexOf(n)), mass: masses[n]! })) });
+      const withMeta0 = { ...rec, meta: { tFirst: 1, tLast: 1, J, part } };
+      const nb = rec.bodies.length;
+      const maxPart = new Float32Array(rec.steps);
+      const fi = names.indexOf(fast);
+      for (let i = frames(t0); i <= frames(t1); i++) {
+        maxPart[i] = v;
+        const o = (i * nb + fi) * POSE_STRIDE;
+        withMeta0.poses[o + 2] = withMeta0.poses[o + 2]! + (i - frames(t0) + 1) * v * DT;
+      }
+      return { ...withMeta0, tracks: { ...withMeta0.tracks, maxPartSpeed: maxPart } };
+    };
+    // struck forearm, a fast hand at the impulse frame: inside the whip bound
+    expect(peakPartSpeed(make('forearm_r', 'hand_r', 1.0, 1.0, 60), 15)).toBeLessThanOrEqual(15);
+    // the same speed after the whip window (still inside the 0.25 s push window) and long after it: raw limit
+    expect(peakPartSpeed(make('forearm_r', 'hand_r', 1.15, 1.2, 60), 15)).toBeGreaterThan(50);
+    expect(peakPartSpeed(make('forearm_r', 'hand_r', 2.0, 2.05, 30), 15)).toBeGreaterThan(25);
+    // beyond what the impulse can give that chain
+    expect(peakPartSpeed(make('forearm_r', 'hand_r', 1.0, 1.0, 85), 15)).toBeGreaterThan(15);
+    // the same speed on the other arm
+    expect(peakPartSpeed(make('forearm_r', 'hand_l', 1.0, 1.0, 60), 15)).toBeGreaterThan(40);
+    // a hit on the pelvis does not excuse a fast hand (or anything else): the raw maximum is judged
+    expect(peakPartSpeed(make('pelvis', 'hand_r', 1.0, 1.0, 25), 15)).toBeGreaterThan(24);
+    // the other direction: a struck hand with a fast forearm (jointed to it, proximal)
+    expect(peakPartSpeed(make('hand_r', 'forearm_r', 1.0, 1.0, 60), 15)).toBeLessThanOrEqual(15);
+  });
+
   it('clean-fall sanity uses the impulse-aware speed (a struck light part does not make the fall unclean)', () => {
     const rec = withMeta(synth({ fallAt: 1.5, stillAt: 9, events: [{ t: 1.1, type: 'step', data: { foot: 'l', x: 0.09, z: 0.3, length: 0.3 } }, { t: 1.2, type: 'balanceLost', data: { reason: 'x' } }] }), { ...META, tFirst: 1, tLast: 1, J: 60, part: 'foot_l' });
     const maxPart = Float32Array.from(rec.tracks.maxPartSpeed);

@@ -96,6 +96,13 @@ export const SANITY = {
   speedFactor: 1.15,
   /** The raised bound applies from the first push to this long (s) after the last one; every other part and later frames use the normal limit. */
   impulseWindow: 0.25,
+  /**
+   * Bodies jointed to the struck one (its hand, foot, ...) get their raised, impulse-based bound only this long (s) after the first and after the last
+   * push: measured over the ten-seed hit/random/shove/double-push set, 17 of the 19 exceedances those bounds excuse are at the impulse frame itself
+   * (the sensor reads the velocity right after the impulse; the joints take it out within a step), the other two at the LAST push's frame of a
+   * two-push run (0.3 s and 0.57 s after the first). 0.1 s (6 frames) covers the whip with margin; later frames keep the raw limit.
+   */
+  whipWindow: 0.1,
   /** Lowest allowed body origin relative to the LOCAL terrain surface under it (m): penetration below the surface, not below y = 0. */
   floorY: -0.05,
 } as const;
