@@ -124,7 +124,7 @@ import { ARM_DOFS, ArmSolver } from '../ik/armSolver.js';
 import { defineBehaviour } from '../params.js';
 import { clampJointInto } from '../poseKernels.js';
 import { conjInto, mulInto } from '../quat.js';
-import { rigCache } from '../rigCache.js';
+import { KIND_HINGE, rigCache } from '../rigCache.js';
 import { TONE_MAX, type BehaviourContext } from '../types.js';
 import { addJointDofs, hingeD, normalize32, rateLimitJoint, shoulderD, trackDof, upperJoints } from './upperBody.js';
 
@@ -143,6 +143,13 @@ const NECK_Y0 = 1.47, NECK_Y1 = 1.6, NECK_R = 0.045;
 const KNEE_BAND = 0.08;
 /** Re-plans of a hand caught on the way (more than 4 cm off 0.4 s after its planned arrival), per target. */
 const MAX_REPLANS = 1;
+/** hand: 'both': each hand this far (m) to the side of the contact point. At 5.5 cm the two hands touched
+ *  and squeezed each other, bending a wrist up to 2.8° past its limit (stiff solver, 40 iterations). */
+const BOTH_HALF_GAP = 0.07;
+/** A hand still closing in on its target is not judged yet: every PROGRESS (m) it gains on its best
+ *  distance so far restarts the clock of the decisions on a slow hand (replan, other hand, unreachable,
+ *  assistNeeded). Without it those decisions flip on a few ms of arrival time (solver noise, the mirror side). */
+const PROGRESS = 0.01;
 /** Dead band (m) of the closed-loop correction round the contact point. */
 const CORR_DEADBAND = 0.01;
 /** A cooperating leg stops once the hand is this close (m) to the contact point on it. */
@@ -265,6 +272,7 @@ export const armReach = defineBehaviour({
     const unreachableSent = new Uint8Array(2);
     const nearTime = new Float64Array(2);
     const badTime = new Float64Array(2);
+    const bestDist = new Float64Array(2); // closest the hand has come since its clock last restarted
     const lateral = new Float64Array(2); // 'both': side-by-side shift along the surface (m)
     // trunk rotation vector (parent rest axes), tracked: 3 × (value, velocity, target)
     const TR = new Float64Array(9);
@@ -307,6 +315,14 @@ export const armReach = defineBehaviour({
     const PV = new Float64Array(3);
     const PRESENT_TIME = 0.6;
     const shJ = [cl.shoulder, cr.shoulder], elJ = [cl.elbow, cr.elbow];
+    /** Comfortable reach (m, rest): shoulder joint to the hand's contact centre with the elbow nearly straight. */
+    const ARM_REACH = (() => {
+      const a = cache.anchor, s3 = 3 * cl.shoulder, e3 = 3 * cl.elbow, w3 = 3 * cl.wrist;
+      return 0.9 * (Math.hypot(a[e3]! - a[s3]!, a[e3 + 1]! - a[s3 + 1]!, a[e3 + 2]! - a[s3 + 2]!) + Math.hypot(a[w3]! - a[e3]!, a[w3 + 1]! - a[e3 + 1]!, a[w3 + 2]! - a[e3 + 2]!)) + 0.06;
+    })();
+    /** Leash per joint (rad): the elbow's is shorter (LEASH_EL). A table, not a branch on the joint. */
+    const leashLim = new Float64Array(rig.jointCount).fill(LEASH);
+    for (const e of elJ) if (e >= 0) leashLim[e] = LEASH_EL;
     let innerThigh = false;
     let part = -1;
     let ownArm = 0; // +1 when the target part is on the left arm, -1 right
@@ -331,6 +347,10 @@ export const armReach = defineBehaviour({
     /** Reference pull (m per rad): seeds (barely), the goal's continuity, tracking the joint-space interpolation. */
     const WSEED = new Float64Array(ARM_DOFS).fill(0.002);
     const WGOAL = new Float64Array(ARM_DOFS).fill(0.004);
+    // the wrist is damped as in tracking: the goal pose of the wrist is weakly determined (palm
+    // normal vs hand position) and with goal damping it wandered several degrees per frame, so
+    // mirrored reaches split on micrometre differences
+    for (let k = 7; k < ARM_DOFS; k++) WGOAL[k] = 0.02;
     const WTRACK = new Float64Array(ARM_DOFS).fill(0.02);
     const WCONT = new Float64Array(ARM_DOFS).fill(0.01);
     // path keyframes: up to 6 configurations per hand, at arc-length fractions KU
@@ -408,7 +428,7 @@ export const armReach = defineBehaviour({
       const mode = params.hand;
       if (mode === 'left') active[0] = 1;
       else if (mode === 'right') active[1] = 1;
-      else if (mode === 'both') { active[0] = 1; active[1] = 1; lateral[0] = 0.055; lateral[1] = -0.055; }
+      else if (mode === 'both') { active[0] = 1; active[1] = 1; lateral[0] = BOTH_HALF_GAP; lateral[1] = -BOTH_HALF_GAP; }
       else if (autoPrefer >= 0) active[autoPrefer] = 1;
       else {
         if (ownArm !== 0) {
@@ -526,6 +546,7 @@ export const armReach = defineBehaviour({
         }
         const bx2 = path[o + 3 * (n - 1)]!, by2 = path[o + 3 * (n - 1) + 1]!, bz2 = path[o + 3 * (n - 1) + 2]!;
         if (legBlocked(bx2, by2, bz2, ex, ey, ez)) {
+          const n0 = n;
           // come in from the site's side of the leg: a point well out along the surface normal
           const fx = W[0]! + 0.3 * NR[0]!, fy = W[1]! + 0.3 * NR[1]!, fz = W[2]! + 0.3 * NR[2]!;
           if (legBlocked(bx2, by2, bz2, fx, fy, fz) && n < 3) {
@@ -535,6 +556,18 @@ export const armReach = defineBehaviour({
           }
           path[o + 3 * n] = fx; path[o + 3 * n + 1] = fy; path[o + 3 * n + 2] = fz;
           n++;
+          // these detour points must stay within the arm's reach (rest shoulder): one the hand cannot
+          // reach makes the real arm swing out to its limit and drag across the leg
+          const a3 = 3 * shJ[h]!, sx0 = cache.anchor[a3]!, sy0 = cache.anchor[a3 + 1]!, sz0 = cache.anchor[a3 + 2]!;
+          for (let k = n0; k < n; k++) {
+            const q = o + 3 * k, dx = path[q]! - sx0, dy = path[q + 1]! - sy0, dz = path[q + 2]! - sz0;
+            const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (d > ARM_REACH) {
+              // (not into the trunk: a point across the body stays where it is)
+              const kk = ARM_REACH / d, nx = sx0 + dx * kk, ny = sy0 + dy * kk, nz = sz0 + dz * kk;
+              if (!insideKeepOut(nx, ny, nz)) { path[q] = nx; path[q + 1] = ny; path[q + 2] = nz; }
+            }
+          }
         }
       }
       if (ownArm !== 0 && !riseFirst && n < 4) {
@@ -932,17 +965,31 @@ export const armReach = defineBehaviour({
       mulInto(QM, 8, QM, 0, QM, 4); // measured D = A_parent⁻¹ · A_child
       const o = 4 * j;
       let dot = QM[8]! * pose[o]! + QM[9]! * pose[o + 1]! + QM[10]! * pose[o + 2]! + QM[11]! * pose[o + 3]!;
-      const sign = dot < 0 ? -1 : 1;
-      dot = Math.abs(dot);
-      const ang = 2 * Math.acos(dot > 1 ? 1 : dot);
-      const lim = j === elJ[0] || j === elJ[1] ? LEASH_EL : LEASH;
+      // (doubles only, no number/integer mixes: an optimising tier may box a value merged from both)
+      const neg = dot < 0;
+      if (neg) dot = -dot;
+      const ang = 2 * Math.acos(Math.min(dot, 1));
+      const lim = leashLim[j]!;
       if (ang > lim) {
-        const t = lim / ang, half = ang / 2, sn = Math.sin(half);
-        const a = Math.sin((1 - t) * half) / sn, b = (Math.sin(t * half) / sn) * sign;
+        const t = lim / ang, half = 0.5 * ang, sn = Math.sin(half);
+        const a = Math.sin((1 - t) * half) / sn;
+        let b = Math.sin(t * half) / sn;
+        if (neg) b = -b;
         for (let k = 0; k < 4; k++) pose[o + k] = a * QM[8 + k]! + b * pose[o + k]!;
         normalize32(pose, o);
-        // the shortest way from the measured rotation can leave the joint range: keep it inside
-        clampJointInto(cache, pose, j);
+        // the shortest way from the measured rotation can leave the joint range: keep it inside.
+        // A hinge (the elbow, whose shorter lead makes this the steady path) is clamped here: the
+        // shared clampJointInto passes the clamped angle as a call argument, which V8 boxes (16 B)
+        // whenever that callee is not inlined, as under load.
+        if (cache.kind[j] === KIND_HINGE) {
+          const b3 = 3 * j, ax = cache.axis[b3]!, ay = cache.axis[b3 + 1]!, az = cache.axis[b3 + 2]!;
+          let ha = 2 * Math.atan2(pose[o]! * ax + pose[o + 1]! * ay + pose[o + 2]! * az, pose[o + 3]!);
+          if (ha > Math.PI) ha -= 2 * Math.PI; else if (ha < -Math.PI) ha += 2 * Math.PI;
+          const lo = cache.lim[6 * j]!, hi = cache.lim[6 * j + 1]!;
+          if (ha < lo) ha = lo; else if (ha > hi) ha = hi;
+          const hs = Math.sin(0.5 * ha);
+          pose[o] = ax * hs; pose[o + 1] = ay * hs; pose[o + 2] = az * hs; pose[o + 3] = Math.cos(0.5 * ha);
+        } else clampJointInto(cache, pose, j);
         for (let k = 0; k < 4; k++) prevPose[o + k] = pose[o + k]!;
       }
     };
@@ -1035,7 +1082,7 @@ export const armReach = defineBehaviour({
             if (!active[h]) continue;
             L = Math.max(L, plan(ctx, h));
             corr[3 * h] = 0; corr[3 * h + 1] = 0; corr[3 * h + 2] = 0;
-            reached[h] = 0; unreachableSent[h] = 0; nearTime[h] = 0; badTime[h] = 0;
+            reached[h] = 0; unreachableSent[h] = 0; nearTime[h] = 0; badTime[h] = 0; bestDist[h] = 1e9;
             // the arm's configuration: start = measured now; goal = best final configuration
             const st = ctx.sensors.states;
             for (let k = 0; k < 4; k++) measureJoint(st, JOINTS[4 * h + k]!, measPose);
@@ -1204,6 +1251,8 @@ export const armReach = defineBehaviour({
             // the IK target includes this behaviour's own sag correction and press depth: discount them
             const own = Math.sqrt(corr[3 * h]! * corr[3 * h]! + corr[3 * h + 1]! * corr[3 * h + 1]! + corr[3 * h + 2]! * corr[3 * h + 2]!) + pressDepth;
             if (residual - own > 0.04 || (dist > 0.04 && !reached[h])) {
+              // still closing in (only a slow hand; an arm that cannot reach is judged on its own clock)
+              if (residual - own <= 0.04 && dist < bestDist[h]! - PROGRESS) { bestDist[h] = dist; badTime[h] = 0; }
               badTime[h] = badTime[h]! + dt;
               if (replans < MAX_REPLANS && badTime[h]! >= 0.4 - 1e-9 && dist > 0.04) {
                 // the hand is caught on the way (another part in the way of the real arm, which
@@ -1225,7 +1274,9 @@ export const armReach = defineBehaviour({
                   e.residual = residual;
                   ctx.emit('unreachable', e);
                 }
-                if (!assistSent && targetLeg >= 0 && !legsOn && dist > 0.04) {
+                // the hand's own re-plan comes first: a hand caught or slipped off is laid out again
+                // before the legs are asked for (a request that flips on whether it slipped is noise)
+                if (!assistSent && targetLeg >= 0 && !legsOn && dist > 0.04 && (residual - own > 0.04 || (replans >= MAX_REPLANS && !needPlan))) {
                   assistSent = true;
                   legAssist(ctx, h);
                   evAssist.residual = dist;
@@ -1235,6 +1286,7 @@ export const armReach = defineBehaviour({
               }
             } else {
               badTime[h] = 0;
+              bestDist[h] = dist;
             }
           }
           if (!reached[h]) allReached = false;
