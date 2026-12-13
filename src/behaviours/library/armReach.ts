@@ -214,7 +214,12 @@ export const armReach = defineBehaviour({
     const VT = 100 * DEG, AT = 1200 * DEG, VL = 90 * DEG, AL = 900 * DEG;
     // the other arm, when it is the target, is brought forward to meet the reaching hand
     // (as people do): shoulder flexion, adduction, internal rotation, elbow flexion (rad)
-    const PRESENT = Float64Array.of(30 * DEG, 0, 50 * DEG, 90 * DEG);
+    const PRESENT_LOW = Float64Array.of(30 * DEG, 0, 50 * DEG, 90 * DEG);
+    // for the shoulder, upper arm and elbow the arm comes higher, across and the elbow forward,
+    // opening those faces to the other hand (solved offline: all three then reachable with the
+    // palm square on, inside the limits)
+    const PRESENT_HIGH = Float64Array.of(60 * DEG, -20 * DEG, 40 * DEG, 100 * DEG);
+    let PRESENT = PRESENT_LOW;
     const PV = new Float64Array(3);
     const PRESENT_TIME = 0.6;
     const shJ = [cl.shoulder, cr.shoulder], elJ = [cl.elbow, cr.elbow];
@@ -264,6 +269,7 @@ export const armReach = defineBehaviour({
       if (params.target === 'part' && part < 0) throw new RangeError(`armReach: unknown part '${partName}'`);
       const region = part >= 0 ? rig.partRegion[part]! : null;
       ownArm = region === 'arm_l' ? 1 : region === 'arm_r' ? -1 : 0;
+      PRESENT = site && (params.site.startsWith('shoulder') || params.site.startsWith('upperarm') || params.site.startsWith('elbow')) ? PRESENT_HIGH : PRESENT_LOW;
       if (site) { offset[0] = site.offset[0]; offset[1] = site.offset[1]; offset[2] = site.offset[2]; }
       else { offset[0] = params.x; offset[1] = params.y; offset[2] = params.z; }
       ikOpts.clavicle = params.clavicle;
@@ -368,17 +374,24 @@ export const armReach = defineBehaviour({
       const ex = hasW1 ? W[0]! + params.approach * NR[0]! : W[0]!;
       const ey = hasW1 ? W[1]! + params.approach * NR[1]! : W[1]!;
       const ez = hasW1 ? W[2]! + params.approach * NR[2]! : W[2]!;
+      const riseFirst = ownArm !== 0 && PRESENT === PRESENT_HIGH;
+      if (riseFirst) {
+        // the other arm is held high across the front: first rise in front on the own side, above it
+        path[o + 3] = 0.5 * path[o]!; path[o + 4] = Math.max(ey, path[o + 1]!) + 0.12; path[o + 5] = Math.max(ez, 0.25);
+        n++;
+      }
+      const bx = path[o + 3 * (n - 1)]!, by = path[o + 3 * (n - 1) + 1]!, bz = path[o + 3 * (n - 1) + 2]!;
       // route round the trunk: up to two radial waypoints (start side, end side)
-      if (ey > TORSO_Y1 - 0.05 && segmentBlocked(path[o]!, path[o + 1]!, path[o + 2]!, ex, ey, ez)) {
+      if (ey > TORSO_Y1 - 0.05 && segmentBlocked(bx, by, bz, ex, ey, ez)) {
         // head / neck level: up the hand's own side to the target's height (as a hand goes to the
         // back or side of the head), then, for the far side, round the front of the face
-        const sx = path[o]!, sy = path[o + 1]!, sz = path[o + 2]!;
+        const sx = bx, sy = by, sz = bz;
         const ax = sideHint * ROUTE_R, az = 0.05;
         if (segmentBlocked(sx, sy, sz, ax, ey, az)) { routePoint(o + 3 * n, sx, 0.5 * (sy + ey), sz, sideHint); n++; }
         path[o + 3 * n] = ax; path[o + 3 * n + 1] = ey; path[o + 3 * n + 2] = az; n++;
         if (segmentBlocked(ax, ey, az, ex, ey, ez)) { path[o + 3 * n] = 0; path[o + 3 * n + 1] = ey; path[o + 3 * n + 2] = ROUTE_R; n++; }
-      } else if (segmentBlocked(path[o]!, path[o + 1]!, path[o + 2]!, ex, ey, ez)) {
-        const sx = path[o]!, sy = path[o + 1]!, sz = path[o + 2]!;
+      } else if (segmentBlocked(bx, by, bz, ex, ey, ez)) {
+        const sx = bx, sy = by, sz = bz;
         routePoint(o + 3 * n, 0.5 * (sx + ex), 0.5 * (sy + ey), 0.5 * (sz + ez), sideHint);
         // the midpoint direction can still cut a corner: try start-side and end-side points instead
         if (segmentBlocked(sx, sy, sz, path[o + 3 * n]!, path[o + 3 * n + 1]!, path[o + 3 * n + 2]!)
@@ -389,8 +402,8 @@ export const armReach = defineBehaviour({
         }
         n++;
       }
-      if (ownArm !== 0 && n < 4) {
-        // the other arm lies across the front: rise on the own side above it first
+      if (ownArm !== 0 && !riseFirst && n < 4) {
+        // the other arm lies across the front: rise on the own side above it before the approach
         path[o + 3 * n] = 0.5 * path[o]!; path[o + 3 * n + 1] = Math.max(ey, path[o + 1]!) + 0.12; path[o + 3 * n + 2] = Math.max(ez, 0.25);
         n++;
       }
@@ -786,19 +799,19 @@ export const armReach = defineBehaviour({
           sv.setTarget(st, W_30_33, normal);
           sv.solve(qc, qr, WTRACK, 3);
           if (sv.out[0]! > 0.03) sv.solve(qc, qr, WTRACK, 5);
-          if (sv.out[0]! > 0.06) {
+          if (sv.out[0]! > 0.03) {
             // stuck (a joint limit or the body in the way of the local step): restart from the
             // reference configuration and keep it if it does better
             SC[3] = sv.out[3]!;
             const qt = qTmp[h]!;
             for (let k = 0; k < ARM_DOFS; k++) qt[k] = qr[k]!;
             sv.solve(qt, qr, WTRACK, 6);
-            if (sv.out[3]! < SC[3]!) { for (let k = 0; k < ARM_DOFS; k++) qc[k] = qt[k]!; }
+            if (sv.out[3]! < 0.5 * SC[3]!) { for (let k = 0; k < ARM_DOFS; k++) qc[k] = qt[k]!; }
             else sv.solve(qc, qr, WTRACK, 0);
           }
           sv.writePose(qc, out.pose);
           const residual = sv.out[0]!;
-          const DBG = (globalThis as { __reachDebug?: (h: number, u: number, out: Float64Array, path: Float64Array, n: number, w: Float64Array) => void }).__reachDebug; if (DBG) DBG(h, u, sv.out, path, pathCount[h]!, W); // DEBUG-REMOVE
+          const DBG = (globalThis as { __reachDebug?: (h: number, u: number, out: Float64Array, path: Float64Array, n: number, w: Float64Array) => void }).__reachDebug; if (DBG) { (globalThis as { __corr?: Float64Array }).__corr = corr; DBG(h, u, sv.out, path, pathCount[h]!, W); } // DEBUG-REMOVE
           res.hand[0] = sv.hand[0]!; res.hand[1] = sv.hand[1]!; res.hand[2] = sv.hand[2]!;
           const maxStep = params.maxJointSpeed * DEG * dt;
           for (let k = 0; k < 4; k++) {
