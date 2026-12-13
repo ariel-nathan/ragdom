@@ -7,11 +7,15 @@
  * default params, events
  *   'step'             { foot: 'l' | 'r', x, z, length }  when the foot really left the ground
  *   'footDown'         { foot, x, z }                       when it is back on the ground
+ *   'stepRetarget'     { foot, x, z }                       at most once per step, while it is in the air and
+ *                                                           >= 0.10 s before touchdown: the revised landing point
  *   'balanceLost'      { reason }                           gave up; tone ramps down, then the layer fails
  *   'balanceRecovered' {}                                    stable again after a disturbance
  * `step` / `footDown` are generated from the feet's supporting-contact flags
  * (lift-off = 3 frames without support), so they always match foot reality; the
- * step's x, z is the planned landing point when the foot was swung on purpose.
+ * step's x, z is the PREDICTED landing point when the foot was swung on purpose
+ * (announced as the swing begins; a stepRetarget revises it once, at commitment).
+ * When and with which target the events are sent never changes the motion.
  *
  * DESIGN (controller.ts; helper layer dynamics.ts)
  *  - Torque layer: every step the controller computes desired joint torques and
