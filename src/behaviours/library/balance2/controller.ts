@@ -1194,7 +1194,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         // below the sole centre, scrape at lift-off and strike at ~60 % of the swing. Lift the command by how
         // far the lowest corner hangs below the centre (until the set-down, where the foot is flattened anyway).
         const cc = (k === 0 ? ctx.sensors.footL : ctx.sensors.footR).cornerClearance;
-        if (cc && BALANCE_B_TUNING.toeLift > 0 && s > 0.05 && s < 0.9) {
+        if (cc && !v.air && BALANCE_B_TUNING.toeLift > 0 && s > 0.05 && s < 0.9) { // (an air target has no ground to clear)
           const cmin = Math.min(cc[0]!, cc[1]!, cc[2]!, cc[3]!);
           const hang = Number.isFinite(cmin) ? Math.min(Math.max(clearance[k]! - cmin, 0), BALANCE_B_TUNING.toeLiftMax) : 0;
           swingCmd[1] = swingCmd[1]! + BALANCE_B_TUNING.toeLift * hang * (1 - smooth01((s - 0.75) / 0.15));
