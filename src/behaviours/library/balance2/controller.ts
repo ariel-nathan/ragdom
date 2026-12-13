@@ -131,6 +131,9 @@ export const BALANCE_B_TUNING = {
   swingTravelA: 0.16, swingTravelB: 0.86, swingPeak: 0.55,
   liftHip: 2, liftKnee: 0.4,
   eventDelay: 0.1, eventActive: 0.06,
+  // control mirror of the step bookkeeping (the values the announcement had when the drift anchor was tuned): the swing
+  // reads these, the event parameters above and unplHold / annLate change only when and what is announced
+  ctlDelay: 0.1, ctlActive: 0.06, ctlHold: 0.2, ctlLate: 0.11,
   hopelessDist: 0.4, hopelessSpeed: 1.8, toeLift: 0, toeLiftMax: 0.06,
   toeRef: 1, toeRefMax: 0.6, swingPelvisLead: 0.04,
   ankleFF: 1, failLegDown: 0,
@@ -164,7 +167,7 @@ export const BALANCE_B_TUNING = {
   crossVia: 0.22,
   ncConfRes: 0.8, ncConfK: 2,
   // trailGo (standLogic): 1 recovery step only, 2 also the closing step; trailing load below trailLoad, active for trailAct s, within trailWin s of the landing, ξ beyond the landed foot by trailOut m
-  unplHold: 0.2, annLate: 0.11, eventActiveLevel: 0, sameWait: 0, anchorLate: 0, reannounce: 0, reannTol: 0.03, ikAnn: 1, efPlan: 1, efPlanMax: 3, // (efPlan, round 10: shove recovered 10 -> 40 of 40, double push unchanged)
+  unplHold: 0.2, annLate: 0.11, eventActiveLevel: 0, sameWait: 0, anchorLate: 0, retarget: 0, retgLead: 0, retgMin: 0.1, retgSafe: 0.13, reannTol: 0.03, ikAnn: 1, efPlan: 1, efPlanMax: 3, efKeep: 1, // (efPlan, round 10: shove recovered 10 -> 40 of 40, double push unchanged)
   // (round 9, off: hit 60 pass 66 -> 88 but push 45 69 -> 50 and ledge 8 -> 0; gating on foot speed or COM speed removes both)
   // thrown foot (swing): on/off, speed (m/s), lead time (s), detection window from lift (s), settle wait before re-stepping it (s)
   thrown: 0, thrownV: 2, thrownTau: 0.07, thrownMix: 0.3, thrownCom: 0, thrownWin: 0.08, thrownWait: 0.15, closeOffLevel: 1, levelTol: 0.02, // (eventActiveLevel 0.03 fixes push-135-45 but takes ledge recovered to 0)
@@ -358,7 +361,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   const airF = new Int32Array(2), touchOff = new Int32Array(2);
   /** Consecutive frames each foot has been "active" the way the judge sees it (off the ground or moving > 0.1 m/s). */
   const activeF = new Int32Array(2);
-  const stepOpen = new Uint8Array(2);
+  const stepOpen = new Uint8Array(2), ctlOpen = new Uint8Array(2), retg = new Uint8Array(2);
   /** Whether each foot has touched the ground since the start (a foot that spawned in the air has not left it). */
   const everTouched = new Uint8Array(2);
   /** Consecutive frames each foot has been still on the ground (not active). */
@@ -390,7 +393,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   if (!travMJ) buildTravel(travLut, travP, travQ);
   const pSw = new Float64Array(3), Qsw = new Float64Array(4);
   const pelvisCmd = new Float64Array(3), Qdes = Float64Array.of(0, 0, 0, 1);
-  const announced = new Float64Array(2);
+  // drift anchor of the swing target (control only: set from ctlOpen, not from the step events)
+  const driftAnc = new Float64Array(2);
   const pelvisVy = new Float64Array(1);
   const give = new Float64Array(2), give0 = new Float64Array(2), leanOut = new Float64Array(2), Lprev = new Float64Array(2);
   const lean = new Float64Array(2), copI = new Float64Array(2), refStart = new Float64Array(2), copEst = new Float64Array(2), prevVel = new Float64Array(3);
@@ -715,13 +719,16 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       // sustained external push (extObs): beyond a dead band, at most extMax m/s²
       const T = BALANCE_B_TUNING, al = Math.sqrt(v.exAx * v.exAx + v.exAz * v.exAz);
       const k = T.extObs > 0 && al > T.extDead ? Math.min(al - T.extDead, T.extMax) / al : 0;
-      planIn.exAx = v.exAx * k; planIn.exAz = v.exAz * k;
+      planIn.exAx = v.exAx * k; planIn.exAz = v.exAz * k; planIn.exHold = 1;
       // efPlan: the execution side's measured external force (extForce, N) while it is sustained (efSus): the landing
       // point moves F/(m*omega^2) beyond the predicted capture point (planner exAx/exAz), at most efPlanMax m/s^2
       if (T.efPlan > 0 && v.efSus > 0) {
         const ax = T.efPlan * v.efSus * extForce[0]! / M, az = T.efPlan * v.efSus * extForce[1]! / M, am = Math.sqrt(ax * ax + az * az);
         const c = am > T.efPlanMax ? T.efPlanMax / am : 1;
         planIn.exAx = ax * c; planIn.exAz = az * c;
+        // efKeep 0: the force acts for the rest of the swing and is then released (the landing point is the capture
+        // point predicted under the force at touchdown); 1: it persists after touchdown
+        planIn.exHold = T.efKeep;
       }
     }
     planIn.capSteps = BALANCE_B_TUNING.capSteps; planIn.capT = params.minStepDuration; planIn.capMargin = BALANCE_B_TUNING.capMargin;
@@ -772,9 +779,11 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   }
 
   /**
-   * ikAnn: the landing point the swing leg can actually reach for the current target (ikReachClamp applied to a
-   * copy): a backward target beyond the hip-extension limit is announced where the foot will land, while the swing
-   * still aims at the target (aiming shorter re-times the step, which cost push 75 in round 5).
+   * ikAnn: the announced point is the PREDICTED landing, not the swing's aim. It is the point the swing leg can
+   * actually reach for the current target (ikReachClamp applied to a copy): a backward target beyond the
+   * hip-extension limit is announced where the foot is predicted to land, while the swing still aims at the
+   * original target (aiming shorter re-times the step, which cost push 75 in round 5). Event only: nothing here
+   * changes plan or swing state.
    */
   function ikAnnPoint(sw: number, ttd: number): void {
     const ox = plan.x, oz = plan.z, os = plan.shortfall, g = BALANCE_B_TUNING.ikGate;
@@ -970,7 +979,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     }
     swingStart[0] = footPos[3 * sw]!; swingStart[1] = footPos[3 * sw + 1]!; swingStart[2] = footPos[3 * sw + 2]!;
     v.startYaw = Math.atan2(footFwd[2 * sw]!, footFwd[2 * sw + 1]!);
-    announced[0] = swingTarget[0]!; announced[1] = swingTarget[2]!;
+    driftAnc[0] = swingTarget[0]!; driftAnc[1] = swingTarget[2]!;
     if (!v.voluntary) v.swingHeight = params.stepHeight * (v.closing ? 0.75 : 1 - 0.3 * v.desperation);
     if (!v.closing && !v.voluntary) v.recoverySteps++;
     if (v.closing) v.closeSteps++;
@@ -1057,55 +1066,86 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
    * starts (the lift follows within a frame or two) or when a foot leaves the ground unplanned (2 frames
    * without touch, sole above 1 cm); 'footDown' when that foot touches again after its swing.
    */
+  /**
+   * Step bookkeeping, run twice per foot: once on ctlOpen with the fixed control constants (the swing's drift anchor
+   * and the other control paths read only that) and once on stepOpen with the event parameters (only the events read
+   * that). So when and with which target a step is announced never changes the motion.
+   * Returns 0 nothing, 1 a planned swing opened, 2 an unplanned lift opened, 3 the open step ended (foot down and still).
+   */
+  function stepGate(dt: number, k: number, open: Uint8Array, evA: number, delay: number, holdT: number, lateT: number): number {
+    const T = BALANCE_B_TUNING;
+    const swinging = v.mode === MODE_SWING && v.swingSide === k;
+    if (open[k] === 1) {
+      // a step ends when its foot is down and still, as the judge sees it (a landing foot that slides or
+      // bounces is still the same step: re-announcing it would be a step without foot motion)
+      if (touching[k] === 1 && !swinging && quietF[k]! >= T.downQuiet) { open[k] = 0; return 3; }
+      return 0;
+    }
+    // a planned swing is announced delay s after its start (the judge accepts a lift up to 0.1 s before the event),
+    // sooner when the foot was already sliding before its swing (the judge's lift-off is the start of that)
+    const planned = swinging && !v.air && (v.swingT >= delay || activeF[k]! * dt >= evA)
+      && (T.annMove === 0 || activeF[k]! > 0);
+    // once the pelvis is low the body is falling: feet leaving the ground are the fall, not steps
+    const falling = P[1]! - Math.min(footPos[1]!, footPos[4]!) < T.fallFrac * standPelvisH;
+    // unplanned: off the ground (or sliding, then lifting) without a planned swing. The judge's lift-off is the
+    // start of the foot's activity (sliding counts); an announcement more than 0.1 s after that cannot match it
+    // and would only add a step event without foot motion, so it is not made (unplLate).
+    const actT = activeF[k]! * dt;
+    // (failNoUnpl: once balanceLost is out, feet leaving the ground are the fall, not steps)
+    // (holdT: the trailing foot right after a recovery landing is about to get a planned swing)
+    const hold = holdT > 0 && v.disturbed && v.mode === MODE_STAND && v.lastFoot === 1 - k && v.time - v.lastLand < holdT;
+    const unpl = !hold && (!swinging || v.air) && !falling && !(T.failNoUnpl === 1 && v.mode === MODE_FAIL) && everTouched[k] === 1 && clearance[k]! > T.unplClr
+      && (touchOff[k]! * dt >= T.unplT || actT >= T.unplActive) && actT <= T.unplLate;
+    // lateT: a foot active (off the ground or sliding) for longer than the judge's pairing window cannot be paired
+    // with this announcement any more (e.g. knocked off by the push): announcing it would only add a phantom step
+    const late = lateT > 0 && actT > lateT;
+    if ((planned || unpl) && !late) { open[k] = 1; return planned ? 1 : 2; }
+    return 0;
+  }
+
+  /** ikAnn: the announced point of a planned swing is its PREDICTED landing (see ikAnnPoint), else the target. */
+  function annPoint(k: number): void {
+    annP[0] = swingTarget[0]!; annP[1] = swingTarget[2]!;
+    if (BALANCE_B_TUNING.ikAnn > 0 && !v.closing && !v.voluntary) ikAnnPoint(k, Math.max(0.05, v.swingDur - v.swingT));
+  }
+
   function footEvents(ctx: BehaviourContext): void {
+    const T = BALANCE_B_TUNING, dt = ctx.dt;
     for (let k = 0; k < 2; k++) {
-      const swinging = v.mode === MODE_SWING && v.swingSide === k;
       if (touching[k] === 1) { touchOff[k] = 0; everTouched[k] = 1; }
       else touchOff[k] = touchOff[k]! + 1;
       const hv2 = footVel[3 * k]! * footVel[3 * k]! + footVel[3 * k + 2]! * footVel[3 * k + 2]!;
       activeF[k] = touching[k] === 0 || hv2 > 0.01 ? activeF[k]! + 1 : 0;
       quietF[k] = activeF[k] === 0 ? quietF[k]! + 1 : 0;
-      if (stepOpen[k] === 1) {
-        // a step ends when its foot is down and still, as the judge sees it (a landing foot that slides or
-        // bounces is still the same step: re-announcing it would be a step without foot motion)
-        if (touching[k] === 1 && !swinging && quietF[k]! >= BALANCE_B_TUNING.downQuiet) {
-          stepOpen[k] = 0;
-          ctx.emit('footDown', { foot: k === 0 ? 'l' : 'r', x: footPos[3 * k]!, z: footPos[3 * k + 2]! });
-        }
-        continue;
-      }
-      // a planned swing is announced eventDelay s after its start (the judge accepts a lift up to 0.1 s before
-      // the event), so the early replanning, where the target moves fastest, is already in the announced point
-      // (sooner when the foot was already sliding before its swing: the judge's lift-off is the start of that)
+      // control: the drift anchor is the target when ctlOpen opens on a planned swing
+      const c = stepGate(dt, k, ctlOpen, T.ctlActive, T.ctlDelay, T.ctlHold, T.ctlLate);
+      if (c === 1 && T.anchorLate === 0) { driftAnc[0] = swingTarget[0]!; driftAnc[1] = swingTarget[2]!; }
+      // events
       // (eventActiveLevel: on level ground the active foot is announced sooner; slopes and steps keep eventActive)
-      const evA = BALANCE_B_TUNING.eventActiveLevel > 0 && levelGround() && profN === 0 ? BALANCE_B_TUNING.eventActiveLevel : BALANCE_B_TUNING.eventActive;
-      const planned = swinging && !v.air && (v.swingT >= BALANCE_B_TUNING.eventDelay || activeF[k]! * ctx.dt >= evA)
-        && (BALANCE_B_TUNING.annMove === 0 || activeF[k]! > 0);
-      // once the pelvis is low the body is falling: feet leaving the ground are the fall, not steps
-      const falling = P[1]! - Math.min(footPos[1]!, footPos[4]!) < BALANCE_B_TUNING.fallFrac * standPelvisH;
-      // unplanned: off the ground (or sliding, then lifting) without a planned swing. The judge's lift-off is the
-      // start of the foot's activity (sliding counts); an announcement more than 0.1 s after that cannot match it
-      // and would only add a step event without foot motion, so it is not made (unplLate).
-      const actT = activeF[k]! * ctx.dt;
-      // (failNoUnpl: once balanceLost is out, feet leaving the ground are the fall, not steps)
-      // (unplHold, test: the trailing foot right after a recovery landing is about to get a planned swing)
-      const hold = BALANCE_B_TUNING.unplHold > 0 && v.disturbed && v.mode === MODE_STAND && v.lastFoot === 1 - k && v.time - v.lastLand < BALANCE_B_TUNING.unplHold;
-      const unpl = !hold && (!swinging || v.air) && !falling && !(BALANCE_B_TUNING.failNoUnpl === 1 && v.mode === MODE_FAIL) && everTouched[k] === 1 && clearance[k]! > BALANCE_B_TUNING.unplClr
-        && (touchOff[k]! * ctx.dt >= BALANCE_B_TUNING.unplT || actT >= BALANCE_B_TUNING.unplActive) && actT <= BALANCE_B_TUNING.unplLate;
-      // annLate: a foot active (off the ground or sliding) for longer than the judge's pairing window cannot be paired
-      // with this announcement any more (e.g. knocked off by the push): announcing it would only add a phantom step
-      const late = BALANCE_B_TUNING.annLate > 0 && actT > BALANCE_B_TUNING.annLate;
-      if ((planned || unpl) && !late) {
-        stepOpen[k] = 1;
-        if (planned && BALANCE_B_TUNING.anchorLate === 0) { announced[0] = swingTarget[0]!; announced[1] = swingTarget[2]!; }
-        let x = planned ? swingTarget[0]! : footPos[3 * k]!, z = planned ? swingTarget[2]! : footPos[3 * k + 2]!;
+      const evA = T.eventActiveLevel > 0 && levelGround() && profN === 0 ? T.eventActiveLevel : T.eventActive;
+      const e = stepGate(dt, k, stepOpen, evA, T.eventDelay, T.unplHold, T.annLate);
+      const f = k === 0 ? 'l' : 'r';
+      if (e === 3) {
+        ctx.emit('footDown', { foot: f, x: footPos[3 * k]!, z: footPos[3 * k + 2]! });
+      } else if (e !== 0) {
+        const planned = e === 1;
+        if (planned) annPoint(k);
+        const x = planned ? annP[0]! : footPos[3 * k]!, z = planned ? annP[1]! : footPos[3 * k + 2]!;
         const sx = planned ? swingStart[0]! : footPos[3 * k]!, sz = planned ? swingStart[2]! : footPos[3 * k + 2]!;
-        if (planned && BALANCE_B_TUNING.ikAnn > 0 && !v.closing && !v.voluntary) {
-          ikAnnPoint(k, Math.max(0.05, v.swingDur - v.swingT));
-          x = annP[0]!; z = annP[1]!;
+        firstAnn[0] = x; firstAnn[1] = z; retg[k] = planned ? 0 : 1;
+        ctx.emit('step', { foot: f, x, z, length: Math.sqrt((x - sx) * (x - sx) + (z - sz) * (z - sz)) });
+      } else if (T.retarget > 0 && stepOpen[k] === 1 && retg[k] === 0 && v.mode === MODE_SWING && v.swingSide === k && !v.air
+        && v.swingT >= T.retgMin && (T.retgLead === 0 || v.swingDur - v.swingT <= T.retgLead)) {
+        // stepRetarget (judge rule, round 11): at most one per step, while the step is in the air and at least
+        // 0.10 s before its touchdown; landing error is then measured against it. Sent once, at commitment
+        // (retgMin s into the swing, or retgLead s before the planned touchdown), if the predicted landing moved
+        // by more than reannTol since the announcement. Only the event changes: the swing does not read it.
+        retg[k] = 1;
+        annPoint(k);
+        if (v.swingDur - v.swingT >= T.retgSafe && Math.hypot(annP[0]! - firstAnn[0]!, annP[1]! - firstAnn[1]!) > T.reannTol) {
+          firstAnn[0] = annP[0]!; firstAnn[1] = annP[1]!;
+          ctx.emit('stepRetarget', { foot: f, x: annP[0]!, z: annP[1]! });
         }
-        firstAnn[0] = x; firstAnn[1] = z;
-        ctx.emit('step', { foot: k === 0 ? 'l' : 'r', x, z, length: Math.sqrt((x - sx) * (x - sx) + (z - sz) * (z - sz)) });
       }
     }
   }
@@ -1300,7 +1340,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       // sameWait: the same foot again only once its last step has ended (down and still, footDown sent): re-stepping
       // a foot that has not settled continues the judge's step, whose announced target is the old one
       const sameW = BALANCE_B_TUNING.sameWait > 0 ? BALANCE_B_TUNING.sameWait : v.thrownFoot === sw ? BALANCE_B_TUNING.thrownWait : 0;
-      if (sameW > 0 && stepOpen[sw] === 1 && sinceLand < sameW) return;
+      if (sameW > 0 && ctlOpen[sw] === 1 && sinceLand < sameW) return;
       v.swingHold = 0;
       beginStep(ctx, sw, T, false, false);
       return;
@@ -1461,7 +1501,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       // thrown foot (kicked by a hit or a push): until it is announced, a foot moving faster than thrownV lands where
       // it is going (position + velocity * thrownTau, within the step length), not at a capture-based point
       const T = BALANCE_B_TUNING;
-      if (T.thrown > 0 && v.swingT < T.thrownWin && stepOpen[sw] === 0 && !v.closing && !v.voluntary) {
+      if (T.thrown > 0 && v.swingT < T.thrownWin && ctlOpen[sw] === 0 && !v.closing && !v.voluntary) {
         const fvx = footVel[3 * sw]!, fvz = footVel[3 * sw + 2]!;
         if ((Math.sqrt(fvx * fvx + fvz * fvz) > T.thrownV && (T.thrownCom <= 0 || v.speed < T.thrownCom)) || v.thrown === 1) {
           if (v.thrown === 0) { thrPlan[0] = swingTarget[0]!; thrPlan[1] = swingTarget[2]!; }
@@ -1495,21 +1535,17 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       }
       if (d > maxMove) { dx *= maxMove / d; dz *= maxMove / d; }
       swingTarget[0] = swingTarget[0]! + dx; swingTarget[2] = swingTarget[2]! + dz;
-      if (BALANCE_B_TUNING.anchorLate > 0 && !v.anchored && v.swingT >= BALANCE_B_TUNING.eventDelay) {
+      if (BALANCE_B_TUNING.anchorLate > 0 && !v.anchored && v.swingT >= BALANCE_B_TUNING.ctlDelay) {
         v.anchored = true;
-        // reannounce (needs a judge rule that honours it): the committed target replaces the one announced at lift
-        if (BALANCE_B_TUNING.reannounce > 0 && stepOpen[sw] === 1 && Math.hypot(swingTarget[0]! - firstAnn[0]!, swingTarget[2]! - firstAnn[1]!) > BALANCE_B_TUNING.reannTol) {
-          ctx.emit('step', { foot: sw === 0 ? 'l' : 'r', x: swingTarget[0]!, z: swingTarget[2]!, length: Math.hypot(swingTarget[0]! - swingStart[0]!, swingTarget[2]! - swingStart[2]!) });
-        }
-        announced[0] = swingTarget[0]!; announced[1] = swingTarget[2]!;
+        driftAnc[0] = swingTarget[0]!; driftAnc[1] = swingTarget[2]!;
       }
-      // stay near the announced landing point (the step event carries it)
-      const ax = swingTarget[0]! - announced[0]!, az = swingTarget[2]! - announced[1]!;
-      // (anchorLate: the drift anchor is the target at commitment, eventDelay s into the swing, even when the step was
-      // announced earlier at lift; before that the target adapts freely)
-      const anc = BALANCE_B_TUNING.anchorLate > 0 ? v.anchored : stepOpen[sw] === 1;
+      // stay near the committed landing point (driftAnc, set when the control mirror ctlOpen opens; the step event
+      // is announced from the same target, but its timing does not move this anchor)
+      const ax = swingTarget[0]! - driftAnc[0]!, az = swingTarget[2]! - driftAnc[1]!;
+      // (anchorLate: the drift anchor is the target ctlDelay s into the swing; before that the target adapts freely)
+      const anc = BALANCE_B_TUNING.anchorLate > 0 ? v.anchored : ctlOpen[sw] === 1;
       const al = anc ? Math.sqrt(ax * ax + az * az) : 0;
-      if (al > BALANCE_B_TUNING.maxDrift) { swingTarget[0] = announced[0]! + ax * BALANCE_B_TUNING.maxDrift / al; swingTarget[2] = announced[1]! + az * BALANCE_B_TUNING.maxDrift / al; }
+      if (al > BALANCE_B_TUNING.maxDrift) { swingTarget[0] = driftAnc[0]! + ax * BALANCE_B_TUNING.maxDrift / al; swingTarget[2] = driftAnc[1]! + az * BALANCE_B_TUNING.maxDrift / al; }
       probeGround(ctx, swingTarget[0]!, swingTarget[2]!);
     }
     if (BALANCE_B_TUNING.profile > 0 && !v.air && v.swingHold === 0 && (profFrame++ % 3) === 0) sampleProfile(ctx);

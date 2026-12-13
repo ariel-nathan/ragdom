@@ -104,6 +104,12 @@ export interface StepPlanInput {
    */
   exAx: number;
   exAz: number;
+  /**
+   * How much of the force is assumed to remain after touchdown (1: it persists, the landing point is a/ω² beyond the
+   * predicted capture point; 0: it acts for the rest of the swing and is then released, the landing point is the
+   * capture point predicted under the force at touchdown).
+   */
+  exHold: number;
 }
 
 /** Planner result: the landing point, the predicted capture point at touchdown and how far the landing falls short. */
@@ -138,7 +144,7 @@ export function createStepPlanInput(hx: number, hz: number): StepPlanInput {
     stance: makeRect(hx, hz), sx: 0.5, sz: 0.5, xix: 0.5, xiz: 0.5, omega: 3.2, T: 0.36, hfx: 0.5, hfz: 0.5, side: 1,
     speed: 0.5, weakness: 1.5, copMargin: 0.02, predMargin: 0.035, tdFrac: 0.88, delay: 1 / 60, overshoot: 0.02, overLat: 0.07,
     wx: 0.5, wz: 0.5, Tswing: 0, reachScale: 1, reachTable: 0, crossMax: 0, crossNeed: 0.05, crossLon: 0.2, minWidth: 0.14, maxWidth: 0.7, maxStepLength: 0.75,
-    capSteps: 0, capT: 0.27, capMargin: 0, exAx: 0, exAz: 0,
+    capSteps: 0, capT: 0.27, capMargin: 0, exAx: 0, exAz: 0, exHold: 1,
   };
 }
 
@@ -166,7 +172,7 @@ export function planFoothold(p: StepPlanInput, out: StepPlan): void {
   const e = Math.exp(p.omega * ttd);
   const w2 = p.omega * p.omega, ddx = p.exAx / w2, ddz = p.exAz / w2;
   const pcx = out.copx - ddx, pcz = out.copz - ddz;
-  const tx = pcx + (p.xix - pcx) * e + ddx, tz = pcz + (p.xiz - pcz) * e + ddz;
+  const tx = pcx + (p.xix - pcx) * e + ddx * p.exHold, tz = pcz + (p.xiz - pcz) * e + ddz * p.exHold;
   out.tdx = tx; out.tdz = tz;
   let ux = tx - out.copx, uz = tz - out.copz;
   const ul = Math.sqrt(ux * ux + uz * uz);
@@ -222,7 +228,7 @@ function capturability(p: StepPlanInput, out: StepPlan): void {
   q.omega = p.omega; q.hfx = fx; q.hfz = fz; q.speed = p.speed; q.weakness = p.weakness;
   q.copMargin = p.copMargin; q.predMargin = p.predMargin; q.tdFrac = 1; q.delay = 0;
   q.overshoot = p.overshoot; q.overLat = p.overLat; q.reachScale = p.reachScale; q.reachTable = p.reachTable;
-  q.crossMax = p.crossMax; q.exAx = p.exAx; q.exAz = p.exAz; q.crossNeed = p.crossNeed; q.crossLon = p.crossLon;
+  q.crossMax = p.crossMax; q.exAx = p.exAx; q.exAz = p.exAz; q.exHold = p.exHold; q.crossNeed = p.crossNeed; q.crossLon = p.crossLon;
   q.minWidth = p.minWidth; q.maxWidth = p.maxWidth; q.maxStepLength = p.maxStepLength;
   q.T = p.capT; q.Tswing = p.Tswing > 0 ? p.capT + 0.05 : 0; q.capSteps = 0;
   let sx = out.x, sz = out.z, wx = p.sx, wz = p.sz, side = -p.side, xix = out.tdx, xiz = out.tdz;
