@@ -13,7 +13,7 @@ import { STATE_STRIDE } from '../../../src/core/types.js';
 import { createBehaviourStack, createRng } from '../../../src/behaviours/index.js';
 import { createSensorSystem } from '../../../src/sensors/index.js';
 import type { CreateSensorSystem, GroundProbe, PartContacts, SensorInput } from '../../../src/sensors/types.js';
-import { createWorldWith } from '../../../src/world/createWorld.js';
+import { CONTACT_TOUCH_TOLERANCE, createWorldWith } from '../../../src/world/createWorld.js';
 import type { Character, World } from '../../../src/world/types.js';
 
 const CAP = 512; // CONTACTS_PER_CHARACTER in createWorld.ts
@@ -47,7 +47,9 @@ function augment(w: World, ch: Character, input: SensorInput): void {
   const bc = w.backend.contacts;
   const mine = new Set<number>(Array.from(ch.bodies));
   let n = 0;
+  const sep = bc.separation;
   for (let i = 0; i < bc.count && n < CAP; i++) {
+    if (sep !== undefined && sep[i]! > CONTACT_TOUCH_TOLERANCE) continue; // speculative: not listed (as World.mapContacts)
     const a = bc.bodyA[i]!, b = bc.bodyB[i]!;
     const d = i * CONTACT_STRIDE;
     for (const [me, ot] of [[a, b], [b, a]] as const) {
