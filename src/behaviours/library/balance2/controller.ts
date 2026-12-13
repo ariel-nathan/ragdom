@@ -130,7 +130,7 @@ export const BALANCE_B_TUNING = {
   stanceRamp: 0.1, pelvisRise: 0.25,
   swingTravelA: 0.16, swingTravelB: 0.86, swingPeak: 0.55,
   liftHip: 2, liftKnee: 0.4,
-  eventDelay: 0.1, eventActive: 0.06, eventLift: 1, eventLiftShort: 0.1,
+  eventDelay: 0.1, eventActive: 0.06, eventLift: 1, eventLiftShort: 0.1, eventLiftAct: 0,
   // control mirror of the step bookkeeping (the values the announcement had when the drift anchor was tuned): the swing
   // reads these, the event parameters above and unplHold / annLate change only when and what is announced
   ctlDelay: 0.1, ctlActive: 0.06, ctlHold: 0.2, ctlLate: 0.11,
@@ -1088,7 +1088,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     // begins was thrown first and keeps the delayed announcement, which adopts the throw; so does a step planned
     // short of the capture point (not capturable, or shortfall at least eventLiftShort m): the body is likely falling
     // and the foot thrown, not sent)
-    const liftNow = lift && activeF[k] === 0 && plan.notCapturable === 0 && plan.shortfall < T.eventLiftShort;
+    const liftNow = lift && (activeF[k] === 0 || activeF[k]! * dt < T.eventLiftAct) && plan.notCapturable === 0 && plan.shortfall < T.eventLiftShort;
     const planned = swinging && !v.air && (v.swingT >= delay || activeF[k]! * dt >= evA || liftNow)
       && (T.annMove === 0 || activeF[k]! > 0);
     // once the pelvis is low the body is falling: feet leaving the ground are the fall, not steps
