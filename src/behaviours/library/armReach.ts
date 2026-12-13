@@ -156,6 +156,17 @@ const CORR_DEADBAND = 0.01;
 const LEG_HOLD_DIST = 0.012;
 /** How deep (m) the pressing hand may sink into the skin before the correction draws it back. */
 const SINK = 0.004;
+/**
+ * Hold on a blocked press: a hand on the skin of its target (within HOLD_BAND of the contact centre along the
+ * normal) whose command runs more than HOLD_GAP past it is pressing against a rigid part, not sagging. Winding the
+ * correction further in only stores force that later slips (stick-slip round the site); instead the correction
+ * stops pulling along the normal, slides the hand along the surface toward the site, and eases its press into
+ * the part down to HOLD_PUSH (at HOLD_EASE /s).
+ */
+const HOLD_GAP = 0.03;
+const HOLD_BAND = 0.006;
+const HOLD_PUSH = 0.005;
+const HOLD_EASE = 3;
 /** Stability margin (m) at which a standing reach stops leaning / slows to its minimum, and the band above it where it gives way gradually. */
 const STAB_MIN = 0.02, STAB_BAND = 0.035;
 const ROUTE_R = 0.3;
@@ -1202,6 +1213,7 @@ export const armReach = defineBehaviour({
           const dist = Math.sqrt(ex * ex + ey * ey + ez * ez);
           // anti-windup: a hand far from its own command is blocked (contact, collision), not sagging
           const gap = Math.sqrt((res.hand[0]! - W[8]!) ** 2 + (res.hand[1]! - W[9]!) ** 2 + (res.hand[2]! - W[10]!) ** 2);
+          let held = false;
           if (gap > 0.07) {
             const leak = 1 - 2 * dt;
             corr[3 * h] = corr[3 * h]! * leak; corr[3 * h + 1] = corr[3 * h + 1]! * leak; corr[3 * h + 2] = corr[3 * h + 2]! * leak;
@@ -1212,6 +1224,12 @@ export const armReach = defineBehaviour({
               // surface (outside) is still pulled in, and one sunk deeper is drawn back to it
               const en = ex * NR[0]! + ey * NR[1]! + ez * NR[2]!;
               if (en > 0) { const k = en > SINK ? SINK : en; ex -= k * NR[0]!; ey -= k * NR[1]!; ez -= k * NR[2]!; }
+              else if (en > -HOLD_BAND && gap > HOLD_GAP) {
+                // on the skin and blocked (the command is well past the hand): pushing harder only winds
+                // up and then slips; the hand slides along the surface toward the site instead
+                held = true;
+                ex -= en * NR[0]!; ey -= en * NR[1]!; ez -= en * NR[2]!;
+              }
             }
             // dead band: within CORR_DEADBAND of the site the hand is not pushed on (a pressed hand
             // sticks and then slips; integrating that last bit winds up and hunts round the site)
@@ -1221,6 +1239,11 @@ export const armReach = defineBehaviour({
             let cx = corr[3 * h]! + k * ex, cy = corr[3 * h + 1]! + k * ey, cz = corr[3 * h + 2]! + k * ez;
             const cl2 = Math.sqrt(cx * cx + cy * cy + cz * cz);
             if (cl2 > 0.08) { cx *= 0.08 / cl2; cy *= 0.08 / cl2; cz *= 0.08 / cl2; }
+            if (held) {
+              // hold budget: the press into the target eases back toward HOLD_PUSH
+              const cn = cx * NR[0]! + cy * NR[1]! + cz * NR[2]!;
+              if (cn < -HOLD_PUSH) { const k = (cn + HOLD_PUSH) * HOLD_EASE * dt; cx -= k * NR[0]!; cy -= k * NR[1]!; cz -= k * NR[2]!; }
+            }
             corr[3 * h] = cx; corr[3 * h + 1] = cy; corr[3 * h + 2] = cz;
           }
           if (legsOn && !legHeld && tau >= 1 && dist < LEG_HOLD_DIST) {
