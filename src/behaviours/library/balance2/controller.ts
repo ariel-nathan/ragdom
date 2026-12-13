@@ -76,7 +76,7 @@ export const BALANCE_B_TUNING = {
   failNoUnpl: 1,
   // physics substeps / solver velocity iterations requested for the step after each update
   // (ControlFrame.minSubsteps / minVelocityIterations; 0 = no request)
-  substeps: 4, velIters: 20,
+  substeps: 2, velIters: 40,
 };
 
 
