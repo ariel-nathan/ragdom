@@ -1,44 +1,49 @@
+import './tune.js';
 /**
- * Dev CLI: per-step planning trace of official scenarios with bodyBalanceB (capture point vs. planned
- * foothold vs. actual landing).
- *   npx tsx tests/integration/balance2/trace.ts <name-regex> [seeds=1]
- * Lines: LIFT (swing starts: foot, ξ, planning ξ, target, duration), LAND (touchdown: sole, target, error,
- * ξ, stability margin of the sensor frame), events, verdict.
+ * Per-frame foot trace of an official scenario with bodyBalanceB (dev tool).
+ *   npx tsx tests/integration/balance2/trace.ts <scenario> [seed=1] [t0=0.9] [t1=4] [--jt]
+ * Columns per foot: position (x, y, z), horizontal speed, flags (C supporting contact, T raw touch),
+ * load share, clearance, slip speed, tilt; controller mode / swing side / phase, swing target and reference.
+ * --jt adds the leg joint drive torques (and '*' when saturated) from readJointTorques.
  */
-import { officialNames, runOfficial } from './official.js';
+import { runOfficial } from './official.js';
 
 const args = process.argv.slice(2);
-const re = new RegExp(args[0] ?? 'push-000-30');
-const seeds = (args[1] && !args[1].startsWith('--') ? args[1] : '1').split(',').map(Number);
-const f = (x: number): string => (Number.isFinite(x) ? x.toFixed(3) : String(x));
-for (const name of officialNames().filter((n) => re.test(n))) {
-  for (const seed of seeds) {
-    let k = 0, prevMode = 0, prevSide = -1, tgtX = 0, tgtZ = 0, liftT = 0, dur0 = 0;
-    console.log(`=== ${name} s${seed}`);
-    const r = await runOfficial(name, seed, {
-      keepRecording: true,
-      onStep: (c, ctrl) => {
-        k++;
-        if (!ctrl) return;
-        const d = ctrl.debug, s = c.sensors, t = (k / 60).toFixed(2);
-        if (d.mode === 2 && prevMode !== 2) {
-          tgtX = d.swingTarget[0]!; tgtZ = d.swingTarget[2]!; liftT = k / 60; dur0 = d.swingDur;
-          console.log(`${t} LIFT ${d.swingSide === 0 ? 'L' : 'R'}${d.closing ? ' close' : ''} xi ${f(d.xi[0]!)},${f(d.xi[1]!)} xiP ${f(d.xiP[0]!)},${f(d.xiP[1]!)} tgt ${f(tgtX)},${f(tgtZ)} com ${f(s.com[0]!)},${f(s.com[2]!)} v ${f(s.comVel[0]!)},${f(s.comVel[2]!)} desp ${d.desperation.toFixed(2)} short ${f(d.shortfall)} F ${d.fExt[0]!.toFixed(0)},${d.fExt[1]!.toFixed(0)}`);
-        }
-        if (d.mode === 1 && prevMode !== 1) console.log(`${t} SHIFT ${d.swingSide === 0 ? 'L' : 'R'}${d.closing ? ' close' : ''}`);
-        if (prevMode === 2 && d.mode !== 2) {
-          const ft = prevSide === 0 ? s.footL : s.footR;
-          const ex = ft.position[0]! - d.swingTarget[0]!, ez = ft.position[2]! - d.swingTarget[2]!;
-          const ea = Math.hypot(ft.position[0]! - tgtX, ft.position[2]! - tgtZ);
-          console.log(`${t} LAND ${prevSide === 0 ? 'L' : 'R'} at ${f(ft.position[0]!)},${f(ft.position[2]!)} tgt ${f(d.swingTarget[0]!)},${f(d.swingTarget[2]!)} err ${f(Math.hypot(ex, ez))} vsAnn ${f(ea)} xi ${f(d.xi[0]!)},${f(d.xi[1]!)} margin ${f(s.stabilityMargin)} mode ${d.mode} T ${f(dur0)}->${f(d.swingDur)} real ${f(k / 60 - liftT)}`);
-        }
-        prevMode = d.mode; prevSide = d.swingSide;
-      },
-    });
-    const a = r.analysis, rec = r.recording!;
-    for (const e of rec.events) if (/balance/i.test(e.source) && e.type !== 'step' && e.type !== 'footDown') console.log(`${(e.step * rec.dt).toFixed(2)} EVENT ${e.type} ${JSON.stringify(e.data ?? {})}`);
-    if (a) for (const st of a.steps) console.log(`  contact ${st.foot} lift ${(st.liftStep * rec.dt).toFixed(2)} down ${(st.downStep * rec.dt).toFixed(2)} ${st.kind} air ${st.airTime.toFixed(2)} clear ${st.peakClearance.toFixed(3)} len ${st.length.toFixed(2)}`);
-    const fails = r.checks.filter((c) => !c.pass).map((c) => `${c.name}=${Number.isFinite(c.value) ? +c.value.toFixed(3) : c.value}`);
-    console.log(`${r.pass ? 'PASS' : 'FAIL'} ${a?.summary ?? ''}${fails.length ? ' | ' + fails.join('; ') : ''}`);
-  }
+const name = args[0] ?? 'push-000-30';
+const seed = Number(args[1] ?? 1);
+const t0 = Number(args[2] ?? 0.9), t1 = Number(args[3] ?? 4);
+const withJt = args.includes('--jt');
+const f = (x: number, k = 3): string => (Number.isFinite(x) ? x.toFixed(k) : 'nan');
+let k = 0;
+const jt = new Float32Array(18 * 4);
+const r = await runOfficial(name, seed, {
+  keepRecording: true,
+  onStep: (c, ctrl) => {
+    k++;
+    const t = k / 60;
+    if (t < t0 || t > t1 || !ctrl) return;
+    const s = c.sensors, d = ctrl.debug;
+    let line = `${f(t, 3)} m${d.mode} sw${d.swingSide} ph${f(d.swingPhase, 2)}`;
+    for (const [nm, ft] of [['L', s.footL], ['R', s.footR]] as const) {
+      const hv = Math.hypot(ft.velocity[0]!, ft.velocity[2]!);
+      line += ` | ${nm} ${f(ft.position[0]!)},${f(ft.position[1]!)},${f(ft.position[2]!)} v${f(hv, 2)} ${ft.contact ? 'C' : '-'}${ft.touching ? 'T' : '-'} ld${f(ft.load, 2)} cl${f(ft.clearance, 3)} sl${f(ft.slipSpeed, 2)} tl${f(ft.tilt, 2)}`;
+    }
+    line += ` | hd ${f(s.heading, 3)} yaw ${f(s.footL.yaw ?? NaN, 3)},${f(s.footR.yaw ?? NaN, 3)} cv ${f(s.comVel[0]!, 2)},${f(s.comVel[2]!, 2)} wy ${f(s.trunkAngVel[1]!, 2)} Ly ${f(s.angularMomentum[1]!, 2)}`;
+    line += ` | tgt ${f(d.swingTarget[0]!)},${f(d.swingTarget[2]!)} ref ${f(d.swingRef[0]!)},${f(d.swingRef[1]!)},${f(d.swingRef[2]!)} cop ${f(d.copDes[0]!)},${f(d.copDes[1]!)} xi ${f(d.xi[0]!)},${f(d.xi[1]!)}`;
+    if (withJt && c.readJointTorques && c.readJointTorques(jt)) {
+      for (const jn of ['hip_l', 'knee_l', 'ankle_l', 'hip_r', 'knee_r', 'ankle_r']) {
+        const j = c.rig.jointIndex(jn);
+        line += ` ${jn} ${f(jt[4 * j]!, 0)},${f(jt[4 * j + 1]!, 0)},${f(jt[4 * j + 2]!, 0)}${jt[4 * j + 3]! > 0.5 ? '*' : ''}`;
+      }
+    }
+    console.log(line);
+  },
+});
+const a = r.analysis;
+if (a && r.recording) {
+  const rec = r.recording;
+  for (const st of a.steps) console.log(`  contact ${st.foot} lift ${(st.liftStep * rec.dt).toFixed(2)} down ${(st.downStep * rec.dt).toFixed(2)} ${st.kind} swing ${st.swing.toFixed(2)} len ${st.length.toFixed(2)} air ${st.airTime.toFixed(2)} clear ${st.peakClearance.toFixed(3)}`);
+  for (const e of rec.events) if (/balance/i.test(e.source)) console.log(`  event ${(e.step * rec.dt).toFixed(3)} ${e.type} ${JSON.stringify(e.data ?? {})}`);
+  console.log(`  landing ${a.landingErrors.map((x) => x.toFixed(3)).join(' ')} slideP95 ${f(a.motion.supportSlideP95)} dragP95 ${f(a.motion.dragP95)} | ${a.summary}`);
 }
+for (const c of r.checks) if (!c.pass) console.log(`  FAIL ${c.name} = ${c.value}`);
