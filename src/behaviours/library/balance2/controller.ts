@@ -130,7 +130,7 @@ export const BALANCE_B_TUNING = {
   stanceRamp: 0.1, pelvisRise: 0.25,
   swingTravelA: 0.16, swingTravelB: 0.86, swingPeak: 0.55,
   liftHip: 2, liftKnee: 0.4,
-  eventDelay: 0.1, eventActive: 0.06, eventLift: 1, eventLiftShort: 0.1, eventLiftAct: 0,
+  eventDelay: 0.1, eventActive: 0.06, eventRenew: 0, ctlRenew: 0, eventLift: 1, eventLiftShort: 0.1, eventLiftAct: 0,
   // control mirror of the step bookkeeping (the values the announcement had when the drift anchor was tuned): the swing
   // reads these, the event parameters above and unplHold / annLate change only when and what is announced
   ctlDelay: 0.1, ctlActive: 0.06, ctlHold: 0.2, ctlLate: 0.11,
@@ -392,7 +392,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     startYaw: 0.5, targetYaw: 0.5, heading: 0.5, omega: 3.2, groundY: 0.5, weakness: 1.5,
     desperation: 0.5, legDecay: 1.5, giveTimer: -0.5, staggerT: 0.5, calmT: 0.5, lastLand: -10.5, failT: 0.5, bothOff: 0.5, bodyT: 0.5,
     time: 0.5, dt: 0.016, recoverySteps: 0, totalSteps: 0, closeSteps: 0, marginNow: 0.5, marginPred: 0.5, speed: 0.5,
-    shortfall: 0.5, notCapturable: 0, capSteps: 0, capResidual: 0.5, pelvisCmdY: 0.9, pelvisPoseY: 0.9, dropV: 0.5, dropVs: 0.5, descY: 0.9, descV: 0.5, descOn: false, ffSum: 0.5, refGlide: 0.5, lastFoot: -1, calmLand: false, refHold: false, pickFoot: -1, pickT: 0.5, settleHold: false, fixed: false, ncLanded: false, ncRun: 0, ncConfirmed: 0, thrown: 0, thrownFoot: -1, anchored: false,
+    shortfall: 0.5, notCapturable: 0, capSteps: 0, capResidual: 0.5, pelvisCmdY: 0.9, pelvisPoseY: 0.9, dropV: 0.5, dropVs: 0.5, descY: 0.9, descV: 0.5, descOn: false, ffSum: 0.5, refGlide: 0.5, lastFoot: -1, calmLand: false, refHold: false, pickFoot: -1, pickT: 0.5, settleHold: false, fixed: false, ncLanded: false, ncRun: 0, ncConfirmed: 0, thrown: 0, thrownFoot: -1, anchored: false, swingN: 0,
     marginReal: 0.5, realT: 0.5, copClamp: 0.5, extConf: 0.5, dsT: 0.5, efOn: 0.5, efSus: 0.5, efLast: -10.5,
   };
   // (the 0.5 literals above only give V8 a double field representation; real initial values here)
@@ -407,6 +407,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   /** Consecutive frames each foot has been "active" the way the judge sees it (off the ground or moving > 0.1 m/s). */
   const activeF = new Int32Array(2);
   const stepOpen = new Uint8Array(2), ctlOpen = new Uint8Array(2), retg = new Uint8Array(2);
+  const stepSw = new Int32Array(2).fill(-1), ctlSw = new Int32Array(2).fill(-1);
   /** Whether each foot has touched the ground since the start (a foot that spawned in the air has not left it). */
   const everTouched = new Uint8Array(2);
   /** Consecutive frames each foot has been still on the ground (not active). */
@@ -1018,7 +1019,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     const sw = v.swingSide;
     v.mode = MODE_SWING;
     stance[sw] = 0;
-    v.swingT = 0; v.swRate = 1; v.anchored = false; v.thrown = 0; profN = 0; profFrame = 0;
+    v.swingT = 0; v.swRate = 1; v.swingN++; v.anchored = false; v.thrown = 0; profN = 0; profFrame = 0;
     if (v.cross === 1) {
       // crossover via point: crossLon ahead of the stance foot, on its line (outside the stance shin)
       const st = 1 - sw, fx = hfx(), fz = hfz(), d = Math.max(BALANCE_B_TUNING.crossVia, 0.2);
@@ -1127,15 +1128,19 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
    * Returns 0 nothing, 1 a planned swing opened, 4 the same announced at lift (eventLift), 2 an unplanned lift opened,
    * 3 the open step ended (foot down and still).
    */
-  function stepGate(dt: number, k: number, open: Uint8Array, evA: number, delay: number, holdT: number, lateT: number, lift: boolean): number {
+  function stepGate(dt: number, k: number, open: Uint8Array, osw: Int32Array, renew: boolean, evA: number, delay: number, holdT: number, lateT: number, lift: boolean): number {
     const T = BALANCE_B_TUNING;
     const swinging = v.mode === MODE_SWING && v.swingSide === k;
-    if (open[k] === 1) {
+    // (renew: a NEW planned swing of a foot whose last planned swing has landed but not yet settled (re-stepped at
+    // once, e.g. uncrossing) is a new step: the open one ends and the new one is announced)
+    const renewNow = renew && open[k] === 1 && swinging && osw[k]! >= 0 && osw[k] !== v.swingN;
+    if (open[k] === 1 && !renewNow) {
       // a step ends when its foot is down and still, as the judge sees it (a landing foot that slides or
       // bounces is still the same step: re-announcing it would be a step without foot motion)
       if (touching[k] === 1 && !swinging && quietF[k]! >= T.downQuiet) { open[k] = 0; return 3; }
       return 0;
     }
+    if (renewNow) open[k] = 0;
     // a planned swing is announced delay s after its start (the judge accepts a lift up to 0.1 s before the event),
     // sooner when the foot was already sliding before its swing (the judge's lift-off is the start of that)
     // (lift: at once while the foot is still quiet, i.e. before it leaves; a foot already moving when its swing
@@ -1159,7 +1164,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     // lateT: a foot active (off the ground or sliding) for longer than the judge's pairing window cannot be paired
     // with this announcement any more (e.g. knocked off by the push): announcing it would only add a phantom step
     const late = lateT > 0 && actT > lateT;
-    if ((planned || unpl) && !late) { open[k] = 1; return planned ? (lift && liftNow ? 4 : 1) : 2; }
+    if ((planned || unpl) && !late) { open[k] = 1; osw[k] = planned ? v.swingN : -1; return planned ? (lift && liftNow ? 4 : 1) : 2; }
     return 0;
   }
 
@@ -1178,12 +1183,12 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       activeF[k] = touching[k] === 0 || hv2 > 0.01 ? activeF[k]! + 1 : 0;
       quietF[k] = activeF[k] === 0 ? quietF[k]! + 1 : 0;
       // control: the drift anchor is the target when ctlOpen opens on a planned swing
-      const c = stepGate(dt, k, ctlOpen, T.ctlActive, T.ctlDelay, T.ctlHold, T.ctlLate, false);
+      const c = stepGate(dt, k, ctlOpen, ctlSw, T.ctlRenew > 0, T.ctlActive, T.ctlDelay, T.ctlHold, T.ctlLate, false);
       if (c !== 0 && c !== 2 && c !== 3 && T.anchorLate === 0) { driftAnc[0] = swingTarget[0]!; driftAnc[1] = swingTarget[2]!; }
       // events
       // (eventActiveLevel: on level ground the active foot is announced sooner; slopes and steps keep eventActive)
       const evA = T.eventActiveLevel > 0 && levelGround() && profN === 0 ? T.eventActiveLevel : T.eventActive;
-      const e = stepGate(dt, k, stepOpen, evA, T.eventDelay, T.unplHold, T.annLate, T.eventLift > 0);
+      const e = stepGate(dt, k, stepOpen, stepSw, T.eventRenew > 0, evA, T.eventDelay, T.unplHold, T.annLate, T.eventLift > 0);
       const f = k === 0 ? 'l' : 'r';
       if (e === 3) {
         ctx.emit('footDown', { foot: f, x: footPos[3 * k]!, z: footPos[3 * k + 2]! });
