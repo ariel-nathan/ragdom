@@ -51,13 +51,20 @@ export const BALANCE_B_TUNING = {
   landAt: 0.7,
   maxDrop: 0.12, maxDropSwing: 0.15, refHoldMax: 2.0, leanToStep: 0.08, swingReach: 0.96,
   closeSpeed: 0.25, closeMargin: 0.02,
-  replanUntil: 0.65, maxTargetSpeed: 2.5, maxDrift: 0.11, predMargin: 0.035,
+  replanUntil: 0.65, maxTargetSpeed: 2.5, maxDrift: 0.07, predMargin: 0.035,
   ffTorqueFrac: 0.85,
   copKi: 4, copILimit: 0.05,
   reanchor: 0.006, followLegs: 0, heightKp: 12000, heightKd: 1500,
   swingOuter: 0.6,
   hipLeadExtra: 0.02,
+  angMom: 0,
+  overLat: 0.07, replanTolLon: 0.04, replanTolLat: 0.02, tdFrac: 0.88, loadPenalty: 0.15, evalFeet: 1,
+  settle: 1, settleMargin: 0.04, settleGlide: 0.03, closeLon: 0.28, closeLatMin: 0.12, closeLatMax: 0.4, seqMargin: 0, seqLag: 0.08,
 };
+// DEVTUNE-BEGIN (temporary dev hook)
+{ const e = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.B2TUNE; if (e) Object.assign(BALANCE_B_TUNING, JSON.parse(e)); }
+// DEVTUNE-END
+
 
 export interface StepRequest {
   foot: number;
@@ -78,6 +85,8 @@ export interface BalanceBDebug {
   mode: number;
   swingSide: number;
   swingPhase: number;
+  /** Planned swing duration of the current step (s). */
+  swingDur: number;
   recoverySteps: number;
   totalSteps: number;
   desperation: number;
@@ -90,6 +99,8 @@ export interface BalanceBDebug {
   /** Sum over joints of |feed-forward torque| last step (N·m). */
   ffTorque: number;
   readonly xi: Float64Array;
+  /** Planning capture point (ξ plus the angular-momentum term). */
+  readonly xiP: Float64Array;
   readonly xiRef: Float64Array;
   readonly copDes: Float64Array;
   /** Swing sole reference at the current time (no lead) and target (world). */
@@ -159,8 +170,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     swingT: 0.5, swingDur: 0.36, swingHeight: 0.08, swingHold: 0.5, shiftT: 0.5, shiftMax: 0.15,
     startYaw: 0.5, targetYaw: 0.5, heading: 0.5, omega: 3.2, groundY: 0.5, weakness: 1.5,
     desperation: 0.5, legDecay: 1.5, staggerT: 0.5, calmT: 0.5, lastLand: -10.5, failT: 0.5, bothOff: 0.5, bodyT: 0.5,
-    time: 0.5, recoverySteps: 0, totalSteps: 0, closeSteps: 0, marginNow: 0.5, marginPred: 0.5, speed: 0.5,
-    shortfall: 0.5, pelvisCmdY: 0.9, ffSum: 0.5, refGlide: 0.5, lastFoot: -1, calmLand: false, refHold: false,
+    time: 0.5, dt: 0.016, recoverySteps: 0, totalSteps: 0, closeSteps: 0, marginNow: 0.5, marginPred: 0.5, speed: 0.5,
+    shortfall: 0.5, pelvisCmdY: 0.9, ffSum: 0.5, refGlide: 0.5, lastFoot: -1, calmLand: false, refHold: false, pickFoot: -1, pickT: 0.5, settleHold: false,
   };
   // (the 0.5 literals above only give V8 a double field representation; real initial values here)
   v.desperation = 0; v.legDecay = 1; v.staggerT = 0; v.calmT = 0; v.bothOff = 0; v.bodyT = 0; v.failT = 0;
@@ -178,6 +189,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   const tmpRect = makeRect(footHX, footHZ);
   const P = new Float64Array(3), Q = new Float64Array(4);
   const com = new Float64Array(3), vel = new Float64Array(3);
+  const xiP = new Float64Array(2), xiDot = new Float64Array(2), xiPrev = new Float64Array(2);
   const xi = new Float64Array(2), xiRef = new Float64Array(2), copDes = new Float64Array(2);
   const swingStart = new Float64Array(3), swingTarget = new Float64Array(3), swingNormal = Float64Array.of(0, 1, 0);
   const swingRef = new Float64Array(3), swingCmd = new Float64Array(3), swingAcc = new Float64Array(3);
@@ -188,7 +200,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   const poly = new Float64Array(16);
   let polyN = 0;
   const hullScratch = new Float64Array(16), hullUsed = new Uint8Array(8);
-  const v2 = new Float64Array(2), v2b = new Float64Array(2), cand = new Float64Array(2);
+  const v2 = new Float64Array(2), v2b = new Float64Array(2), cand = new Float64Array(2), candBest = new Float64Array(2);
   /** Numeric call arguments for the geometry helpers (see geometry.ts: no boxed doubles on the hot path). */
   const ga = new Float64Array(8);
   const footQ = new Float64Array(4), mat = new Float64Array(9), nrm = new Float64Array(3), fwd = new Float64Array(3), kneeDir = new Float64Array(3);
@@ -203,9 +215,9 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   let reqPending = false;
 
   const debug: BalanceBDebug = {
-    mode: 0, swingSide: -1, swingPhase: 0, recoverySteps: 0, totalSteps: 0, desperation: 0, legDecay: 1, disturbed: false, closing: false,
+    mode: 0, swingSide: -1, swingPhase: 0, swingDur: 0, recoverySteps: 0, totalSteps: 0, desperation: 0, legDecay: 1, disturbed: false, closing: false,
     failReason: '', weakness: 1, ffClamp: 1, ffTorque: 0,
-    xi, xiRef, copDes, swingRef, swingTarget, pelvisCmd, copEst, copI, ffJoint: tq.joint,
+    xi, xiP, xiRef, copDes, swingRef, swingTarget, pelvisCmd, copEst, copI, ffJoint: tq.joint,
   };
 
   const hfx = (): number => Math.sin(v.heading);
@@ -249,6 +261,18 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     const gx = gv ? gv[0]! : 0, gz = gv ? gv[2]! : 0;
     xi[0] = com[0]! + (vel[0]! - gx) / v.omega;
     xi[1] = com[2]! + (vel[2]! - gz) / v.omega;
+    // planning capture point: the trunk's angular momentum about the COM ends up in the COM motion once the
+    // hips stop the rotation (flywheel model: Δξ = L / (m h ω))
+    {
+      const L = s.angularMomentum, kL = BALANCE_B_TUNING.angMom / (M * h * v.omega);
+      xiP[0] = xi[0]! - L[2]! * kL; xiP[1] = xi[1]! + L[0]! * kL;
+    }
+    // capture point velocity (low-passed)
+    if (v.started) {
+      xiDot[0] = xiDot[0]! + ((xi[0]! - xiPrev[0]!) / ctx.dt - xiDot[0]!) * 0.3;
+      xiDot[1] = xiDot[1]! + ((xi[1]! - xiPrev[1]!) / ctx.dt - xiDot[1]!) * 0.3;
+    }
+    xiPrev[0] = xi[0]!; xiPrev[1] = xi[1]!;
     // realised COP estimate (diagnostics): p = c − c̈/ω²
     const ax = (vel[0]! - prevVel[0]!) / ctx.dt, az = (vel[2]! - prevVel[2]!) / ctx.dt;
     prevVel[0] = vel[0]!; prevVel[2] = vel[2]!;
@@ -297,6 +321,18 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       refStart[0] = xi[0]!; refStart[1] = xi[1]!;
       v.lastLand = v.time; v.refGlide = 0.7;
     }
+    // settle where the body is (capture point clamped into the support), then glide to neutral slowly
+    if (v.settleHold) {
+      const nx = xiRef[0]!, nz = xiRef[1]!;
+      if (v.time - v.lastLand > 0.4 && v.speed < 0.08) {
+        const ex = nx - refStart[0]!, ez = nz - refStart[1]!;
+        const el = Math.sqrt(ex * ex + ez * ez), st = BALANCE_B_TUNING.settleGlide * v.dt;
+        if (el <= st) v.settleHold = false;
+        else { refStart[0] = refStart[0]! + ex * st / el; refStart[1] = refStart[1]! + ez * st / el; }
+      }
+      xiRef[0] = refStart[0]!; xiRef[1] = refStart[1]!;
+      return;
+    }
     // after a landing the reference glides from where the capture point was to the new neutral point
     if (v.time - v.lastLand < v.refGlide) {
       const a = smooth01((v.time - v.lastLand) / v.refGlide);
@@ -326,18 +362,23 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     // the realised COP stays well inside the sole: predict with a deep margin (conservative, longer steps)
     {
       const r = rect[st]!;
-      const dx0 = xi[0]! - r.cx, dz0 = xi[1]! - r.cz;
+      const dx0 = xiP[0]! - r.cx, dz0 = xiP[1]! - r.cz;
       const a = Math.min(Math.max(dx0 * r.fx + dz0 * r.fz, -(r.hz - COP_MARGIN)), r.hz - COP_MARGIN);
       const b = Math.min(Math.max(dx0 * r.fz - dz0 * r.fx, -(r.hx - BALANCE_B_TUNING.predMargin)), r.hx - BALANCE_B_TUNING.predMargin);
       v2[0] = r.cx + r.fx * a + r.fz * b; v2[1] = r.cz + r.fz * a - r.fx * b;
     }
-    (ga[0] = v2[0]!, ga[1] = v2[1]!, ga[2] = xi[0]!, ga[3] = xi[1]!, ga[4] = v.omega, ga[5] = T, capturePointAtA(ga, v2b));
+    // touchdown comes a little before the nominal end of the swing (contact after landAt), plus the sensor delay
+    const Ttd = T * BALANCE_B_TUNING.tdFrac + 1 / 60;
+    (ga[0] = v2[0]!, ga[1] = v2[1]!, ga[2] = xiP[0]!, ga[3] = xiP[1]!, ga[4] = v.omega, ga[5] = Ttd, capturePointAtA(ga, v2b));
     const tx = v2b[0]!, tz = v2b[1]!;
     let ux = tx - v2[0]!, uz = tz - v2[1]!;
     const ul = Math.sqrt(ux * ux + uz * uz);
     if (ul > 1e-6) { ux /= ul; uz /= ul; } else { ux = fx; uz = fz; }
-    const over = params.stepOvershoot + 0.02 * Math.min(1.5, v.speed);
-    const dx = tx + ux * over, dz = tz + uz * over;
+    // overshoot, larger across (the sole is narrow: the capture point must end up between the feet)
+    const ulat = ux * lx + uz * lz, ulon = ux * fx + uz * fz;
+    const oLon = params.stepOvershoot + 0.02 * Math.min(1.5, v.speed), oLat = BALANCE_B_TUNING.overLat;
+    const ox = ulat * oLat * lx + ulon * oLon * fx, oz = ulat * oLat * lz + ulon * oLon * fz;
+    const dx = tx + ox, dz = tz + oz;
     const sx = footPos[3 * st]!, sz = footPos[3 * st + 2]!;
     let lat = ((dx - sx) * lx + (dz - sz) * lz) * sg;
     let lon = (dx - sx) * fx + (dz - sz) * fz;
@@ -387,6 +428,34 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     if (rel < -0.06) return 0;
     if (Math.abs(load[0]! - load[1]!) > 0.1) return load[0]! < load[1]! ? 0 : 1;
     return lat >= 0 ? 0 : 1;
+  }
+
+  /**
+   * Choice of the swing foot and swing time by evaluation: for each free foot, the landing point at the nominal
+   * and at the shortest swing time (plus the weight shift a loaded foot needs first); the score is the distance
+   * the reachable landing point falls short of the ideal one, plus a penalty for lifting a loaded foot.
+   * Leaves the winner in cand, v.pickFoot and v.pickT.
+   */
+  function pickStep(): void {
+    const T0 = stepTime(urgency()), T1 = params.minStepDuration;
+    let best = Infinity;
+    v.pickFoot = -1;
+    for (let k = 0; k < 2; k++) {
+      if (stance[k] !== 1 || stance[1 - k] !== 1) continue;
+      const loaded = contact[k] === 1 && load[k]! > BALANCE_B_TUNING.shiftLoadDone + 0.15;
+      const shift = loaded ? BALANCE_B_TUNING.shiftMaxUrgent + 0.1 * (1 - Math.max(urgency(), v.desperation)) : 0;
+      const pen = contact[k] === 1 ? BALANCE_B_TUNING.loadPenalty * Math.max(0, load[k]! - 0.4) : 0;
+      for (let i = 0; i < 2; i++) {
+        const T = i === 0 ? T0 : T1;
+        if (i === 1 && T1 >= T0 - 1e-6) break;
+        planTarget(k, T + shift);
+        const sc = v.shortfall + pen + (i === 1 ? 0.01 : 0);
+        if (sc < best) { best = sc; v.pickFoot = k; v.pickT = T; candBest[0] = cand[0]!; candBest[1] = cand[1]!; }
+        if (v.shortfall < 0.02) break;
+      }
+    }
+    if (v.pickFoot < 0) { v.pickFoot = chooseFoot(); v.pickT = T0; planTarget(v.pickFoot, T0); return; }
+    cand[0] = candBest[0]!; cand[1] = candBest[1]!;
   }
 
   function beginStep(ctx: BehaviourContext, sw: number, T: number, closing: boolean, voluntary: boolean): void {
@@ -442,8 +511,14 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     readFeetRects();
     refStart[0] = xi[0]!; refStart[1] = xi[1]!;
     v.refGlide = wasClosing ? 0.7 : 0.45;
-    v.refHold = !wasClosing && params.recentre;
+    // a stance that needs a closing step: hold the reference on the new foot (step-and-close); else settle in place
+    v.refHold = !wasClosing && params.recentre && abnormalStance() >= 0;
+    v.settleHold = false;
     if (v.refHold) { (ga[0] = xi[0]!, ga[1] = xi[1]!, ga[2] = 0.03, clampToRectA(rect[sw]!, ga, refStart)); }
+    else if (BALANCE_B_TUNING.settle > 0 && v.disturbed) {
+      buildSupport();
+      if (polyN >= 3) { (ga[0] = xi[0]!, ga[1] = xi[1]!, ga[2] = BALANCE_B_TUNING.settleMargin, polygonClampA(poly, polyN, ga, refStart)); v.settleHold = true; }
+    }
     v.calmLand = wasClosing;
     if (wasClosing) { copI[0] = copI[0]! * 0.3; copI[1] = copI[1]! * 0.3; return; }
     buildSupport();
@@ -564,7 +639,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     const lat = dx * fz - dz * fx, lon = dx * fx + dz * fz;
     const W = params.stanceWidth;
     if (Math.abs(footPos[1]! - footPos[4]!) > 0.25) return -1;
-    const bad = Math.abs(lon) > 0.17 || lat < Math.max(0.11, W - 0.07) || lat > W + 0.17;
+    const T = BALANCE_B_TUNING;
+    const bad = Math.abs(lon) > T.closeLon || lat < Math.min(T.closeLatMin, W - 0.05) || lat > Math.max(T.closeLatMax, W + 0.1);
     if (!bad) return -1;
     // move the foot that did not land last (the body has gone toward the last landing)
     if (v.lastFoot >= 0) return 1 - v.lastFoot;
@@ -591,6 +667,12 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     const moving = v.speed > 0.12 && (dxr * vel[0]! + dzr * vel[2]!) > 0;
     const trig = params.stepTrigger * (0.7 + 0.3 * v.weakness);
     let need = (moving && dRef > trig) || v.marginPred < params.edgeMargin;
+    // within a recovery sequence: step only when the support cannot capture (capture point leaving it)
+    if (v.disturbed && v.recoverySteps > 0 && BALANCE_B_TUNING.settle > 0) {
+      const tl = BALANCE_B_TUNING.seqLag;
+      const ml = polyN >= 3 ? (ga[0] = xi[0]! + xiDot[0]! * tl, ga[1] = xi[1]! + xiDot[1]! * tl, polygonDistanceA(poly, polyN, ga, ga, 7), ga[7]!) : -1;
+      need = ml < BALANCE_B_TUNING.seqMargin;
+    }
     // after a calm step the body travels to the new support on purpose: only a real loss of support counts
     if (v.calmLand && v.time - v.lastLand < v.refGlide + 0.2) need = v.marginNow < -0.03;
     // a stance foot knocked off the ground must be re-planted
@@ -616,9 +698,9 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       return;
     }
     if ((need || replant >= 0) && sinceLand >= 0.05) {
-      const sw = replant >= 0 ? replant : chooseFoot();
-      const T = stepTime(urgency());
-      planTarget(sw, T);
+      let sw: number, T: number;
+      if (replant < 0 && BALANCE_B_TUNING.evalFeet > 0) { pickStep(); sw = v.pickFoot; T = v.pickT; }
+      else { sw = replant >= 0 ? replant : chooseFoot(); T = stepTime(urgency()); planTarget(sw, T); }
       v.swingHold = 0;
       beginStep(ctx, sw, T, false, false);
       return;
@@ -706,17 +788,25 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     const total = v.swingDur + v.swingHold;
     const s = v.swingT / total;
     if (!v.closing && !v.voluntary && s < BALANCE_B_TUNING.replanUntil) {
-      planTarget(sw, Math.max(0.08, total - v.swingT));
+      planTarget(sw, Math.max(0.05, BALANCE_B_TUNING.tdFrac * total - v.swingT) / BALANCE_B_TUNING.tdFrac);
       const maxMove = BALANCE_B_TUNING.maxTargetSpeed * dt;
       let dx = cand[0]! - swingTarget[0]!, dz = cand[1]! - swingTarget[2]!;
       const d = Math.sqrt(dx * dx + dz * dz);
+      {
+        // dead band: the target only moves when the predicted capture point leaves a box around it
+        const fx = hfx(), fz = hfz();
+        let a = dx * fx + dz * fz, b = dx * fz - dz * fx;
+        const tl = BALANCE_B_TUNING.replanTolLon, tb = BALANCE_B_TUNING.replanTolLat;
+        a = a > tl ? a - tl : a < -tl ? a + tl : 0;
+        b = b > tb ? b - tb : b < -tb ? b + tb : 0;
+        dx = fx * a + fz * b; dz = fz * a - fx * b;
+      }
       if (d > maxMove) { dx *= maxMove / d; dz *= maxMove / d; }
       swingTarget[0] = swingTarget[0]! + dx; swingTarget[2] = swingTarget[2]! + dz;
       // stay near the announced landing point (the step event carries it)
       const ax = swingTarget[0]! - announced[0]!, az = swingTarget[2]! - announced[1]!;
       const al = Math.sqrt(ax * ax + az * az);
       if (al > BALANCE_B_TUNING.maxDrift) { swingTarget[0] = announced[0]! + ax * BALANCE_B_TUNING.maxDrift / al; swingTarget[2] = announced[1]! + az * BALANCE_B_TUNING.maxDrift / al; }
-      if (d > 0.04 && v.swingDur < params.stepDuration * 1.25) v.swingDur += dt * 0.5;
       probeGround(ctx, swingTarget[0]!, swingTarget[2]!);
     }
     if (contact[sw] === 0 || clearance[sw]! > 0.025) v.lifted = true;
@@ -1154,6 +1244,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   function updateDebug(): void {
     debug.mode = v.mode;
     debug.swingSide = v.swingSide;
+    debug.swingDur = v.swingDur;
     debug.swingPhase = v.mode === MODE_SWING ? v.swingT / (v.swingDur + v.swingHold) : v.mode === MODE_SHIFT ? -v.shiftT : 0;
     debug.recoverySteps = v.recoverySteps;
     debug.totalSteps = v.totalSteps;
@@ -1194,6 +1285,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     update(ctx): BehaviourStatus {
       if (!v.started) ctrl.onStart!(ctx);
       v.time = ctx.time;
+      v.dt = ctx.dt;
       readState(ctx);
       computeWeakness(ctx);
       countAir();
