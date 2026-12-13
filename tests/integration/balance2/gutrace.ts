@@ -21,7 +21,7 @@ const r = await runOfficial(opt('scen', 'push-180-100'), Number(opt('seed', '1')
       const tl = f.tilt ?? 0, rate = (tl - pt[i]!) * 60; pt[i] = tl;
       return `${i ? 'R' : 'L'} t${f.touching ? 1 : 0} ld${(f.load ?? 0).toFixed(2)} tilt ${tl.toFixed(3)} dtilt ${rate.toFixed(2)}`;
     });
-    console.log(`${k} ${t.toFixed(3)} m${d.mode} sw${d.swingSide} mn ${d.marginNow.toFixed(3)} mp ${d.marginPred.toFixed(3)} | ${ft.join(' | ')} | wx ${P[o + 10]!.toFixed(2)} fail ${d.failReason}`);
+    console.log(`${k} ${t.toFixed(3)} m${d.mode} sw${d.swingSide} mn ${d.marginNow.toFixed(3)} mp ${d.marginPred.toFixed(3)} | ${ft.join(' | ')} | w ${P[o + 10]!.toFixed(2)},${P[o + 11]!.toFixed(2)},${P[o + 12]!.toFixed(2)} xi-com ${(d.xi[0]! - P[o]!).toFixed(2)},${(d.xi[1]! - P[o + 2]!).toFixed(2)} nc ${d.notCapturable} res ${d.capResidual.toFixed(2)} ncC ${d.ncConfirmed} fail ${d.failReason}`);
   },
 });
 console.log(r.pass ? 'PASS' : 'FAIL', r.analysis?.summary ?? '', r.checks.filter((x) => !x.pass).map((x) => x.name).join('; '));
