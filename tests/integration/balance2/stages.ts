@@ -99,9 +99,9 @@ export async function runStep(o: { foot: number; dx: number; dz: number; T: numb
         }
         console.log(line);
       }
-      if (o.trace && process.env.B2STATE && i % 3 === 0) {
+      if (o.trace && process.env.B2STATE && i % Number(process.env.B2EVERY ?? 3) === 0) {
         const q = (v: number): string => v.toFixed(3);
-        console.log(`${q(t)} m${d.mode} ph${q(d.swingPhase)} com ${q(s.com[0]!)},${q(s.com[1]!)},${q(s.com[2]!)} xi ${q(d.xi[0]!)},${q(d.xi[1]!)} cop ${q(d.copDes[0]!)},${q(d.copDes[1]!)} L ${q(s.footL.position[0]!)},${q(s.footL.position[1]!)},${q(s.footL.position[2]!)} ${s.footL.contact ? 'C' : '-'}${q(s.footL.load)} t${q(s.footL.tilt)} R ${q(s.footR.position[0]!)},${q(s.footR.position[1]!)},${q(s.footR.position[2]!)} ${s.footR.contact ? 'C' : '-'}${q(s.footR.load)} t${q(s.footR.tilt)} est ${q(d.copEst[0]!)},${q(d.copEst[1]!)} I ${q(d.copI[0]!)},${q(d.copI[1]!)} pc ${q(d.pelvisCmd[1]!)} tilt ${(s.tilt * 57.3).toFixed(1)} ff ${d.ffTorque.toFixed(0)} cl ${d.ffClamp.toFixed(2)}`);
+        console.log(`${q(t)} m${d.mode} ph${q(d.swingPhase)} vL ${q(Math.hypot(s.footL.velocity[0]!, s.footL.velocity[2]!))} vR ${q(Math.hypot(s.footR.velocity[0]!, s.footR.velocity[2]!))} tL${s.footL.touching ? 1 : 0}${s.footL.contactCount} tR${s.footR.touching ? 1 : 0}${s.footR.contactCount} com ${q(s.com[0]!)},${q(s.com[1]!)},${q(s.com[2]!)} xi ${q(d.xi[0]!)},${q(d.xi[1]!)} cop ${q(d.copDes[0]!)},${q(d.copDes[1]!)} L ${q(s.footL.position[0]!)},${q(s.footL.position[1]!)},${q(s.footL.position[2]!)} ${s.footL.contact ? 'C' : '-'}${q(s.footL.load)} t${q(s.footL.tilt)} R ${q(s.footR.position[0]!)},${q(s.footR.position[1]!)},${q(s.footR.position[2]!)} ${s.footR.contact ? 'C' : '-'}${q(s.footR.load)} t${q(s.footR.tilt)} est ${q(d.copEst[0]!)},${q(d.copEst[1]!)} I ${q(d.copI[0]!)},${q(d.copI[1]!)} pc ${q(d.pelvisCmd[1]!)} tilt ${(s.tilt * 57.3).toFixed(1)} ff ${d.ffTorque.toFixed(0)} cl ${d.ffClamp.toFixed(2)}`);
       }
       if (d.mode === MODE_SWING && d.swingSide === o.foot) {
         if (swungAt < 0) swungAt = t;

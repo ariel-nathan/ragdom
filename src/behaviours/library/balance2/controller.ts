@@ -57,6 +57,9 @@ export const BALANCE_B_TUNING = {
   reanchor: 0.006, followLegs: 0, heightKp: 12000, heightKd: 1500,
   swingOuter: 0.6,
   hipLeadExtra: 0.02,
+  lightLoad: 0.2,
+  shiftInset: 0.02,
+  stanceRamp: 0.1, pelvisRise: 0.25,
 };
 
 export interface StepRequest {
@@ -160,7 +163,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     startYaw: 0.5, targetYaw: 0.5, heading: 0.5, omega: 3.2, groundY: 0.5, weakness: 1.5,
     desperation: 0.5, legDecay: 1.5, staggerT: 0.5, calmT: 0.5, lastLand: -10.5, failT: 0.5, bothOff: 0.5, bodyT: 0.5,
     time: 0.5, recoverySteps: 0, totalSteps: 0, closeSteps: 0, marginNow: 0.5, marginPred: 0.5, speed: 0.5,
-    shortfall: 0.5, pelvisCmdY: 0.9, ffSum: 0.5, refGlide: 0.5, lastFoot: -1, calmLand: false, refHold: false,
+    shortfall: 0.5, pelvisCmdY: 0.9, pelvisPoseY: 0.9, ffSum: 0.5, refGlide: 0.5, lastFoot: -1, calmLand: false, refHold: false,
   };
   // (the 0.5 literals above only give V8 a double field representation; real initial values here)
   v.desperation = 0; v.legDecay = 1; v.staggerT = 0; v.calmT = 0; v.bothOff = 0; v.bodyT = 0; v.failT = 0;
@@ -188,6 +191,9 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   const poly = new Float64Array(16);
   let polyN = 0;
   const hullScratch = new Float64Array(16), hullUsed = new Uint8Array(8);
+  const anc = new Float64Array(2);
+  /** Per foot: 0 to 1 over stanceRamp seconds after its touchdown (share of the feed-forward weight). */
+  const stRamp = new Float64Array(2);
   const v2 = new Float64Array(2), v2b = new Float64Array(2), cand = new Float64Array(2);
   /** Numeric call arguments for the geometry helpers (see geometry.ts: no boxed doubles on the hot path). */
   const ga = new Float64Array(8);
@@ -425,6 +431,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   function touchdown(ctx: BehaviourContext): void {
     const sw = v.swingSide;
     stance[sw] = 1;
+    stRamp[sw] = 0;
     v.lastFoot = sw;
     planted[3 * sw] = footPos[3 * sw]!; planted[3 * sw + 2] = footPos[3 * sw + 2]!;
     // height: the probed ground when the sole is still a little above it (touchdown seen on first touch)
@@ -459,6 +466,20 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       const r = rect[k]!;
       r.cx = footPos[3 * k]!; r.cz = footPos[3 * k + 2]!; r.fx = footFwd[2 * k]!; r.fz = footFwd[2 * k + 1]!;
     }
+  }
+
+  /**
+   * Where the COM / capture point is held over stance foot `st` for a calm single-support phase, into anc:
+   * `back` m behind the sole centre and `shiftInset` m toward the other foot. Held exactly over the sole centre
+   * (or beyond, after overshoot) the ankle has no lateral authority left to bring the body back in after the
+   * landing; inboard of it the COP can still be put outboard of the capture point.
+   */
+  function stanceAnchor(st: number, back: number): void {
+    const r = rect[st]!;
+    const sg = st === 0 ? -1 : 1; // inboard along the foot's left axis (fz, -fx)
+    const ins = BALANCE_B_TUNING.shiftInset * sg;
+    anc[0] = r.cx - r.fx * back + r.fz * ins;
+    anc[1] = r.cz - r.fz * back - r.fx * ins;
   }
 
   /** Supporting-contact air counters (used by the stepping logic). */
@@ -681,7 +702,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     if (v.closing || v.voluntary) {
       // calm step: the COM and the capture point must be over the stance foot first
       const st = 1 - sw;
-      const cx = rect[st]!.cx - rect[st]!.fx * 0.02, cz = rect[st]!.cz - rect[st]!.fz * 0.02;
+      stanceAnchor(st, 0.02);
+      const cx = anc[0]!, cz = anc[1]!;
       const dc = Math.sqrt((com[0]! - cx) ** 2 + (com[2]! - cz) ** 2);
       const dx = Math.sqrt((xi[0]! - cx) ** 2 + (xi[1]! - cz) ** 2);
       ready = (v.shiftT > 0.2 && dc < BALANCE_B_TUNING.shiftComTol && dx < BALANCE_B_TUNING.shiftComTol + 0.01)
@@ -749,7 +771,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       // move the capture point (and with it the COM) over the stance foot: the reference glides there
       const sk = 1 - v.swingSide;
       const a = smooth01(v.shiftT / BALANCE_B_TUNING.shiftGlide);
-      const tx = rect[sk]!.cx - rect[sk]!.fx * 0.02, tz = rect[sk]!.cz - rect[sk]!.fz * 0.02;
+      stanceAnchor(sk, 0.02);
+      const tx = anc[0]!, tz = anc[1]!;
       const rx0 = xiRef[0]! + (tx - xiRef[0]!) * a, rz0 = xiRef[1]! + (tz - xiRef[1]!) * a;
       const k0 = BALANCE_B_TUNING.shiftGain;
       integrateCop(xi[0]! - rx0, xi[1]! - rz0, dt);
@@ -764,7 +787,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     if (swingNow) {
       if (v.closing || v.voluntary) {
         // balance on the stance foot; late in a long step let the body start toward the landing point
-        rx = rect[st]!.cx - rect[st]!.fx * 0.03; rz = rect[st]!.cz - rect[st]!.fz * 0.03;
+        stanceAnchor(st, 0.03);
+        rx = anc[0]!; rz = anc[1]!;
         if (v.swingHold === 0) {
           const ux = swingTarget[0]! - rx, uz = swingTarget[2]! - rz;
           const ul = Math.sqrt(ux * ux + uz * uz);
@@ -815,8 +839,19 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         const lx = v2b[0]! - v2[0]!, lz = v2b[1]! - v2[1]!;
         const l2 = lx * lx + lz * lz;
         wb = l2 > 1e-6 ? Math.min(Math.max(((copDes[0]! - v2[0]!) * lx + (copDes[1]! - v2[1]!) * lz) / l2, 0), 1) : 0.5;
+        // a foot that has just touched down takes its share of the weight over stanceRamp seconds (a step change
+        // of the commanded split bounces the load between the feet, and the momentarily unloaded one slides)
+        const ra = stRamp[a]!, rb = stRamp[b]!;
+        const wa2 = (1 - wb) * ra, wb2 = wb * rb;
+        wb = wa2 + wb2 > 1e-6 ? wb2 / (wa2 + wb2) : 0.5;
       }
       const mg = M * G * ff;
+      // Every stance foot pushes in the SAME direction, from the overall centre of pressure toward the COM, in
+      // proportion to its share of the weight: no internal splaying force between the feet (with per-foot
+      // directions toward the COM a wide stance commanded large opposing friction forces, and the lighter
+      // foot slid). Each foot's force acts at its own COP point; the net moment about the COM is still zero.
+      const pcx = v2[0]! + (v2b[0]! - v2[0]!) * wb, pcz = v2[1]! + (v2b[1]! - v2[1]!) * wb;
+      const dx = (com[0]! - pcx) / h, dz = (com[2]! - pcz) / h;
       for (let i = 0; i < 2; i++) {
         const k = i === 0 ? a : b;
         if (k < 0) continue;
@@ -825,8 +860,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         const px = i === 0 ? v2[0]! : v2b[0]!, pz = i === 0 ? v2[1]! : v2b[1]!;
         // vertical: weight plus a height servo on the pelvis (the leg pose targets follow the actual length)
         const fy = w * (mg + (BALANCE_B_TUNING.followLegs > 0 ? ff * (BALANCE_B_TUNING.heightKp * Math.min(Math.max(v.pelvisCmdY - P[1]!, -0.05), 0.05) - BALANCE_B_TUNING.heightKd * pelvisVy[0]!) : 0));
-        const fx = fy * (com[0]! - px) / h, fz = fy * (com[2]! - pz) / h;
-        (tq.arg[0] = com[0]!, tq.arg[1] = com[1]!, tq.arg[2] = com[2]!, tq.arg[3] = fx, tq.arg[4] = fy, tq.arg[5] = fz, tq.addForceArg(kin, stanceChain[k]!, -1));
+        const fx = fy * dx, fz = fy * dz;
+        (tq.arg[0] = px, tq.arg[1] = com[1]! - h, tq.arg[2] = pz, tq.arg[3] = fx, tq.arg[4] = fy, tq.arg[5] = fz, tq.addForceArg(kin, stanceChain[k]!, -1));
       }
     }
     if (ff > 0) {
@@ -927,7 +962,11 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     if (hipY < floor) hipY = floor;
     // desired height for the feed-forward height servo (rate-limited), and the pose-target height
     v.pelvisCmdY += Math.min(Math.max(hipY - v.pelvisCmdY, -0.6 * dt), 0.4 * dt);
-    pelvisCmd[1] = Math.min(Math.max(hipY, P[1]! - (v.mode === MODE_SWING ? 0.03 : 0.04)), P[1]! + 0.02);
+    let py = Math.min(Math.max(hipY, P[1]! - (v.mode === MODE_SWING ? 0.03 : 0.04)), P[1]! + 0.02);
+    // rise gently (after a step the stance legs re-extend; a jump in the height target bounces the load)
+    if (py > v.pelvisPoseY + BALANCE_B_TUNING.pelvisRise * dt) py = Math.max(v.pelvisPoseY + BALANCE_B_TUNING.pelvisRise * dt, P[1]! - 0.01);
+    pelvisCmd[1] = py;
+    v.pelvisPoseY = py;
     void dt;
   }
 
@@ -1006,6 +1045,12 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
           ik[k]!.hipWorld(P, 0, Qdes, 0, swingAcc2, 0);
           pVirt[0] = P[0]! + hipW[0]! - swingAcc2[0]!; pVirt[1] = P[1]! + hipW[1]! - swingAcc2[1]!; pVirt[2] = P[2]! + hipW[2]! - swingAcc2[2]!;
           solePt[0] = footPos[3 * k]!; solePt[1] = footPos[3 * k + 1]!; solePt[2] = footPos[3 * k + 2]!;
+          ik[k]!.solve(pVirt, 0, Qdes, 0, solePt, 0, footQ, 0, kneeDir, 0, out.pose);
+        } else if (stance[k] === 1 && (contact[k] === 0 || load[k]! < BALANCE_B_TUNING.lightLoad)) {
+          // A planted foot that carries (almost) nothing: the pelvis command may sit below the actual pelvis (it
+          // lowers during long steps), which would bend this leg and lift the foot straight off the ground again
+          // (bounce after touchdown, re-plant steps). Solve it from the actual pelvis height instead.
+          pVirt[0] = pelvisCmd[0]!; pVirt[1] = Math.max(pelvisCmd[1]!, P[1]!); pVirt[2] = pelvisCmd[2]!;
           ik[k]!.solve(pVirt, 0, Qdes, 0, solePt, 0, footQ, 0, kneeDir, 0, out.pose);
         } else {
           ik[k]!.solve(pelvisCmd, 0, Qdes, 0, solePt, 0, footQ, 0, kneeDir, 0, out.pose);
@@ -1189,6 +1234,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       lastPose.set(ctx.below.pose);
       lastTone.set(ctx.below.tone);
       v.pelvisCmdY = P[1]!;
+      v.pelvisPoseY = P[1]!;
+      stRamp[0] = 1; stRamp[1] = 1;
       v.started = true;
     },
     update(ctx): BehaviourStatus {
@@ -1197,6 +1244,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       readState(ctx);
       computeWeakness(ctx);
       countAir();
+      for (let k = 0; k < 2; k++) if (contact[k] === 1) stRamp[k] = Math.min(1, stRamp[k]! + ctx.dt / BALANCE_B_TUNING.stanceRamp);
       if (v.mode !== MODE_FAIL) checkGiveUp(ctx);
       if (v.mode === MODE_STAND) standLogic(ctx);
       else if (v.mode === MODE_SHIFT) shiftLogic(ctx);
