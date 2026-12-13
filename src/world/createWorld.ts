@@ -7,6 +7,14 @@
  *   3. muscles.apply(frame): joint targets/drives + assists
  * then the quality policy may raise the substep count, and the backend steps once.
  *
+ * Substeps of that step = max(base, largest ControlFrame.minSubsteps of the characters,
+ * quality-policy boost). The behaviour request raises the base for that one step only
+ * (backend.requestSubsteps: no boost side effects such as extra position iterations) and
+ * applies whether or not the quality policy is enabled. Reported in `timings.substeps` /
+ * `timings.requestedSubsteps`. ControlFrame.minVelocityIterations works the same way for the
+ * solver's velocity iterations per substep (backend.requestVelocityIterations; `timings.velocityIterations`
+ * / `timings.requestedVelocityIterations`).
+ *
  * Collision groups: each character gets its own group id (its parts collide with each
  * other except parent/child pairs; different characters always collide). Statics and
  * props have no group.
@@ -120,6 +128,7 @@ function makePartContacts(cap: number): PartContacts {
   return {
     count: 0, part: new Int32Array(cap), self: new Uint8Array(cap), data: new Float32Array(cap * CONTACT_STRIDE),
     other: new Int32Array(cap).fill(-1), otherVelocity: new Float32Array(cap * 3), separation: new Float32Array(cap),
+    closingSpeed: new Float32Array(cap),
   };
 }
 
@@ -396,7 +405,7 @@ class WorldImpl implements World {
   time = 0;
   stepCount = 0;
   readonly characters: CharacterImpl[] = [];
-  readonly timings = { sensors: 0, behaviours: 0, muscles: 0, physics: 0, total: 0 };
+  readonly timings = { sensors: 0, behaviours: 0, muscles: 0, physics: 0, total: 0, substeps: 0, requestedSubsteps: 0, velocityIterations: 0, requestedVelocityIterations: 0 };
   bodiesVersion = 0;
   private readonly ownsBackend: boolean;
   private readonly rng: Rng;
@@ -619,6 +628,8 @@ class WorldImpl implements World {
     out[o + 8] = d[s + 8]!;
     const sep = this.backend.contacts.separation;
     (pc.separation as Float32Array)[n] = sep !== undefined ? sep[i]! : -d[s + 6]!;
+    const cls = this.backend.contacts.closingSpeed;
+    (pc.closingSpeed as Float32Array)[n] = cls !== undefined ? cls[i]! : d[s + 7]!;
     (pc.other as Int32Array)[n] = other;
     this.pointVelocity(other, d[s]!, d[s + 1]!, d[s + 2]!, pc.otherVelocity as Float32Array, 3 * n);
     pc.count = n + 1;
@@ -662,11 +673,18 @@ class WorldImpl implements World {
     const q = this.quality;
     let tSens = 0, tBeh = 0, tMus = 0;
     let fast = false;
+    let req = 0, reqVel = 0;
     this.mapContacts();
     if (q.enabled) {
+      // Impact: a contact point (speculative ones included: about to hit) that was closing faster
+      // than impactSpeed at the START of the last step (ContactBuffer.closingSpeed). The post-force
+      // approach speed (data slot 7) is not used when closingSpeed exists: a drive torque pressing
+      // a planted foot into the ground reads there as a 2+ m/s "approach" every frame.
       const c = be.contacts;
+      const cs = c.closingSpeed;
       for (let i = 0; i < c.count; i++) {
-        if (c.data[i * CONTACT_STRIDE + 7]! > q.impactSpeed && (this.charOfBody(c.bodyA[i]!) >= 0 || this.charOfBody(c.bodyB[i]!) >= 0)) {
+        const v = cs !== undefined ? cs[i]! : c.data[i * CONTACT_STRIDE + 7]!;
+        if (v > q.impactSpeed && (this.charOfBody(c.bodyA[i]!) >= 0 || this.charOfBody(c.bodyB[i]!) >= 0)) {
           fast = true;
           break;
         }
@@ -683,6 +701,10 @@ class WorldImpl implements World {
       const b = performance.now();
       const frame = ch.behaviours.update(ch.sensorSystem.frame, ch.bworld, this.time, dt);
       ch.control = frame;
+      const ms = frame.minSubsteps;
+      if (ms !== undefined && ms > req) req = ms; // NaN: no request
+      const mv = frame.minVelocityIterations;
+      if (mv !== undefined && mv > reqVel) reqVel = mv;
       const c = performance.now();
       ch.muscles.apply(frame);
       ch.updateAssistStats(frame);
@@ -691,6 +713,15 @@ class WorldImpl implements World {
       tBeh += c - b;
       tMus += d - c;
     }
+    // Behaviours' substep request (ControlFrame.minSubsteps, max over characters) raises the
+    // base of this one step; the policy's boost applies on top, the larger wins.
+    req = req > 1e6 ? 1e6 : Math.ceil(req);
+    if (req > 0) {
+      if (be.requestSubsteps) be.requestSubsteps(req);
+      else be.boostSubsteps(req, 1);
+    }
+    reqVel = reqVel > 1e6 ? 1e6 : Math.ceil(reqVel);
+    if (reqVel > 0 && be.requestVelocityIterations) be.requestVelocityIterations(reqVel);
     if (q.enabled) {
       const s = this.policySubsteps(fast);
       if (s > 0) be.boostSubsteps(s, 1);
@@ -700,6 +731,10 @@ class WorldImpl implements World {
     const p1 = performance.now();
     this.time = ++this.stepCount * dt;
     const tm = this.timings;
+    tm.substeps = be.lastSubsteps;
+    tm.requestedSubsteps = req;
+    tm.velocityIterations = be.lastVelocityIterations ?? 0;
+    tm.requestedVelocityIterations = reqVel;
     tm.sensors = tSens;
     tm.behaviours = tBeh;
     tm.muscles = tMus;
