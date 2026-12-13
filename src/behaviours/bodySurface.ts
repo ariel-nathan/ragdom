@@ -144,6 +144,13 @@ export interface BodySite {
   readonly part: string;
   readonly offset: readonly [number, number, number];
   readonly doc: string;
+  /**
+   * Part of the hand that touches the site: 'palm' (palm centre, the default) or 'fingers'
+   * (finger pads, the distal end of the hand: where a person uses the fingers, e.g. the side
+   * or back of the neck, the back of the head). Either way the contact point sits one hand
+   * radius off the skin when touching (ik/arm.ts handContactPoint).
+   */
+  readonly contact?: 'palm' | 'fingers';
 }
 
 function sided(name: string, part: string, offset: [number, number, number], doc: string, out: Record<string, BodySite>): void {
