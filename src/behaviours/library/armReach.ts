@@ -141,6 +141,10 @@ const NECK_Y0 = 1.47, NECK_Y1 = 1.6, NECK_R = 0.045;
 const KNEE_BAND = 0.08;
 /** Re-plans of a hand caught on the way (more than 4 cm off 0.4 s after its planned arrival), per target. */
 const MAX_REPLANS = 1;
+/** Dead band (m) of the closed-loop correction round the contact point. */
+const CORR_DEADBAND = 0.01;
+/** A cooperating leg stops once the hand is this close (m) to the contact point on it. */
+const LEG_HOLD_DIST = 0.012;
 /** How deep (m) the pressing hand may sink into the skin before the correction draws it back. */
 const SINK = 0.004;
 /** Stability margin (m) at which a standing reach stops leaning / slows to its minimum, and the band above it where it gives way gradually. */
@@ -247,6 +251,9 @@ export const armReach = defineBehaviour({
     /** Largest commanded-vs-measured joint rotation (rad) the command may lead by: beyond it a
      *  PD motor can take the long way round through the joint limits and stick there. */
     const LEASH = 35 * DEG;
+    /** The elbow's lead is shorter: a hinge held back (caught on the way, or a relaxed arm far from the
+     *  command) and then released whips at the elbow first (730 deg/s measured with 35 deg, ~505 with 20). */
+    const LEASH_EL = 20 * DEG;
     // per hand (0 left, 1 right)
     const active = new Uint8Array(2);
     const path = new Float64Array(2 * 15); // up to 5 points per hand (chest rest space)
@@ -269,6 +276,7 @@ export const armReach = defineBehaviour({
     const LQ = new Float64Array(4 * 15 + 12); // knee quaternions of the search grid, scratch
     const LS = new Float32Array(rig.jointCount * 4);
     const H3 = new Float64Array(3), K1 = new Float64Array(1);
+    let legHeld = false; // the cooperating leg stopped where it was when the hand arrived
     let legsOn = false; // leg targets applied (cooperation allowed and useful)
     let legsPlanned = false; // leg cooperation decided for the current target
     let declined = false; // a low leg target while that leg bears weight: assistNeeded, no reach
@@ -920,8 +928,9 @@ export const armReach = defineBehaviour({
       const sign = dot < 0 ? -1 : 1;
       dot = Math.abs(dot);
       const ang = 2 * Math.acos(dot > 1 ? 1 : dot);
-      if (ang > LEASH) {
-        const t = LEASH / ang, half = ang / 2, sn = Math.sin(half);
+      const lim = j === elJ[0] || j === elJ[1] ? LEASH_EL : LEASH;
+      if (ang > lim) {
+        const t = lim / ang, half = ang / 2, sn = Math.sin(half);
         const a = Math.sin((1 - t) * half) / sn, b = (Math.sin(t * half) / sn) * sign;
         for (let k = 0; k < 4; k++) pose[o + k] = a * QM[8 + k]! + b * pose[o + k]!;
         normalize32(pose, o);
@@ -962,7 +971,7 @@ export const armReach = defineBehaviour({
         if (needPlan && !legsPlanned) {
           legsPlanned = true;
           LG[2] = 0; LG[5] = 0; LG[8] = 0; LG[11] = 0; LG[14] = 0;
-          legsOn = false;
+          legsOn = false; legHeld = false;
           const loaded = targetLeg >= 0 && legLoaded(ctx, targetLeg);
           if (loaded && !params.legs) {
             // a target on a leg that bears weight (standing on it) is declined when it is out of
@@ -1150,11 +1159,21 @@ export const armReach = defineBehaviour({
               const en = ex * NR[0]! + ey * NR[1]! + ez * NR[2]!;
               if (en > 0) { const k = en > SINK ? SINK : en; ex -= k * NR[0]!; ey -= k * NR[1]!; ez -= k * NR[2]!; }
             }
-            const k = params.correction * dt;
+            // dead band: within CORR_DEADBAND of the site the hand is not pushed on (a pressed hand
+            // sticks and then slips; integrating that last bit winds up and hunts round the site)
+            const em = Math.sqrt(ex * ex + ey * ey + ez * ez);
+            const db = em > CORR_DEADBAND ? 1 - CORR_DEADBAND / em : 0;
+            const k = params.correction * dt * db;
             let cx = corr[3 * h]! + k * ex, cy = corr[3 * h + 1]! + k * ey, cz = corr[3 * h + 2]! + k * ez;
             const cl2 = Math.sqrt(cx * cx + cy * cy + cz * cz);
             if (cl2 > 0.08) { cx *= 0.08 / cl2; cy *= 0.08 / cl2; cz *= 0.08 / cl2; }
             corr[3 * h] = cx; corr[3 * h + 1] = cy; corr[3 * h + 2] = cz;
+          }
+          if (legsOn && !legHeld && tau >= 1 && dist < LEG_HOLD_DIST) {
+            // the hand is on the leg: the leg stops where it is (at its stopping point), so the site
+            // the hand holds stops moving under it
+            legHeld = true;
+            for (let i = 0; i < 5; i++) { const v = LG[3 * i + 1]!; LG[3 * i + 2] = LG[3 * i]! + v * Math.abs(v) / (2 * AL); }
           }
           // events
           if (tau >= 1) {
