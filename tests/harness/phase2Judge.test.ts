@@ -6,8 +6,9 @@ import { describe, expect, it } from 'vitest';
 import type { Posture } from '../../src/sensors/types.js';
 import type { RecordedEvent } from '../../src/harness/index.js';
 import { ALL_SCENARIOS } from '../../src/harness/index.js';
-import { analyseRun, detectContactSteps, percentile, segmentDistance } from '../../src/harness/scenarios/phase2/judge.js';
-import { directionVector, motionChecks, pushScenario, randomPushParams, recoveryChecks } from '../../src/harness/scenarios/phase2/scenarios.js';
+import { POSE_STRIDE } from '../../src/core/types.js';
+import { analyseRun, detectContactSteps, lowestAboveSurface, peakPartSpeed, percentile, segmentDistance } from '../../src/harness/scenarios/phase2/judge.js';
+import { directionVector, motionChecks, phase2Sanity, pushScenario, randomPushParams, recoveryChecks } from '../../src/harness/scenarios/phase2/scenarios.js';
 import { PHASE2_SCENARIOS, SEEDS, dirOfName, familyIdOf, filterSubset, impulseOfName } from '../../src/harness/scenarios/phase2/index.js';
 import { aggregate, familyTable, formatFamilyTable, renderHtml, stableCheckName } from '../../src/harness/scenarios/phase2/report.js';
 import { buildSummary } from '../../src/harness/report.js';
@@ -324,8 +325,105 @@ describe('judge: classification of synthetic runs', () => {
   it('reports the behaviour cost from the probe track', () => {
     const a = analyseRun(withMeta(synth({ ...twoStepRecovery, probeBehavioursMs: 0.2 }), META));
     expect(a.behavioursMsMean).toBeCloseTo(0.2, 3);
-    const checks = pushScenario(0, 45).evaluate(withMeta(synth({ ...twoStepRecovery, probeBehavioursMs: 0.2 }), META));
-    expect(checks.find((c) => c.name === 'behaviours cost per step (mean)')?.pass).toBe(false);
+  });
+
+  it('timing budgets are information only: no failing check in the normal run, real checks in perf mode', () => {
+    const base = withMeta(synth({ ...twoStepRecovery, probeBehavioursMs: 0.2 }), META);
+    const rec = { ...base, tracks: { ...base.tracks, stepMs: Float32Array.from({ length: base.steps }, () => 3) } };
+    const a = analyseRun(rec);
+    expect(a.stepMsMean).toBeCloseTo(3, 3);
+    const normal = pushScenario(0, 45).evaluate(rec);
+    expect(normal.some((c) => /step time|behaviours cost/.test(c.name))).toBe(false);
+    process.env.PHASE2_PERF = '1';
+    try {
+      const perf = pushScenario(0, 45).evaluate(rec);
+      expect(perf.find((c) => c.name === 'timing: behaviours cost per step (mean)')?.pass).toBe(false);
+      expect(perf.find((c) => c.name === 'timing: mean step time')?.pass).toBe(false);
+    } finally {
+      delete process.env.PHASE2_PERF;
+    }
+  });
+
+  it('part speed bound is impulse-aware for the struck part and only inside the push window', () => {
+    const J = 60; // foot_l has mass 1 in the synthetic rig: bound = max(50, 1.15 * 60) = 69 m/s
+    const make = (body: number, t0: number, t1: number, v: number) => {
+      const rec = withMeta(synth({ stillAt: 9 }), { ...META, tFirst: 1, tLast: 1, J, part: 'foot_l' });
+      const nb = rec.bodies.length;
+      const maxPart = Float32Array.from(rec.tracks.maxPartSpeed);
+      for (let i = frames(t0); i <= frames(t1); i++) {
+        maxPart[i] = v;
+        const o = (i * nb + body) * POSE_STRIDE;
+        rec.poses[o + 2] = rec.poses[o + 2]! + (i - frames(t0) + 1) * v * DT;
+      }
+      return { ...rec, tracks: { ...rec.tracks, maxPartSpeed: maxPart } };
+    };
+    const struckInWindow = make(1, 1.0, 1.1, 65);
+    expect(peakPartSpeed(struckInWindow, 50)).toBeLessThanOrEqual(50);
+    expect(phase2Sanity(struckInWindow, () => 0).filter((c) => !c.pass)).toEqual([]);
+    expect(peakPartSpeed(make(0, 1.0, 1.1, 65), 50)).toBeGreaterThan(60); // another part (pelvis) at 65 m/s fails
+    expect(peakPartSpeed(make(1, 1.6, 1.7, 65), 50)).toBeGreaterThan(60); // the struck part after the window fails
+    expect(peakPartSpeed(make(1, 1.0, 1.1, 75), 50)).toBeGreaterThan(50); // beyond 1.15 J / m fails
+  });
+
+  it('clean-fall sanity uses the impulse-aware speed (a struck light part does not make the fall unclean)', () => {
+    const rec = withMeta(synth({ fallAt: 1.5, stillAt: 9, events: [{ t: 1.1, type: 'step', data: { foot: 'l', x: 0.09, z: 0.3, length: 0.3 } }, { t: 1.2, type: 'balanceLost', data: { reason: 'x' } }] }), { ...META, tFirst: 1, tLast: 1, J: 60, part: 'foot_l' });
+    const maxPart = Float32Array.from(rec.tracks.maxPartSpeed);
+    for (let i = frames(1.0); i <= frames(1.1); i++) maxPart[i] = 40;
+    const hot = { ...rec, tracks: { ...rec.tracks, maxPartSpeed: maxPart } };
+    // the track says 40 m/s (> 15) but the pose differences of every part are small: only the struck part may be fast
+    expect(analyseRun(hot).summary).not.toMatch(/sanity limits/);
+    const cold = { ...rec, meta: { ...rec.meta, J: 0 } };
+    expect(analyseRun({ ...cold, tracks: { ...cold.tracks, maxPartSpeed: maxPart } }).summary).toMatch(/sanity limits/);
+  });
+
+  it('the floor check is penetration below the local terrain surface', () => {
+    const rec = withMeta(synth({ stillAt: 9 }), META);
+    const nb = rec.bodies.length;
+    for (let i = 0; i < rec.steps; i++) {
+      const o = (i * nb + 1) * POSE_STRIDE;
+      rec.poses[o + 1] = -0.45;
+      rec.poses[o + 2] = -3;
+    }
+    const slope = (_x: number, z: number): number => z * Math.tan((10 * Math.PI) / 180); // -0.53 at z = -3
+    expect(phase2Sanity(rec, slope).find((c) => c.name === 'sanity: lowest body origin above local surface')?.pass).toBe(true);
+    expect(phase2Sanity(rec, () => 0).find((c) => c.name === 'sanity: lowest body origin above local surface')?.pass).toBe(false);
+    expect(lowestAboveSurface(rec, slope)).toBeCloseTo(0.08, 1);
+  });
+
+  it('step events and lift-offs during the fall are reported separately and not judged', () => {
+    const rec = withMeta(
+      synth({ fallAt: 1.5, stillAt: 9, moves: [{ foot: 'l', t0: 2.3, t1: 2.6, dz: 0.3 }], events: [{ t: 2.0, type: 'step', data: { foot: 'r', x: -0.09, z: 0.3, length: 0.3 } }, { t: 2.1, type: 'footDown', data: { foot: 'r', x: -0.09, z: 0.3 } }] }),
+      { ...META, J: 150 },
+    );
+    const a = analyseRun(rec);
+    expect(a.phantomSteps).toBe(0);
+    expect(a.unreportedSteps).toBe(0);
+    expect(a.stepsEvents).toBe(0);
+    expect(a.footDownUnmatched).toBe(0);
+    expect(a.duringFall).toEqual({ stepEvents: 1, footDownEvents: 1, liftOffs: 1 });
+  });
+
+  it('loaded slide is measured at the sole: a foot rolling onto its edge does not slide, a sliding foot does', () => {
+    const lift: Move = { foot: 'l', t0: 1.0, t1: 1.1, dz: 0 };
+    const roll = withMeta(synth({ moves: [lift], stillAt: 2.5, loads: true }), META);
+    const nb = roll.bodies.length;
+    const hx = 0.045;
+    const hy = 0.035;
+    for (let i = frames(1.3); i < roll.steps; i++) {
+      const th = -0.6 * Math.min(1, (i - frames(1.3)) / frames(0.5)); // negative: lifts the -x side, the +x edge stays planted
+      const ox = -hx;
+      const oy = hy;
+      const o = (i * nb + 1) * POSE_STRIDE;
+      roll.poses[o] = 0.09 + hx + (ox * Math.cos(th) - oy * Math.sin(th));
+      roll.poses[o + 1] = ox * Math.sin(th) + oy * Math.cos(th);
+      roll.poses[o + 5] = Math.sin(th / 2);
+      roll.poses[o + 6] = Math.cos(th / 2);
+    }
+    const a = analyseRun(roll);
+    expect(a.motion.supportSlideOriginP95).toBeGreaterThan(0.02); // the old number: origin moved 2.8 cm
+    expect(a.motion.supportSlideP95).toBeLessThan(0.005);
+    const slide = analyseRun(withMeta(synth({ moves: [lift, { foot: 'l', t0: 1.2, t1: 1.6, dz: 0.12, slide: true }], stillAt: 2.5, loads: true }), META));
+    expect(slide.motion.supportSlideP95).toBeGreaterThan(0.1);
   });
 });
 

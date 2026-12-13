@@ -90,9 +90,16 @@ export const SANITY = {
   maxJointSeparation: 0.03,
   maxLimitViolationDeg: 5,
   maxPartSpeed: 50,
-  /** Impulse-aware speed bound: max(maxPartSpeed, speedFactor * J / part mass). */
+  /** Impulse-aware speed bound: max(maxPartSpeed, speedFactor * J / part mass), for the STRUCK part only. */
   speedFactor: 1.15,
+  /** The raised bound applies from the first push to this long (s) after the last one; every other part and later frames use the normal limit. */
+  impulseWindow: 0.25,
+  /** Lowest allowed body origin relative to the LOCAL terrain surface under it (m): penetration below the surface, not below y = 0. */
+  floorY: -0.05,
 } as const;
+
+/** A sole corner counts as supporting when it is within this height (m) of the lowest corner of the same foot. */
+export const SOLE_CONTACT_TOL = 0.01;
 
 /** Quiet standing for 30 s (`stand-quiet-30s`). Measured after `settle` seconds unless noted. */
 export const QUIET = {
@@ -181,6 +188,7 @@ export const MOTION = {
    * per stance phase (contiguous loaded frames, after `slideSettle`); 95th percentile over the run's stance phases.
    */
   supportSlideP95: 0.02,
+  /** The slide is measured at the SOLE (best-planted supporting corner), see judge.ts; the foot-origin number is reported next to it. */
   /**
    * DRAG: distance (m) a foot travels while touching with a load share below `LOAD.light` and horizontal speed above
    * `LOAD.dragSpeed` (toe/heel drag during lift-off or swing), summed per step/shuffle span; 95th percentile over the run's spans.
@@ -213,5 +221,11 @@ export const LOAD = { loaded: 0.5, light: 0.2, dragSpeed: 0.3 } as const;
 /** Per-character behaviour cost: ms of `world.timings.behaviours` per step. Fail above `fail`; the report warns above `warn`. */
 export const BEHAVIOUR_COST_MS = { warn: 0.05, fail: 0.15 } as const;
 
-/** Per-character mean step time ceiling (ms), the existing sanity budget. */
+/**
+ * Per-character mean step time ceiling (ms). INFORMATION in the normal phase 2 run (wall-clock timings flip with machine load);
+ * a real check only with `phase2:report --perf` (quiet machine, 1 worker, `PERF_SUBSET`).
+ */
 export const STEP_MS = 2;
+
+/** `--perf` subset (scenario names, seed 1 only), run serially with the timing budgets (`STEP_MS`, `BEHAVIOUR_COST_MS.fail`) as checks. */
+export const PERF_SUBSET = ['stand-quiet-30s', 'push-000-30', 'push-090-45', 'push-180-30', 'hit-pelvis-000-30', 'slope-quiet-up', 'box-quiet', 'rough-quiet'] as const;
