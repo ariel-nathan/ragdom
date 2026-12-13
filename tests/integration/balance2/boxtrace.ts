@@ -41,6 +41,11 @@ const r = await runOfficial(opt('scen', 'box-quiet'), seed, {
         console.log(`  sw${k} ph ${f3(d.swingPhase)} refY ${f3(d.swingRef[1]!)} footY ${f3(f.position[1]!)} clr ${f3(f.clearance)} refZ ${f3(d.swingRef[2]!)} footZ ${f3(f.position[2]!)} tgtZ ${f3(d.swingTarget[2]!)} pelY ${f3(st[c.rig.pelvis * 13 + 1]!)} pitch ${f3(fwdUp)} ik ${Array.from(d.swingIk).map(f3).join(',')}`);
       }
     }
+    if (process.env.BXPC) {
+      // commanded vs actual pelvis position (horizontal) and the feet
+      const st = s.states, o = c.rig.pelvis * 13, d = ctrl.debug;
+      console.log(`  pelvis ${f3(st[o]!)},${f3(st[o + 2]!)} cmd ${f3(d.pelvisCmd[0]!)},${f3(d.pelvisCmd[2]!)} footL ${f3(s.footL.position[0]!)},${f3(s.footL.position[2]!)} footR ${f3(s.footR.position[0]!)},${f3(s.footR.position[2]!)}`);
+    }
     if (process.env.BXSP) {
       // per foot: support points as forward (a) / across (b) ranges in the foot frame, corner clearances, copDes and ξ in that frame
       const d = ctrl.debug;
