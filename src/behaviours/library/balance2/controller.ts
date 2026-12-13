@@ -176,6 +176,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   const planted = new Float64Array(6);
   const plantedYaw = new Float64Array(2);
   const airF = new Int32Array(2), touchOff = new Int32Array(2);
+  /** Consecutive frames each foot has been "active" the way the judge sees it (off the ground or moving > 0.1 m/s). */
+  const activeF = new Int32Array(2);
   const stepOpen = new Uint8Array(2);
   const footPos = new Float64Array(6), footVel = new Float64Array(6), footNrm = new Float64Array(6), footFwd = new Float64Array(4);
   const contact = new Uint8Array(2), touching = new Uint8Array(2);
@@ -500,6 +502,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       const swinging = v.mode === MODE_SWING && v.swingSide === k;
       if (touching[k] === 1) touchOff[k] = 0;
       else touchOff[k] = touchOff[k]! + 1;
+      const hv2 = footVel[3 * k]! * footVel[3 * k]! + footVel[3 * k + 2]! * footVel[3 * k + 2]!;
+      activeF[k] = touching[k] === 0 || hv2 > 0.01 ? activeF[k]! + 1 : 0;
       if (stepOpen[k] === 1) {
         if (touching[k] === 1 && !swinging) {
           stepOpen[k] = 0;
@@ -509,7 +513,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       }
       // a planned swing is announced eventDelay s after its start (the judge accepts a lift up to 0.1 s before
       // the event), so the early replanning, where the target moves fastest, is already in the announced point
-      const planned = swinging && !v.air && v.swingT >= BALANCE_B_TUNING.eventDelay;
+      // (sooner when the foot was already sliding before its swing: the judge's lift-off is the start of that)
+      const planned = swinging && !v.air && (v.swingT >= BALANCE_B_TUNING.eventDelay || activeF[k]! * ctx.dt >= BALANCE_B_TUNING.eventDelay);
       if (planned || ((!swinging || v.air) && touchOff[k]! >= 2 && clearance[k]! > 0.01)) {
         stepOpen[k] = 1;
         if (planned) { announced[0] = swingTarget[0]!; announced[1] = swingTarget[2]!; }
