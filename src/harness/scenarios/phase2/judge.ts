@@ -466,9 +466,11 @@ export function analyseRun(rec: Recording): RunAnalysis {
   // spawn settling: first settled double support (both feet touching, COM slow), at the latest SPAWN_SETTLE
   const touchLs = track(rec, 'footTouchL') ?? contactL;
   const touchRs = track(rec, 'footTouchR') ?? contactR;
+  // a drop spawn (`dropSpawn` meta) lands hard: only the fall itself (until both feet touch) is spawn; the steps the landing causes are judged
+  const drop = rec.meta?.dropSpawn === true;
   let settleStep = Math.min(n, Math.round(SPAWN_SETTLE / dt));
   for (let i = 0; i < settleStep; i++) {
-    if (touchLs[i]! > 0.5 && touchRs[i]! > 0.5 && comSpeed[i]! < SPAWN_SETTLED_COM_SPEED) {
+    if (touchLs[i]! > 0.5 && touchRs[i]! > 0.5 && (drop || comSpeed[i]! < SPAWN_SETTLED_COM_SPEED)) {
       settleStep = i;
       break;
     }

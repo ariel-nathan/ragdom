@@ -18,6 +18,7 @@ export function familyIdOf(name: string): string {
   if (name.startsWith('rough-push-')) return 'rough-push';
   if (name.startsWith('box-quiet')) return 'box-quiet';
   if (name === 'ledge') return 'ledge';
+  if (name.startsWith('drop-')) return 'drop';
   if (name.startsWith('strength')) return 'strength';
   if (name.startsWith('random-')) return 'random';
   return name;
