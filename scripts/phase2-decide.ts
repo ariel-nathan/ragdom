@@ -14,18 +14,18 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import type { SummaryJson } from '../src/harness/index.js';
 import { compareSummaries, formatComparison } from '../src/harness/scenarios/phase2/decide.js';
-import { parseBalanceImpl } from '../src/harness/scenarios/phase2/index.js';
+import { parseBalanceImpl, parseTune, validateTune } from '../src/harness/scenarios/phase2/index.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const { values, positionals } = parseArgs({
-  options: { balance: { type: 'string' }, name: { type: 'string' }, 'save-baseline': { type: 'boolean', default: false }, compare: { type: 'boolean', default: false }, jobs: { type: 'string' }, help: { type: 'boolean', default: false } },
+  options: { balance: { type: 'string' }, name: { type: 'string' }, 'save-baseline': { type: 'boolean', default: false }, compare: { type: 'boolean', default: false }, jobs: { type: 'string' }, tune: { type: 'string' }, help: { type: 'boolean', default: false } },
   allowPositionals: true,
   strict: true,
 });
 const read = (p: string): SummaryJson => JSON.parse(readFileSync(resolve(root, p), 'utf8')) as SummaryJson;
 
 if (values.help) {
-  console.log('Usage: npm run phase2:decide -- --balance A|B [--name x] [--save-baseline] [--jobs N]\n       npm run phase2:decide -- --compare a/summary.json b/summary.json');
+  console.log('Usage: npm run phase2:decide -- --balance A|B [--name x] [--save-baseline] [--jobs N] [--tune json]\n       npm run phase2:decide -- --compare a/summary.json b/summary.json');
   process.exit(0);
 }
 if (values.compare) {
@@ -34,7 +34,9 @@ if (values.compare) {
     console.error('--compare needs two summary.json paths');
     process.exit(2);
   }
-  console.log(formatComparison(compareSummaries(read(a), read(b)), { base: a, cur: b }));
+  const [sa, sb] = [read(a), read(b)];
+  for (const [n, sm] of [[a, sa], [b, sb]] as const) if (sm.tune && Object.keys(sm.tune).length) console.log(`${n}: tuning overrides ${JSON.stringify(sm.tune)}`);
+  console.log(formatComparison(compareSummaries(sa, sb), { base: a, cur: b }));
   process.exit(0);
 }
 
@@ -43,11 +45,20 @@ if (!impl) {
   console.error('--balance must be A or B');
   process.exit(2);
 }
-const name = values.name ?? impl;
+const tune = parseTune(values.tune ?? process.env.PHASE2_TUNE);
+try {
+  validateTune(tune, impl);
+} catch (e) {
+  console.error((e as Error).message);
+  process.exit(2);
+}
+const tuneSlug = Object.entries(tune).map(([k, v]) => `${k}=${v}`).join('_').replace(/[^A-Za-z0-9=._-]/g, '');
+// without --name the folder name carries the overrides, so two sweeps are distinguishable on disk (the summary stores them too)
+const name = values.name ?? (tuneSlug ? `${impl}-tune-${tuneSlug}` : impl);
 const outRel = `reports/dec-${name}`;
 const args = ['tsx', 'scripts/phase2-report.ts', '--balance', impl, '--seeds', '1,2,3,4,5,6,7,8,9,10', '--out', outRel, '--worst', '0'];
 if (values.jobs) args.push('--jobs', values.jobs);
-const r = spawnSync('npx', args, { cwd: root, stdio: 'inherit', shell: true });
+const r = spawnSync('npx', args, { cwd: root, stdio: 'inherit', shell: true, env: { ...process.env, ...(values.tune !== undefined ? { PHASE2_TUNE: values.tune } : {}) } });
 if (r.error) throw r.error;
 const summaryPath = join(root, outRel, 'summary.json');
 if (!existsSync(summaryPath)) {
@@ -56,6 +67,7 @@ if (!existsSync(summaryPath)) {
 }
 const baselineRel = `reports/dec-baseline-${impl}/summary.json`;
 const current = read(join(outRel, 'summary.json'));
+if (current.tune && Object.keys(current.tune).length) console.log(`tuning overrides of this run: ${JSON.stringify(current.tune)}`);
 console.log('\n==== decision: comparison with the stored baseline ====');
 if (existsSync(join(root, baselineRel))) console.log(formatComparison(compareSummaries(read(baselineRel), current), { base: `baseline ${impl}`, cur: `dec-${name}` }));
 else console.log(`no baseline at ${baselineRel} yet (use --save-baseline)`);

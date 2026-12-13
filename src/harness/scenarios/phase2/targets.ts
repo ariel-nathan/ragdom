@@ -199,7 +199,7 @@ export const MOTION = {
   /** The slide is measured at the SOLE (best-planted supporting corner), see judge.ts; the foot-origin number is reported next to it. */
   /**
    * DRAG: distance (m) a foot travels while touching with a load share below `LOAD.light` and horizontal speed above
-   * `LOAD.dragSpeed` (toe/heel drag during lift-off or swing), summed per step/shuffle span; 95th percentile over the run's spans.
+   * `LOAD.dragSpeed` (toe/heel drag during lift-off or swing), summed per step/shuffle span, measured at the SOLE CONTACT point (only while the lowest corner is within 1 cm of the ground; best-planted corner near it; a toe-off roll about a fixed toe is 0; the foot-origin number is reported next to it); 95th percentile over the run's spans.
    */
   dragP95: 0.05,
   /** Ignore this long after each touchdown (s) while the foot settles. */
