@@ -102,6 +102,8 @@ export const BALANCE_B_TUNING = {
   travP: 2, travQ: 2,
   // backward COM speed (m/s) above which the plain swing is used in the slow regime too (0 = off)
   accBack: 0,
+  // step-and-close may start this soon after landing (s) when the trailing foot is already off the ground and unloaded (0 = 0.12 always)
+  closeEarly: 0.03, closeOff: 0, // closeOff: s off the ground (0 = off)
   // planner capturability test: longest step sequence (0 = off); see planner.ts and BalanceBDebug.notCapturable
   capSteps: 3,
   // friction governor on the swing clock (swingRate): on/off, usable friction, swing leg mass (kg), slowest rate, rate slew per frame
@@ -860,11 +862,18 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       return;
     }
     // step-and-close: the trailing foot follows as soon as the body is over the new foot
-    if (params.recentre && v.refHold && v.lastFoot >= 0 && sinceLand > 0.12 && v.speed < 0.8 && stance[0] === 1 && stance[1] === 1) {
+    // (sooner when the trailing foot has already come off the ground unloaded: the judge's lift-off is then, and a
+    // step event more than 0.1 s later no longer matches it)
+    const trOff = v.lastFoot >= 0 && touching[1 - v.lastFoot] === 0 && load[1 - v.lastFoot]! < 0.1;
+    const closeAfter = BALANCE_B_TUNING.closeEarly > 0 && trOff ? BALANCE_B_TUNING.closeEarly : 0.12;
+    // closeOff: a trailing foot that is off the ground follows at once, without waiting for the body to be over the new foot
+    const offGo = BALANCE_B_TUNING.closeOff > 0 && trOff && BALANCE_B_TUNING.closeEarly > 0
+      && touchOff[1 - v.lastFoot]! * dt >= BALANCE_B_TUNING.closeOff && clearance[1 - v.lastFoot]! > 0.006;
+    if (params.recentre && (v.refHold || offGo) && v.lastFoot >= 0 && sinceLand > closeAfter && v.speed < 0.8 && stance[0] === 1 && stance[1] === 1) {
       const tr = 1 - v.lastFoot, ld = v.lastFoot;
       (ga[0] = xi[0]!, ga[1] = xi[1]!, ga[2] = 0, clampToRectA(rect[ld]!, ga, v2));
       const dIn = Math.sqrt((xi[0]! - v2[0]!) ** 2 + (xi[1]! - v2[1]!) ** 2);
-      if (load[tr]! < 0.25 && dIn < 0.03 && abnormalStance() >= 0) {
+      if (load[tr]! < 0.25 && (dIn < 0.03 || offGo) && (offGo || abnormalStance() >= 0)) {
         closingTarget(tr, 0.15);
         v.swingHold = 0;
         beginStep(ctx, tr, params.stepDuration, true, false);
