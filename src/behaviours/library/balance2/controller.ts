@@ -145,7 +145,7 @@ export const BALANCE_B_TUNING = {
   crossVia: 0.22,
   ncConfRes: 0.8, ncConfK: 2,
   // trailGo (standLogic): 1 recovery step only, 2 also the closing step; trailing load below trailLoad, active for trailAct s, within trailWin s of the landing, ξ beyond the landed foot by trailOut m
-  unplHold: 0.2, annLate: 0.11, eventActiveLevel: 0, closeOffLevel: 1, levelTol: 0.02, // (eventActiveLevel 0.03 fixes push-135-45 but takes ledge recovered to 0)
+  unplHold: 0.2, annLate: 0.11, eventActiveLevel: 0, sameWait: 0, closeOffLevel: 1, levelTol: 0.02, // (eventActiveLevel 0.03 fixes push-135-45 but takes ledge recovered to 0)
   // flatPick (rough ground): on/off, patch half-size, unevenness tolerance, search radius, minimum gain (m)
   // (round 7, off: rough-push pass 9 -> 7 (flatR 0.05) / 3 (0.08) of 40, recovered 24 -> 23)
   flat: 0, flatPatch: 0.06, flatTol: 0.015, flatR: 0.05, flatGain: 0.01,
@@ -1143,6 +1143,9 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       if (trailAct && replant < 0) { sw = trl; T = stepTime(urgency()); planTarget(sw, T); }
       else if (replant < 0 && BALANCE_B_TUNING.evalFeet > 0) { pickStep(); sw = v.pickFoot; T = v.pickT; }
       else { sw = replant >= 0 ? replant : chooseFoot(); T = stepTime(urgency()); planTarget(sw, T); }
+      // sameWait: the same foot again only once its last step has ended (down and still, footDown sent): re-stepping
+      // a foot that has not settled continues the judge's step, whose announced target is the old one
+      if (BALANCE_B_TUNING.sameWait > 0 && stepOpen[sw] === 1 && sinceLand < BALANCE_B_TUNING.sameWait) return;
       v.swingHold = 0;
       beginStep(ctx, sw, T, false, false);
       return;
