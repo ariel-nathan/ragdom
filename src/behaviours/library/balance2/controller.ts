@@ -106,6 +106,9 @@ export const BALANCE_B_TUNING = {
   capSteps: 3,
   // friction governor on the swing clock (swingRate): on/off, usable friction, swing leg mass (kg), slowest rate, rate slew per frame
   fricGov: 0, fricMu: 0.7, fricMass: 6, fricRateMin: 0.5, fricSlew: 0.15,
+  // physics substeps / solver velocity iterations requested for the step after each update
+  // (ControlFrame.minSubsteps / minVelocityIterations; 0 = no request)
+  substeps: 2, velIters: 40,
 };
 
 
@@ -1577,6 +1580,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       if (!v.started) ctrl.onStart!(ctx);
       v.time = ctx.time;
       v.dt = ctx.dt;
+      ctx.out.minSubsteps = BALANCE_B_TUNING.substeps;
+      ctx.out.minVelocityIterations = BALANCE_B_TUNING.velIters;
       readState(ctx);
       computeWeakness(ctx);
       countAir();

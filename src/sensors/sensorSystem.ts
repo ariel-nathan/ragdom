@@ -641,6 +641,10 @@ export const createSensorSystem: (rig: RigInfo) => CompleteSensorSystem = (rig: 
     const otherVel = cts.otherVelocity;
     const nOther = other ? other.length : 0;
     const nOtherVel = otherVel ? (otherVel.length / 3) | 0 : 0;
+    // Approach speed: start-of-step closing speed when the world provides it (slot 7 reads a drive
+    // pressing a resting foot into the ground as an approach of 2+ m/s).
+    const closing = cts.closingSpeed;
+    const nClosing = closing ? closing.length : 0;
     if (n > cts.part.length) n = cts.part.length;
     if (n > cts.self.length) n = cts.self.length;
     const maxByData = (cts.data.length / CONTACT_STRIDE) | 0;
@@ -652,7 +656,7 @@ export const createSensorSystem: (rig: RigInfo) => CompleteSensorSystem = (rig: 
       if (cts.self[i] === 1) continue; // self-contacts never count as touching the world
       const d = i * CONTACT_STRIDE;
       const nx = data[d + 3]!, ny = data[d + 4]!, nz = data[d + 5]!;
-      const approach = data[d + 7]!;
+      const approach = i < nClosing ? closing![i]! : data[d + 7]!;
       pc[p] = 1;
       partContactCount[p] = partContactCount[p]! + 1;
       pcn[3 * p] = pcn[3 * p]! + nx;

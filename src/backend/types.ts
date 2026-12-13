@@ -132,6 +132,15 @@ export interface ContactBuffer {
    * > 0 a gap (speculative point, not touching). One float per contact, parallel to bodyA.
    */
   readonly separation?: Float32Array;
+  /**
+   * Optional (Jolt provides it): closing speed (m/s, > 0 approaching) of the point along the
+   * normal from the bodies' velocities at the START of the step, i.e. before this step's forces,
+   * torques and gravity are integrated (data slot 7 is measured after that integration, so a drive
+   * torque pressing a resting body into its support shows up there as a large approach speed
+   * although nothing moves). One float per contact, parallel to bodyA. Use this one to detect
+   * impacts.
+   */
+  readonly closingSpeed?: Float32Array;
 }
 
 export interface QueryFilter {
@@ -270,6 +279,31 @@ export interface PhysicsBackend {
    * around violent events (hard impulses, fast falls about to hit the ground).
    */
   boostSubsteps(substeps: number, frames: number): void;
+  /**
+   * Raise the base for the NEXT step only: it uses at least `substeps`
+   * substeps, as if the base were max(base, substeps), without the extra
+   * settings a boost brings (e.g. Jolt's boost position iterations). A boost
+   * still applies on top (the larger wins). Several calls before one step keep
+   * the largest. Used by the world for behaviours' substep requests
+   * (ControlFrame.minSubsteps). The Jolt backend always provides it; optional
+   * only so that older hand-made backends still type-check (callers fall back
+   * to `boostSubsteps(substeps, 1)`).
+   */
+  requestSubsteps?(substeps: number): void;
+  /**
+   * Base solver velocity iterations per substep (BackendOptions.velocityIterations), changeable
+   * at runtime; values < 1 are ignored. The Jolt backend always provides it; optional only so
+   * that older hand-made backends still type-check.
+   */
+  setVelocityIterations?(iterations: number): void;
+  /**
+   * Like requestSubsteps for solver velocity iterations: the NEXT step uses at least this many
+   * per substep; several calls before one step keep the largest. Used by the world for
+   * ControlFrame.minVelocityIterations. Jolt provides it (same optionality rule).
+   */
+  requestVelocityIterations?(iterations: number): void;
+  /** Velocity iterations per substep the last `step` used (Jolt provides it; same optionality rule). */
+  readonly lastVelocityIterations?: number;
   /** Substeps the last `step` actually used. */
   readonly lastSubsteps: number;
 

@@ -4,6 +4,8 @@ import { qAxisAngle, qRotate } from '../../src/core/math.js';
 import { loadJolt } from '../../src/backend/jolt/index.js';
 import type { QueryHit } from '../../src/backend/types.js';
 import { createWorldWith } from '../../src/world/createWorld.js';
+import { createWorld as createRealWorld } from '../../src/world/index.js';
+import { defineBehaviour, type BehaviourStatus } from '../../src/behaviours/index.js';
 import { createStubBehaviourStack, createStubRng, createStubSensorSystem, type StubBehaviourStack } from '../../src/world/stubs.js';
 import type { Character, World } from '../../src/world/types.js';
 
@@ -370,6 +372,146 @@ describe('world: assist statistics and joint torque telemetry', () => {
     expect(out[4 * knee + 3]).toBe(1);
     const mag = Math.hypot(out[4 * knee]!, out[4 * knee + 1]!, out[4 * knee + 2]!);
     expect(mag).toBeCloseTo(0.05 * c.rig.jointMaxTorque[knee]!, 0);
+    w.dispose();
+  });
+});
+
+describe('world: behaviour substep request (ControlFrame.minSubsteps)', () => {
+  const frameOf = (c: Character): StubBehaviourStack['frame'] => (c.behaviours as StubBehaviourStack).frame;
+
+  it('stub behaviours: the step uses max(base, request); 0 / below base = base; reported in timings', async () => {
+    const w = await groundWorld();
+    const c = w.spawnCharacter({ position: [0, 0.95, 0] });
+    w.step();
+    expect(w.backend.lastSubsteps).toBe(2);
+    expect(w.timings.substeps).toBe(2);
+    expect(w.timings.requestedSubsteps).toBe(0);
+    frameOf(c).minSubsteps = 3;
+    const seen: number[] = [];
+    for (let i = 0; i < 5; i++) {
+      w.step();
+      seen.push(w.backend.lastSubsteps);
+      expect(w.timings.substeps).toBe(3);
+      expect(w.timings.requestedSubsteps).toBe(3);
+    }
+    expect(seen).toEqual([3, 3, 3, 3, 3]);
+    frameOf(c).minSubsteps = 1;
+    w.step();
+    expect(w.backend.lastSubsteps).toBe(2);
+    expect(w.timings.requestedSubsteps).toBe(1);
+    frameOf(c).minSubsteps = 0;
+    w.step();
+    expect(w.backend.lastSubsteps).toBe(2);
+    expect(w.timings.requestedSubsteps).toBe(0);
+    w.dispose();
+  });
+
+  it('stub behaviours: two characters -> the larger request; impact boosts apply on top as a max (not a product)', async () => {
+    const w = await groundWorld();
+    const a = w.spawnCharacter({ position: [0, 0.95, 0] });
+    const b = w.spawnCharacter({ position: [2, 0.95, 0] });
+    frameOf(a).minSubsteps = 3;
+    frameOf(b).minSubsteps = 5;
+    w.step();
+    expect(w.backend.lastSubsteps).toBe(5);
+    expect(w.timings.requestedSubsteps).toBe(5);
+    frameOf(b).minSubsteps = 0;
+    w.step();
+    expect(w.backend.lastSubsteps).toBe(3);
+    a.applyImpulse('hand_l', [0, 0, 20]); // severe boost: 16
+    w.step();
+    expect(w.backend.lastSubsteps).toBe(16);
+    expect(w.timings.substeps).toBe(16);
+    frameOf(a).minSubsteps = 20;
+    w.step(); // severe boost still active (severeFrames), request larger
+    expect(w.backend.lastSubsteps).toBe(20);
+    w.dispose();
+  });
+
+  it('stub behaviours: velocity-iteration request -> max(base 20, requests) for the next step, reported in timings', async () => {
+    const w = await groundWorld();
+    const a = w.spawnCharacter({ position: [0, 0.95, 0] });
+    const b = w.spawnCharacter({ position: [2, 0.95, 0] });
+    w.step();
+    expect(w.timings.velocityIterations).toBe(20);
+    expect(w.timings.requestedVelocityIterations).toBe(0);
+    frameOf(a).minVelocityIterations = 30;
+    frameOf(b).minVelocityIterations = 40;
+    w.step();
+    expect(w.backend.lastVelocityIterations).toBe(40);
+    expect(w.timings.velocityIterations).toBe(40);
+    expect(w.timings.requestedVelocityIterations).toBe(40);
+    frameOf(b).minVelocityIterations = 0;
+    w.step();
+    expect(w.timings.velocityIterations).toBe(30);
+    frameOf(a).minVelocityIterations = 10; // below base
+    w.step();
+    expect(w.timings.velocityIterations).toBe(20);
+    frameOf(a).minVelocityIterations = 0;
+    w.step();
+    expect(w.timings.velocityIterations).toBe(20);
+    w.dispose();
+  });
+
+  it('stub behaviours: honoured with the quality policy disabled; base set via WorldOptions.substeps', async () => {
+    const w = await createWorld({ seed: 1, substeps: 4, quality: { enabled: false } });
+    w.addStatic({ name: 'ground', shape: { kind: 'box', halfExtents: [50, 1, 50] }, position: [0, -1, 0], friction: 1 });
+    const c = w.spawnCharacter({ position: [0, 0.95, 0] });
+    frameOf(c).minSubsteps = 3;
+    w.step();
+    expect(w.backend.lastSubsteps).toBe(4); // below base
+    frameOf(c).minSubsteps = 6;
+    w.step();
+    expect(w.backend.lastSubsteps).toBe(6);
+    w.dispose();
+  });
+
+  it('real physics and behaviour stack: a behaviour requesting 3 gives 3 substeps while active, base after removal; two characters give the max', async () => {
+    const request = (n: number) => defineBehaviour({
+      id: `test.substeps${n}`,
+      doc: 'test: requests substeps',
+      params: {},
+      create() {
+        return {
+          update(ctx): BehaviourStatus {
+            ctx.out.minSubsteps = n;
+            return 'running';
+          },
+        };
+      },
+    });
+    const w = await createRealWorld({ seed: 1 });
+    w.addStatic({ name: 'ground', shape: { kind: 'box', halfExtents: [50, 1, 50] }, position: [0, -1, 0], friction: 1 });
+    const a = w.spawnCharacter({ position: [0, 0.95, 0] });
+    a.setPinned('pelvis', true);
+    for (let i = 0; i < 30; i++) w.step(); // settle: no impact boosts in the checks below
+    expect(w.backend.lastSubsteps).toBe(2);
+    const h = a.behaviours.start(request(3), {}, { fadeIn: 0, fadeOut: 0 });
+    const seen: number[] = [];
+    for (let i = 0; i < 20; i++) {
+      w.step();
+      seen.push(w.backend.lastSubsteps);
+    }
+    expect(seen.every((s) => s === 3)).toBe(true);
+    expect(w.timings.substeps).toBe(3);
+    expect(w.timings.requestedSubsteps).toBe(3);
+    h.stop();
+    w.step(); // removed during this update: no request
+    w.step();
+    expect(a.behaviours.layers.length).toBe(0);
+    expect(w.backend.lastSubsteps).toBe(2);
+    expect(w.timings.requestedSubsteps).toBe(0);
+
+    const b = w.spawnCharacter({ position: [2, 0.95, 0] });
+    b.setPinned('pelvis', true);
+    for (let i = 0; i < 30; i++) w.step();
+    expect(w.backend.lastSubsteps).toBe(2);
+    a.behaviours.start(request(3), {}, { fadeIn: 0 });
+    b.behaviours.start(request(5), {}, { fadeIn: 0 });
+    for (let i = 0; i < 10; i++) {
+      w.step();
+      expect(w.backend.lastSubsteps).toBe(5);
+    }
     w.dispose();
   });
 });

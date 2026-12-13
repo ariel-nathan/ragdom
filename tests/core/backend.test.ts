@@ -367,4 +367,58 @@ describe('jolt backend: queries and stepping', () => {
     expect(b.lastSubsteps).toBe(3);
     b.dispose();
   });
+
+  it('requestSubsteps raises the base for the next step only; largest call wins; a boost applies on top as a max', async () => {
+    const b = await createJoltBackend({ substeps: 2 });
+    const seen: number[] = [];
+    const stepOnce = (): void => {
+      b.step(FIXED_DT);
+      seen.push(b.lastSubsteps);
+    };
+    b.requestSubsteps!(3);
+    stepOnce(); // 3
+    stepOnce(); // back to 2
+    b.requestSubsteps!(5);
+    b.requestSubsteps!(4);
+    stepOnce(); // 5
+    b.requestSubsteps!(1);
+    stepOnce(); // below base: 2
+    b.requestSubsteps!(NaN);
+    b.requestSubsteps!(-4);
+    stepOnce(); // ignored: 2
+    b.boostSubsteps(8, 2);
+    b.requestSubsteps!(3);
+    stepOnce(); // boost wins: 8
+    b.requestSubsteps!(12);
+    stepOnce(); // request wins: 12
+    stepOnce(); // nothing left: 2
+    expect(seen).toEqual([3, 2, 5, 2, 2, 8, 12, 2]);
+    b.dispose();
+  });
+
+  it('velocity iterations: base from options, setVelocityIterations at runtime, requestVelocityIterations for one step (max)', async () => {
+    const b = await createJoltBackend({ substeps: 2, velocityIterations: 12 });
+    const seen: number[] = [];
+    const stepOnce = (): void => {
+      b.step(FIXED_DT);
+      seen.push(b.lastVelocityIterations!);
+    };
+    stepOnce(); // 12
+    b.requestVelocityIterations!(30);
+    b.requestVelocityIterations!(25);
+    stepOnce(); // 30
+    stepOnce(); // 12
+    b.requestVelocityIterations!(5);
+    stepOnce(); // below base: 12
+    b.setVelocityIterations!(40);
+    stepOnce(); // 40
+    b.setVelocityIterations!(0); // ignored
+    b.requestVelocityIterations!(NaN);
+    stepOnce(); // 40
+    b.boostSubsteps(8, 1);
+    stepOnce(); // a boost leaves velocity iterations alone: 40
+    expect(b.lastSubsteps).toBe(8);
+    expect(seen).toEqual([12, 30, 12, 12, 40, 40, 40]);
+    b.dispose();
+  });
 });
