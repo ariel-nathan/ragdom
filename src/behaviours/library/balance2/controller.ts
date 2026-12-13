@@ -63,6 +63,7 @@ export const BALANCE_B_TUNING = {
   swingTravelA: 0.16, swingTravelB: 0.86, swingPeak: 0.42,
   liftHip: 2, liftKnee: 0.4,
   eventDelay: 0.1, eventActive: 0.06,
+  hopelessDist: 0.4, failLegRamp: 0.15, fallQuiet: 0.66, eventActiveMax: 0.09,
 };
 
 export interface StepRequest {
@@ -505,7 +506,9 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       const hv2 = footVel[3 * k]! * footVel[3 * k]! + footVel[3 * k + 2]! * footVel[3 * k + 2]!;
       activeF[k] = touching[k] === 0 || hv2 > 0.01 ? activeF[k]! + 1 : 0;
       if (stepOpen[k] === 1) {
-        if (touching[k] === 1 && !swinging) {
+        // closed when the foot is down and still, as the judge ends a step (a foot that touches and keeps
+        // sliding or flickering is still the same step)
+        if (touching[k] === 1 && !swinging && hv2 < 0.01) {
           stepOpen[k] = 0;
           ctx.emit('footDown', { foot: k === 0 ? 'l' : 'r', x: footPos[3 * k]!, z: footPos[3 * k + 2]! });
         }
@@ -514,8 +517,14 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       // a planned swing is announced eventDelay s after its start (the judge accepts a lift up to 0.1 s before
       // the event), so the early replanning, where the target moves fastest, is already in the announced point
       // (sooner when the foot was already sliding before its swing: the judge's lift-off is the start of that)
+      // once the body is going down (after balanceLost, pelvis low) foot motion is the fall, not stepping
+      const falling = v.mode === MODE_FAIL && P[1]! - v.groundY < BALANCE_B_TUNING.fallQuiet * standPelvisH;
+      if (falling) continue;
       const planned = swinging && !v.air && (v.swingT >= BALANCE_B_TUNING.eventDelay || activeF[k]! * ctx.dt >= BALANCE_B_TUNING.eventActive);
-      if (planned || ((!swinging || v.air) && touchOff[k]! >= 2 && clearance[k]! > 0.01)) {
+      // an unplanned lift is announced only while the judge can still match it to the start of the foot's
+      // motion (a later event would be a phantom on top of the unreported lift)
+      const unplanned = (!swinging || v.air) && touchOff[k]! >= 2 && clearance[k]! > 0.01 && activeF[k]! * ctx.dt <= BALANCE_B_TUNING.eventActiveMax;
+      if (planned || unplanned) {
         stepOpen[k] = 1;
         if (planned) { announced[0] = swingTarget[0]!; announced[1] = swingTarget[2]!; }
         const x = planned ? swingTarget[0]! : footPos[3 * k]!, z = planned ? swingTarget[2]! : footPos[3 * k + 2]!;
@@ -557,7 +566,14 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       const d = Math.sqrt(dx * dx + dz * dz);
       if (d < dMin) dMin = d;
     }
-    if (dMin > params.giveUpDistance * (0.7 + 0.3 * w)) startFail(ctx, 'captureUnreachable');
+    if (dMin > params.giveUpDistance * (0.7 + 0.3 * w)) { startFail(ctx, 'captureUnreachable'); return; }
+    // Hopeless from the start: standing on both feet, the capture point is already further from the middle of
+    // the stance than any single recovery step can reach. A doomed swing would only produce an early, short,
+    // wrongly announced step and a kicked-up trailing foot; fall now, feet on the ground.
+    if (v.mode === MODE_STAND && stance[0] === 1 && stance[1] === 1 && contact[0] === 1 && contact[1] === 1) {
+      const mx = xi[0]! - 0.5 * (footPos[0]! + footPos[3]!), mz = xi[1]! - 0.5 * (footPos[2]! + footPos[5]!);
+      if (Math.sqrt(mx * mx + mz * mz) > BALANCE_B_TUNING.hopelessDist * (0.7 + 0.3 * w)) startFail(ctx, 'captureUnreachable');
+    }
   }
 
   // ---- mode logic --------------------------------------------------------------------
@@ -1191,13 +1207,16 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     const out = ctx.out;
     v.failT += ctx.dt;
     const a = smooth01(v.failT / params.failRampTime);
+    // legs let go sooner (a held leg pose turns the body into a plank that tips over a foot edge and kicks the
+    // other foot up); the trunk keeps the slower ramp
+    const aLeg = smooth01(v.failT / Math.min(params.failRampTime, BALANCE_B_TUNING.failLegRamp));
     for (let j = 0; j < J; j++) {
       const r = rig.jointRegion[j];
       if (r !== 'leg_l' && r !== 'leg_r' && r !== 'spine') continue;
       const o = 4 * j;
       out.pose[o] = failPose[o]!; out.pose[o + 1] = failPose[o + 1]!; out.pose[o + 2] = failPose[o + 2]!; out.pose[o + 3] = failPose[o + 3]!;
       out.poseWeight[j] = 1;
-      out.tone[j] = failTone0[j]! + (params.failTone - failTone0[j]!) * a;
+      out.tone[j] = failTone0[j]! + (params.failTone - failTone0[j]!) * (r === 'spine' ? a : aLeg);
       out.toneWeight[j] = 1;
       out.dampingRatio[j] = 1.2;
     }
