@@ -17,7 +17,7 @@ import type { Behaviour, BehaviourContext, BehaviourStatus } from '../../types.j
 import { TONE_MAX } from '../../types.js';
 import { createBodyKinematics, createJointTorques } from './dynamics.js';
 import {
-  clampToRectA, convexHull, descentStepV, hullOfRects, makeRect, minJerk, minJerkAcc, minJerkVel, polygonClampA, polygonDistanceA, smooth01, wrapPi,
+  clampToRectA, convexHull, descentStepV, descentTime, hullOfRects, makeRect, minJerk, minJerkAcc, minJerkVel, polygonClampA, polygonDistanceA, smooth01, wrapPi,
   type Rect,
 } from './geometry.js';
 import type { BALANCE_B_PARAMS } from './params.js';
@@ -277,7 +277,7 @@ export const BALANCE_B_TUNING = {
   // dhSwing: the swing's duration includes the time the body needs to come down to the target's ground
   // (descTime, stand-in 2*sqrt(dh/descA) until the execution side's descent-time model lands); the planner's
   // touchdown time during the swing follows it
-  dhSwing: 0, dhDead: 0.02,
+  dhSwing: 0, dhDead: 0.02, dhModel: 0,
   ikReach: 0, ikReachTol: 0.05, ikGate: 0, ikGateRes: 0.3,
   // not capturable (plan.notCapturable): plan the step with the accurate reach table (REACH_TABLE_ACC)
   // (ncScale: on that table; at push 100 the falling body lands its first step at about half the accurate reach)
@@ -293,7 +293,8 @@ export const BALANCE_B_TUNING = {
   // planner capturability test: longest step sequence (0 = off); see planner.ts and BalanceBDebug.notCapturable
   // capMargin (m): notCapturable only beyond this residual (push 60-75 recoveries miss by <= 1.1 m in the model, falls at
   // push 75-100 by >= 1.8 m: the residual grows exponentially once the sequence falls behind)
-  capSteps: 3, capMargin: 1.4,
+  // capBack: the capturability simulation's later steps land at most capBack m behind the previous foot (0 = off)
+  capSteps: 3, capMargin: 1.4, capBack: 0,
   // friction governor on the swing clock (swingRate): on/off, usable friction, swing leg mass (kg), slowest rate, rate slew per frame
   fricGov: 0, fricMu: 0.7, fricMass: 6, fricRateMin: 0.5, fricSlew: 0.15,
   // physics substeps / solver velocity iterations requested for the step after each update
@@ -798,7 +799,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     // tdModel 1: touchdown model before and during the swing, 2: only during the swing
     const TD = RM && (BALANCE_B_TUNING.tdModel === 1 || (BALANCE_B_TUNING.tdModel === 2 && inSwing));
     const Tsw = inSwing ? v.swingDur : T;
-    planIn.Tswing = RM ? Tsw : 0; planIn.reachScale = BALANCE_B_TUNING.reachScale; planIn.reachBack = BALANCE_B_TUNING.reachBack; planIn.reachTable = BALANCE_B_TUNING.reachTable; planIn.crossMax = inSwing && v.cross === 0 ? 0 : BALANCE_B_TUNING.crossMax;
+    planIn.Tswing = RM ? Tsw : 0; planIn.reachScale = BALANCE_B_TUNING.reachScale; planIn.reachBack = BALANCE_B_TUNING.reachBack; planIn.capBack = BALANCE_B_TUNING.capBack; planIn.backLim = 0; planIn.reachTable = BALANCE_B_TUNING.reachTable; planIn.crossMax = inSwing && v.cross === 0 ? 0 : BALANCE_B_TUNING.crossMax;
     if (inSwing) { planIn.wx = swingStart[0]!; planIn.wz = swingStart[2]!; } else { planIn.wx = footPos[3 * sw]!; planIn.wz = footPos[3 * sw + 2]!; }
     // touchdown lead: the foot meets level ground about tdLead before the commanded end; ground falling away under the
     // target (downhill, a step down) meets it later: tdDropK s per m of drop below the stance foot's ground
@@ -990,7 +991,11 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   function descTime(dh: number): number {
     const a = BALANCE_B_TUNING.descA;
     // (dhDead: a drop within the ground-height measurement noise does not count)
-    return a > 0 && dh > BALANCE_B_TUNING.dhDead ? 2 * Math.sqrt(dh / a) : 0;
+    if (!(a > 0 && dh > BALANCE_B_TUNING.dhDead)) return 0;
+    // dhModel 1: the execution side's descent-time model (time of the command from rest at the measured pelvis; parked
+    // until its profile is final: the caller still passes the ground drop, not the reach drop)
+    if (BALANCE_B_TUNING.dhModel > 0) { const t = descentTime(P[1]!, NaN, 0, dh, a, BALANCE_B_TUNING.descRef, v.dt, 1); return Number.isFinite(t) ? t : 1; }
+    return 2 * Math.sqrt(dh / a);
   }
 
   /**
