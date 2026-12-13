@@ -172,7 +172,7 @@ export async function runLanding(t: LandTask): Promise<LandResult> {
           lim[3] = Math.min(lim[3]!, 50 - ankle); lim[4] = Math.min(lim[4]!, ankle + 25);
           if (trace) {
             const cc = f.cornerClearance!;
-            console.log(`${(tm - liftT).toFixed(3)} ph ${d.swingPhase.toFixed(2)} sole ${f.position[0]!.toFixed(3)},${f.position[1]!.toFixed(3)},${f.position[2]!.toFixed(3)} ref ${d.swingRef[0]!.toFixed(3)},${d.swingRef[1]!.toFixed(3)},${d.swingRef[2]!.toFixed(3)} v ${hv.toFixed(2)} T${touching ? 1 : 0} toe ${Math.min(cc[0]!, cc[1]!).toFixed(3)} heel ${Math.min(cc[2]!, cc[3]!).toFixed(3)} hip ${hip.toFixed(0)} knee ${knee.toFixed(0)} ank ${ankle.toFixed(0)} sat ${sat.map((x) => x).join(',')} ik ${Array.from(d.swingIk).map((x) => x.toFixed(2)).join(',')} pelY ${st[pv * STATE_STRIDE + 1]!.toFixed(3)}`);
+            console.log(`${(tm - liftT).toFixed(3)} ph ${d.swingPhase.toFixed(2)} sole ${f.position[0]!.toFixed(3)},${f.position[1]!.toFixed(3)},${f.position[2]!.toFixed(3)} ref ${d.swingRef[0]!.toFixed(3)},${d.swingRef[1]!.toFixed(3)},${d.swingRef[2]!.toFixed(3)} v ${hv.toFixed(2)} T${touching ? 1 : 0} toe ${Math.min(cc[0]!, cc[1]!).toFixed(3)} heel ${Math.min(cc[2]!, cc[3]!).toFixed(3)} hip ${hip.toFixed(0)} knee ${knee.toFixed(0)} ank ${ankle.toFixed(0)} sat ${sat.map((x) => x).join(',')} ik ${Array.from(d.swingIk).map((x) => x.toFixed(2)).join(',')} pelY ${st[pv * STATE_STRIDE + 1]!.toFixed(3)} pc ${d.pelvisCmd[1]!.toFixed(3)} tgt ${d.swingTarget[1]!.toFixed(3)}`);
           }
           drop = Math.max(drop, pelvisY0 - st[pv * STATE_STRIDE + 1]!);
           tiltMax = Math.max(tiltMax, s.tilt);

@@ -68,6 +68,7 @@ export const BALANCE_B_TUNING = {
   liftHip: 2, liftKnee: 0.4,
   eventDelay: 0.1, eventActive: 0.06,
   hopelessDist: 0.4, hopelessSpeed: 1.8, toeLift: 0, toeLiftMax: 0.06,
+  toeRef: 0, toeRefMax: 0.6, swingPelvisLead: 0,
 };
 
 
@@ -174,6 +175,9 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   const footHZ = fshape.kind === 'box' ? fshape.halfExtents[2] : 0.13;
   const restSoleY = rig.partRestPosition[3 * rig.footL + 1]! - (fshape.kind === 'box' ? fshape.halfExtents[1] : 0);
   const standPelvisH = rig.partRestPosition[3 * pelvis + 1]! - restSoleY;
+  const ankleDef = rig.def.parts[rig.footL]!.joint;
+  /** Largest ankle dorsiflexion (rad; the swing1 limit toward toes-up). */
+  const ANKLE_DORSI = ankleDef && ankleDef.type === 'swingTwist' ? -ankleDef.swing1.range[0] * Math.PI / 180 : 25 * Math.PI / 180;
   const legSpan = (knee: number): number => Math.sqrt(L1 * L1 + L2 * L2 + 2 * L1 * L2 * Math.cos(knee));
 
   // ---- state -------------------------------------------------------------------------
@@ -218,6 +222,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   const xi = new Float64Array(2), xiRef = new Float64Array(2), copDes = new Float64Array(2);
   const swingStart = new Float64Array(3), swingTarget = new Float64Array(3), swingNormal = Float64Array.of(0, 1, 0);
   const swingRef = new Float64Array(3), swingCmd = new Float64Array(3), swingAcc = new Float64Array(3);
+  const pSw = new Float64Array(3);
   const pelvisCmd = new Float64Array(3), Qdes = Float64Array.of(0, 0, 0, 1);
   const announced = new Float64Array(2);
   const pelvisVy = new Float64Array(1);
@@ -1223,19 +1228,49 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         fwd[0] = fx; fwd[1] = pitch; fwd[2] = fz;
         footRotation(nrm, 0, fwd, 0, mat, footQ, 0);
         kneeDir[0] = fx; kneeDir[1] = 0; kneeDir[2] = fz;
+        // The swing height is meant for the LOWEST point of the sole. When the knee is bent more than the ankle can
+        // dorsiflex (25 deg: lifting the foot, the pelvis lowered for reach, backward steps) the foot cannot stay flat
+        // and pitches toe-down about its limit: the toe then hangs below the sole centre and strikes the ground early.
+        // Command the pitch the ankle can actually reach and raise the sole centre so that the toe follows the planned
+        // clearance (feed-forward from the IK, two passes since the higher target bends the knee a little more).
+        // the pose targets are joint angles: solved from where the pelvis will be when the drives have followed
+        // (a pushed body carries the foot along by its velocity times the drive lag otherwise)
+        const pl = BALANCE_B_TUNING.swingPelvisLead;
+        pSw[0] = P[0]! + vel[0]! * pl; pSw[1] = P[1]!; pSw[2] = P[2]! + vel[2]! * pl;
+        if (!v.air && BALANCE_B_TUNING.toeRef > 0 && v.swingHold === 0) {
+          let phi = 0;
+          const lx = Math.cos(yaw), lz = -Math.sin(yaw); // the foot's left axis: toe-down rotation axis
+          for (let it = 0; it < 2; it++) {
+            ik[k]!.solve(pSw, 0, Q, 0, swingCmd, 0, footQ, 0, kneeDir, 0, out.pose, false);
+            const o = 4 * ik[k]!.ankleJoint;
+            const ex = -ANKLE_DORSI - 2 * Math.atan2(out.pose[o]!, out.pose[o + 3]!);
+            if (ex < 0.005) break;
+            const e = Math.min(ex, BALANCE_B_TUNING.toeRefMax - phi);
+            if (e <= 0) break;
+            phi += e;
+            const hs = Math.sin(e / 2), hc = Math.cos(e / 2);
+            const qx = footQ[0]!, qy = footQ[1]!, qz = footQ[2]!, qw = footQ[3]!;
+            const ax = lx * hs, az = lz * hs; // world-frame rotation (axis, e) applied after footQ
+            footQ[0] = hc * qx + ax * qw + (0 * qz - az * qy);
+            footQ[1] = hc * qy + 0 * qw + (az * qx - ax * qz);
+            footQ[2] = hc * qz + az * qw + (ax * qy - 0 * qx);
+            footQ[3] = hc * qw - (ax * qx + az * qz);
+            swingCmd[1] = swingCmd[1]! + BALANCE_B_TUNING.toeRef * footHZ * (Math.sin(phi) - Math.sin(phi - e));
+          }
+        }
         const hl = BALANCE_B_TUNING.hipLeadExtra;
         if (hl > 0 && s < 1) {
           // the hip drives the whole leg and lags the knee: give it extra lead (solve twice, keep its hip)
           swingPoint(sl + hl / total, hipW);
           swingPoint(sl, solePt);
           hipW[0] = swingCmd[0]! + hipW[0]! - solePt[0]!; hipW[1] = swingCmd[1]! + hipW[1]! - solePt[1]!; hipW[2] = swingCmd[2]! + hipW[2]! - solePt[2]!;
-          ik[k]!.solve(P, 0, Q, 0, hipW, 0, footQ, 0, kneeDir, 0, out.pose);
+          ik[k]!.solve(pSw, 0, Q, 0, hipW, 0, footQ, 0, kneeDir, 0, out.pose);
           const o = 4 * ik[k]!.hipJoint;
           hipQ[0] = out.pose[o]!; hipQ[1] = out.pose[o + 1]!; hipQ[2] = out.pose[o + 2]!; hipQ[3] = out.pose[o + 3]!;
-          ik[k]!.solve(P, 0, Q, 0, swingCmd, 0, footQ, 0, kneeDir, 0, out.pose);
+          ik[k]!.solve(pSw, 0, Q, 0, swingCmd, 0, footQ, 0, kneeDir, 0, out.pose);
           out.pose[o] = hipQ[0]!; out.pose[o + 1] = hipQ[1]!; out.pose[o + 2] = hipQ[2]!; out.pose[o + 3] = hipQ[3]!;
         } else {
-          ik[k]!.solve(P, 0, Q, 0, swingCmd, 0, footQ, 0, kneeDir, 0, out.pose);
+          ik[k]!.solve(pSw, 0, Q, 0, swingCmd, 0, footQ, 0, kneeDir, 0, out.pose);
         }
         const ir = ik[k]!.result, di = debug.swingIk;
         di[0] = ir.shortfall; di[1] = ir.hipCorrection; di[2] = ir.kneeCorrection; di[3] = ir.ankleCorrection;
