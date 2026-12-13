@@ -61,7 +61,7 @@ export const BALANCE_B_TUNING = {
   // reachModel: cap steps to the planner's measured reach (planner.ts REACH_TABLE); tdModel 2: during a swing predict
   // touchdown tdLead s before its commanded end (1: also before lift-off, 0: tdFrac); crossMax > 0 allows crossover
   // footholds (off: the swing path does not route around the stance leg yet)
-  overLat: 0.07, replanTolLon: 0.04, replanTolLat: 0.02, tdFrac: 0.88, reachModel: 1, tdModel: 2, tdLead: 0.05, reachScale: 1, crossMax: 0, loadPenalty: 0.15, evalFeet: 1,
+  overLat: 0.07, replanTolLon: 0.04, replanTolLat: 0.02, tdFrac: 0.88, reachModel: 1, tdModel: 2, tdLead: 0.05, reachScale: 1, reachTable: 0, crossMax: 0, loadPenalty: 0.15, evalFeet: 1,
   settle: 1, settleMargin: 0.04, settleGlide: 0.03, closeLon: 0.28, closeLatMin: 0.12, closeLatMax: 0.4, seqMargin: 0, seqLag: 0.08,
   reachDown: 0.15, reachRate: 0.6, nrmFilter: 0.08, nrmSnap: 0.05, nrmMaxTilt: 0.27, unplT: 0.03, unplClr: 0.01, downQuiet: 3, fallFrac: 0.66,
   lightLoad: 0.2,
@@ -72,6 +72,7 @@ export const BALANCE_B_TUNING = {
   eventDelay: 0.1, eventActive: 0.06,
   hopelessDist: 0.4, hopelessSpeed: 1.8, toeLift: 0, toeLiftMax: 0.06,
   toeRef: 0, toeRefMax: 0.6, swingPelvisLead: 0,
+  durScale: 1, tdGate: 0,
 };
 
 
@@ -214,7 +215,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   const footPos = new Float64Array(6), footVel = new Float64Array(6), footNrm = new Float64Array(6), footFwd = new Float64Array(4);
   const contact = new Uint8Array(2), touching = new Uint8Array(2);
   const groundH = new Float64Array(2);
-  const clearance = new Float64Array(2), ftilt = new Float64Array(2), load = new Float64Array(2);
+  const clearance = new Float64Array(2), cornerLow = new Float64Array(2), ftilt = new Float64Array(2), load = new Float64Array(2);
   const rect: Rect[] = [makeRect(footHX, footHZ), makeRect(footHX, footHZ)];
   const planIn = createStepPlanInput(footHX, footHZ), plan = createStepPlan();
   planIn.minWidth = MIN_WIDTH; planIn.maxWidth = MAX_WIDTH;
@@ -289,6 +290,13 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       } else sNrmAge[k] = 0;
       touching[k] = f.touching ? 1 : 0;
       clearance[k] = Number.isFinite(f.clearance) ? f.clearance : 1;
+      {
+        // lowest sole corner above the ground (the sensor's touching can fire centimetres early on a fast foot)
+        const cc = f.cornerClearance;
+        let lo = clearance[k]!;
+        if (cc) for (let j = 0; j < 4; j++) { const c = cc[j]!; if (c < lo) lo = c; }
+        cornerLow[k] = lo;
+      }
       groundH[k] = Number.isFinite(f.groundHeight) ? f.groundHeight : footPos[3 * k + 1]! - clearance[k]!;
       ftilt[k] = f.tilt;
       load[k] = f.load;
@@ -387,7 +395,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
 
   function stepTime(urg: number): number {
     const u = Math.min(Math.max(Math.max(urg, v.desperation), 0), 1);
-    return params.stepDuration + (params.minStepDuration - params.stepDuration) * u;
+    return (params.stepDuration + (params.minStepDuration - params.stepDuration) * u) * BALANCE_B_TUNING.durScale;
   }
 
   function urgency(): number {
@@ -411,7 +419,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     // tdModel 1: touchdown model before and during the swing, 2: only during the swing
     const TD = RM && (BALANCE_B_TUNING.tdModel === 1 || (BALANCE_B_TUNING.tdModel === 2 && inSwing));
     const Tsw = inSwing ? v.swingDur : T;
-    planIn.Tswing = RM ? Tsw : 0; planIn.reachScale = BALANCE_B_TUNING.reachScale; planIn.crossMax = BALANCE_B_TUNING.crossMax;
+    planIn.Tswing = RM ? Tsw : 0; planIn.reachScale = BALANCE_B_TUNING.reachScale; planIn.reachTable = BALANCE_B_TUNING.reachTable; planIn.crossMax = BALANCE_B_TUNING.crossMax;
     if (inSwing) { planIn.wx = swingStart[0]!; planIn.wz = swingStart[2]!; } else { planIn.wx = footPos[3 * sw]!; planIn.wz = footPos[3 * sw + 2]!; }
     const Ttd = !TD ? T : inSwing ? Math.max(0.03, touchdownTime(v.swingDur, BALANCE_B_TUNING.tdLead) - v.swingT) : touchdownTime(T, BALANCE_B_TUNING.tdLead);
     planIn.omega = v.omega; planIn.T = Ttd; planIn.hfx = hfx(); planIn.hfz = hfz(); planIn.side = sw === 0 ? 1 : -1;
@@ -466,7 +474,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
    * Leaves the winner in cand, v.pickFoot and v.pickT.
    */
   function pickStep(): void {
-    const T0 = stepTime(urgency()), T1 = params.minStepDuration;
+    const T0 = stepTime(urgency()), T1 = params.minStepDuration * BALANCE_B_TUNING.durScale;
     let best = Infinity;
     v.pickFoot = -1;
     for (let k = 0; k < 2; k++) {
@@ -886,7 +894,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     if (contact[sw] === 0 || clearance[sw]! > 0.025) v.lifted = true;
     const ex = footPos[3 * sw]! - swingTarget[0]!, ez = footPos[3 * sw + 2]! - swingTarget[2]!;
     const near = ex * ex + ez * ez < 0.04 * 0.04;
-    const down = touching[sw] === 1 || (contact[sw] === 1 && s > 0.85);
+    const gate = BALANCE_B_TUNING.tdGate <= 0 || cornerLow[sw]! <= BALANCE_B_TUNING.tdGate;
+    const down = gate && (touching[sw] === 1 || (contact[sw] === 1 && s > 0.85));
     if (!v.air && down && ((v.lifted && (s > BALANCE_B_TUNING.landAt || (s > 0.4 && near && v.swingT > 0.17))) || s > 1.1)) { touchdown(ctx); return; }
     if (s > 1.6 && !v.air) touchdown(ctx);
     if (v.air && s > 2.5) touchdown(ctx);

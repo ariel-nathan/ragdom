@@ -61,8 +61,9 @@ export interface StepPlanInput {
   wz: number;
   /** Commanded swing duration (s) for the reach model; 0 disables the reach model. */
   Tswing: number;
-  /** Scale on the reach model. */
+  /** Scale on the reach model, and which table: 0 REACH_TABLE (toe-strike swing), 1 REACH_TABLE_ACC (accurate swing). */
   reachScale: number;
+  reachTable: number;
   /**
    * Crossover: when the capture point needs the foot at least crossNeed beyond the stance foot's line on the
    * stance side (lateral offset below −crossNeed), the swing foot may cross in front of the stance foot, landing up
@@ -103,7 +104,7 @@ export function createStepPlanInput(hx: number, hz: number): StepPlanInput {
   return {
     stance: makeRect(hx, hz), sx: 0.5, sz: 0.5, xix: 0.5, xiz: 0.5, omega: 3.2, T: 0.36, hfx: 0.5, hfz: 0.5, side: 1,
     speed: 0.5, weakness: 1.5, copMargin: 0.02, predMargin: 0.035, tdFrac: 0.88, delay: 1 / 60, overshoot: 0.02, overLat: 0.07,
-    wx: 0.5, wz: 0.5, Tswing: 0, reachScale: 1, crossMax: 0, crossNeed: 0.05, crossLon: 0.2, minWidth: 0.14, maxWidth: 0.7, maxStepLength: 0.75,
+    wx: 0.5, wz: 0.5, Tswing: 0, reachScale: 1, reachTable: 0, crossMax: 0, crossNeed: 0.05, crossLon: 0.2, minWidth: 0.14, maxWidth: 0.7, maxStepLength: 0.75,
   };
 }
 
@@ -177,7 +178,7 @@ function place(p: StepPlanInput, out: StepPlan, dx: number, dz: number, cross: b
   if (p.Tswing > 0) {
     const wx = out.x - p.wx, wz = out.z - p.wz, wl = Math.sqrt(wx * wx + wz * wz);
     if (wl > 1e-6) {
-      const rl = p.reachScale * reachLimit((wx * lx + wz * lz) * sg, wx * fx + wz * fz, p.Tswing, p.weakness);
+      const rl = p.reachScale * reachLimit((wx * lx + wz * lz) * sg, wx * fx + wz * fz, p.Tswing, p.weakness, p.reachTable);
       if (wl > rl) {
         out.x = p.wx + wx * rl / wl; out.z = p.wz + wz * rl / wl;
         // never cross: keep the minimum width beside the stance foot
@@ -212,18 +213,33 @@ export const REACH_TABLE = Float64Array.of(
   0.6, 0.6, 0.6, // backward
 );
 
-export function reachLimit(latOut: number, lon: number, T: number, weakness: number): number {
+/**
+ * Reach model for the accurate swing (toeRef, swingPelvisLead, swingOuter 1.2, swingPeak 0.55): the longest commanded
+ * step that lands within 5 cm and 40 ms of the plan in every state of the landing map (landmap.ts, push45 and push60,
+ * seed 1), by direction (rows as REACH_TABLE) and duration REACH_T_ACC.
+ */
+export const REACH_T_ACC = Float64Array.of(0.2, 0.23, 0.27, 0.31);
+export const REACH_TABLE_ACC = Float64Array.of(
+  0.3, 0.4, 0.5, 0.5, // forward
+  0.4, 0.4, 0.5, 0.5, // forward-outward
+  0.3, 0.4, 0.5, 0.5, // outward
+  0.2, 0.3, 0.4, 0.4, // backward-outward
+  0.2, 0.3, 0.4, 0.4, // backward
+);
+
+export function reachLimit(latOut: number, lon: number, T: number, weakness: number, table = 0): number {
+  const tab = table === 1 ? REACH_TABLE_ACC : REACH_TABLE, ts = table === 1 ? REACH_T_ACC : REACH_T;
   // direction: inward steps (latOut < 0) use the forward/backward rows
   const ang = Math.atan2(Math.max(0, latOut), lon) * 180 / Math.PI;
   let i = 0;
   while (i < REACH_DIRS.length - 2 && ang > REACH_DIRS[i + 1]!) i++;
   const a = Math.min(Math.max((ang - REACH_DIRS[i]!) / (REACH_DIRS[i + 1]! - REACH_DIRS[i]!), 0), 1);
   let j = 0;
-  while (j < REACH_T.length - 2 && T > REACH_T[j + 1]!) j++;
-  const b = Math.min(Math.max((T - REACH_T[j]!) / (REACH_T[j + 1]! - REACH_T[j]!), 0), 1);
-  const n = REACH_T.length;
-  const r0 = REACH_TABLE[i * n + j]! + (REACH_TABLE[i * n + j + 1]! - REACH_TABLE[i * n + j]!) * b;
-  const r1 = REACH_TABLE[(i + 1) * n + j]! + (REACH_TABLE[(i + 1) * n + j + 1]! - REACH_TABLE[(i + 1) * n + j]!) * b;
+  while (j < ts.length - 2 && T > ts[j + 1]!) j++;
+  const b = Math.min(Math.max((T - ts[j]!) / (ts[j + 1]! - ts[j]!), 0), 1);
+  const n = ts.length;
+  const r0 = tab[i * n + j]! + (tab[i * n + j + 1]! - tab[i * n + j]!) * b;
+  const r1 = tab[(i + 1) * n + j]! + (tab[(i + 1) * n + j + 1]! - tab[(i + 1) * n + j]!) * b;
   return (r0 + (r1 - r0) * a) * (0.6 + 0.4 * weakness);
 }
 
