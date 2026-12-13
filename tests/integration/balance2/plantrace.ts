@@ -5,6 +5,7 @@
  * Lines: LIFT (swing starts: foot, ξ, planning ξ, target, duration), LAND (touchdown: sole, target, error,
  * ξ, stability margin of the sensor frame), events, verdict.
  */
+import './tune.js';
 import { officialNames, runOfficial } from './official.js';
 
 const args = process.argv.slice(2);
