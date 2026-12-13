@@ -81,7 +81,7 @@ export const BALANCE_B_TUNING = {
   // swingPeak) with durations scaled by durScale and floored at durFloor; faster steps (support must arrive within
   // about 0.3 s: the stance leg cannot buy time) keep the plain timing and fastPeak/fastOuter; closing steps
   // (closePlain) always use the plain swing. tdGate > 0: touchdown only with the lowest sole corner that close.
-  durScale: 0.75, durFloor: 0.24, tdGate: 0, accSpeed: 0.8, fastPeak: 0.42, fastOuter: 0.6, closePlain: 1,
+  durScale: 0.75, durFloor: 0.24, tdGate: 0, accSpeed: 0.8, fastPeak: 0.42, fastOuter: 0.6, closePlain: 1, durSpeedMin: 0,
 };
 
 
@@ -417,7 +417,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   function stepTime(urg: number): number {
     const u = Math.min(Math.max(Math.max(urg, v.desperation), 0), 1);
     const t = params.stepDuration + (params.minStepDuration - params.stepDuration) * u;
-    return accRegime() ? Math.max(BALANCE_B_TUNING.durFloor, t * BALANCE_B_TUNING.durScale) : t;
+    return accRegime() && v.speed >= BALANCE_B_TUNING.durSpeedMin ? Math.max(BALANCE_B_TUNING.durFloor, t * BALANCE_B_TUNING.durScale) : t;
   }
 
   function urgency(): number {
@@ -496,7 +496,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
    * Leaves the winner in cand, v.pickFoot and v.pickT.
    */
   function pickStep(): void {
-    const T0 = stepTime(urgency()), T1 = accRegime() ? Math.max(BALANCE_B_TUNING.durFloor, params.minStepDuration * BALANCE_B_TUNING.durScale) : params.minStepDuration;
+    const T0 = stepTime(urgency()), T1 = accRegime() && v.speed >= BALANCE_B_TUNING.durSpeedMin ? Math.max(BALANCE_B_TUNING.durFloor, params.minStepDuration * BALANCE_B_TUNING.durScale) : params.minStepDuration;
     let best = Infinity;
     v.pickFoot = -1;
     for (let k = 0; k < 2; k++) {
@@ -520,7 +520,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     v.refHold = false;
     v.swingSide = sw;
     v.swingDur = T;
-    v.accSw = accRegime() && !(closing && BALANCE_B_TUNING.closePlain > 0) ? 1 : 0;
+    // requested (voluntary) steps and closing steps keep the plain swing: it meets the requested duration (S1)
+    v.accSw = accRegime() && !((closing || voluntary) && BALANCE_B_TUNING.closePlain > 0) ? 1 : 0;
     v.closing = closing;
     v.voluntary = voluntary;
     v.lifted = false;
