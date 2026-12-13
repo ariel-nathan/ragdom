@@ -73,6 +73,11 @@ export class GroundLoadEstimator {
   private hasPrev = false;
   private readonly prevVel: Float64Array;
   private readonly prevH: Float64Array;
+  /** Per part: asleep after the previous update (externals flag 4). */
+  private readonly prevAsleep: Uint8Array;
+  private readonly onset: Uint8Array;
+  /** Per part: velocity used for this update (the state's, or the previous one on a sleep-onset step). */
+  private readonly useVel: Float64Array;
   private readonly prevLc = new Float64Array(3);
   // per-update scratch
   private readonly curH: Float64Array;
@@ -167,6 +172,9 @@ export class GroundLoadEstimator {
     this.ext = new Float32Array(EXT * P);
     this.prevVel = new Float64Array(3 * P);
     this.prevH = new Float64Array(3 * P);
+    this.prevAsleep = new Uint8Array(P);
+    this.onset = new Uint8Array(P);
+    this.useVel = new Float64Array(3 * P);
     this.curH = new Float64Array(3 * P);
     this.kinJ = new Float64Array(3 * P);
     this.kinL = new Float64Array(3 * P);
@@ -209,6 +217,20 @@ export class GroundLoadEstimator {
       }
     }
     if (!hist) closable = false;
+    // Sleep onset: the engine zeroed the velocities of the bodies it put to sleep at the end of
+    // the step, so the step's Δv / ΔH would read that as a large impulse (one-frame CoP spike of
+    // several cm on a character coming to rest). For a part that fell asleep during this step,
+    // use its previous velocity / angular momentum as the end-of-step value (Δ = 0: it was at
+    // rest to within the sleep threshold). Asleep for longer: the state's zero velocities are real.
+    const uv = this.useVel;
+    for (let p = 0; p < P; p++) {
+      const o = p * STATE_STRIDE, k = 3 * p;
+      const asleep = hasExt && (ext[EXT * p + 11]! & 4) !== 0 ? 1 : 0;
+      const onset = asleep === 1 && this.prevAsleep[p] === 0 && hist;
+      this.prevAsleep[p] = asleep;
+      if (onset) { uv[k] = this.prevVel[k]!; uv[k + 1] = this.prevVel[k + 1]!; uv[k + 2] = this.prevVel[k + 2]!; this.onset[p] = 1; }
+      else { uv[k] = st[o + 7]!; uv[k + 1] = st[o + 8]!; uv[k + 2] = st[o + 9]!; this.onset[p] = 0; }
+    }
 
     // ---- 1. per-part balance, whole-body sums ---------------------------------------------
     const I = this.inertia, H = this.curH, kJ = this.kinJ, kL = this.kinL, eJ = this.extJ, eL = this.extL;
@@ -217,9 +239,13 @@ export class GroundLoadEstimator {
       const o = p * STATE_STRIDE, m = this.mass[p]!, k = 3 * p, e = EXT * p;
       const qx = st[o + 3]!, qy = st[o + 4]!, qz = st[o + 5]!, qw = st[o + 6]!;
       // H = R diag(I) Rᵀ ω
-      rot(-qx, -qy, -qz, qw, st[o + 10]!, st[o + 11]!, st[o + 12]!, H, k);
-      rot(qx, qy, qz, qw, I[k]! * H[k]!, I[k + 1]! * H[k + 1]!, I[k + 2]! * H[k + 2]!, H, k);
-      const vx = st[o + 7]!, vy = st[o + 8]!, vz = st[o + 9]!;
+      if (this.onset[p] === 1) {
+        H[k] = this.prevH[k]!; H[k + 1] = this.prevH[k + 1]!; H[k + 2] = this.prevH[k + 2]!;
+      } else {
+        rot(-qx, -qy, -qz, qw, st[o + 10]!, st[o + 11]!, st[o + 12]!, H, k);
+        rot(qx, qy, qz, qw, I[k]! * H[k]!, I[k + 1]! * H[k + 1]!, I[k + 2]! * H[k + 2]!, H, k);
+      }
+      const vx = uv[k]!, vy = uv[k + 1]!, vz = uv[k + 2]!;
       let dvx = 0, dvy = 0, dvz = 0, dhx = 0, dhy = 0, dhz = 0;
       let mvx = vx, mvy = vy, mvz = vz, mhx = H[k]!, mhy = H[k + 1]!, mhz = H[k + 2]!;
       if (hist) {
@@ -255,7 +281,7 @@ export class GroundLoadEstimator {
     for (let p = 0; p < P; p++) {
       const o = p * STATE_STRIDE, m = this.mass[p]!, k = 3 * p;
       const rx = st[o]! - cx, ry = st[o + 1]! - cy, rz = st[o + 2]! - cz;
-      const vx = st[o + 7]!, vy = st[o + 8]!, vz = st[o + 9]!;
+      const vx = uv[k]!, vy = uv[k + 1]!, vz = uv[k + 2]!;
       Lx += m * (ry * vz - rz * vy) + H[k]!;
       Ly += m * (rz * vx - rx * vz) + H[k + 1]!;
       Lz += m * (rx * vy - ry * vx) + H[k + 2]!;
@@ -264,11 +290,31 @@ export class GroundLoadEstimator {
       Xz += rx * eJ[k + 1]! - ry * eJ[k]! + eL[k + 2]!;
     }
     const Ltx = Lx - this.prevLc[0]! - Xx, Lty = Ly - this.prevLc[1]! - Xy, Ltz = Lz - this.prevLc[2]! - Xz;
-    // history for the next update
+    // history for the next update: the ACTUAL end-of-step values (after a sleep onset the zeroed
+    // velocities, so the next update does not see the drop either)
+    let anyOnset = false;
     for (let p = 0; p < P; p++) {
       const o = p * STATE_STRIDE, k = 3 * p;
       this.prevVel[k] = st[o + 7]!; this.prevVel[k + 1] = st[o + 8]!; this.prevVel[k + 2] = st[o + 9]!;
-      this.prevH[k] = H[k]!; this.prevH[k + 1] = H[k + 1]!; this.prevH[k + 2] = H[k + 2]!;
+      if (this.onset[p] === 1) {
+        anyOnset = true;
+        const qx = st[o + 3]!, qy = st[o + 4]!, qz = st[o + 5]!, qw = st[o + 6]!, h = this.prevH;
+        rot(-qx, -qy, -qz, qw, st[o + 10]!, st[o + 11]!, st[o + 12]!, h, k);
+        rot(qx, qy, qz, qw, I[k]! * h[k]!, I[k + 1]! * h[k + 1]!, I[k + 2]! * h[k + 2]!, h, k);
+      } else {
+        this.prevH[k] = H[k]!; this.prevH[k + 1] = H[k + 1]!; this.prevH[k + 2] = H[k + 2]!;
+      }
+    }
+    if (anyOnset) {
+      Lx = 0; Ly = 0; Lz = 0;
+      for (let p = 0; p < P; p++) {
+        const o = p * STATE_STRIDE, m = this.mass[p]!, k = 3 * p, h = this.prevH;
+        const rx = st[o]! - cx, ry = st[o + 1]! - cy, rz = st[o + 2]! - cz;
+        const vx = st[o + 7]!, vy = st[o + 8]!, vz = st[o + 9]!;
+        Lx += m * (ry * vz - rz * vy) + h[k]!;
+        Ly += m * (rz * vx - rx * vz) + h[k + 1]!;
+        Lz += m * (rx * vy - ry * vx) + h[k + 2]!;
+      }
     }
     this.prevLc[0] = Lx; this.prevLc[1] = Ly; this.prevLc[2] = Lz;
     this.hasPrev = true;

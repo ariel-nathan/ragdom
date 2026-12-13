@@ -479,7 +479,10 @@ export async function limpCollapse(seed: number, nudgeAngle: number, nudge = 8, 
   const d: [number, number] = [Math.sin(nudgeAngle), Math.cos(nudgeAngle)];
   const st = partState(c, c.rig.chest);
   c.applyImpulse(c.rig.chest, [d[0] * nudge, 0, d[1] * nudge], [st[0]!, st[1]!, st[2]!]);
-  return finishFall(w, c, `limp seed=${seed} nudge=${(nudgeAngle / DEG).toFixed(0)}°`, heading, null, base, 4);
+  // 5 s: with the physically small passive joint friction (DEFAULT_PASSIVE_FRICTION) a limp body keeps
+  // settling for longer; one run (seed 2, 120°) lands on its side at 1.9 s and rolls prone at 3.1 s, a real
+  // posture change that a 4 s run counted as flicker in its last second.
+  return finishFall(w, c, `limp seed=${seed} nudge=${(nudgeAngle / DEG).toFixed(0)}°`, heading, null, base, 5);
 }
 
 function finishFall(w: World, c: Character, label: string, heading: number, d: [number, number] | null, base: Sample, seconds: number): FallResult {

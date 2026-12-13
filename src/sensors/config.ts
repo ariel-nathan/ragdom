@@ -133,6 +133,18 @@ export const TTI_FREEFALL_MIN_DOWN_ACC = 0.3;
  * back, so it reports Infinity.
  */
 export const TTI_HORIZON = 3;
+/**
+ * Time to impact of a part whose body touches something (toppling, folding, falling down
+ * stairs): the part is still supported and descends with less than g, so the free-fall time
+ * comes too early (a folding limp body: up to 0.3 s early for the head, 0.87 s for the
+ * pelvis). The prediction then uses the part's own measured downward acceleration, smoothed
+ * (TTI_ACC_SMOOTHING per step), clamped to [TTI_SUPPORTED_ACC_MIN·g, g]. The floor keeps an
+ * approaching part from reading "never" while it is momentarily braked. Airborne parts stay
+ * ballistic (g).
+ */
+export const TTI_SUPPORTED_ACC_MIN = 0.7;
+/** EMA weight of the newest raw downward-acceleration sample of a prediction part (per step). */
+export const TTI_ACC_SMOOTHING = 0.15;
 
 // ---- rest ---------------------------------------------------------------------
 

@@ -4,11 +4,26 @@
  */
 import type { ControlFrame } from '../behaviours/types.js';
 
+/**
+ * Default passive joint friction (fraction of each joint's peak torque): 0.1 %, i.e. 0.22 N·m at the
+ * hips and knees, 0.2 at the spine, 0.12 at the ankles, 0.09 at the shoulders, 0.05 at the neck.
+ *
+ * It only acts while a joint's motor is off (tone 0: dead / limp), so it is the tone-0 floor. It must
+ * be physically small against gravity: a limp body has to fold from any posture. The spike value 0.02
+ * (4.4 N·m at hip and knee, 2.4 per ankle, 4.0 at the spine) holds any posture within about 2° of
+ * balance. Once the solver converged (40 velocity iterations) that kept a limp character standing
+ * (pelvis 0.98 m after 5 s), standing after a balancer hand-off, or sitting upright on the ground.
+ * At 0.001 the hip holds about 0.1° against the trunk above it and an ankle about 0.01° against the
+ * whole body. Limp bodies fold from standing, crouch, trunk lean, kneeling, a chair and a ground sit,
+ * and come to rest within 6 s. Below about 0.0005 some are still moving at 6 s.
+ */
+export const DEFAULT_PASSIVE_FRICTION = 0.001;
+
 export interface MuscleOptions {
   /**
    * Passive joint friction torque when the motor is off (tone ~ 0), as a fraction of
    * the joint's peak torque. Applied to every joint once (Jolt only uses it while the
-   * motor is off). Default 0.02 (spike value).
+   * motor is off, so tone scaling would change nothing). Default DEFAULT_PASSIVE_FRICTION (0.001).
    */
   readonly passiveFriction?: number;
   /** Effective tone below which the motor is switched off. Default 1e-3. */
