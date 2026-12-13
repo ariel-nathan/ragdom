@@ -13,6 +13,7 @@ import type { Check, Recording, Scenario, ScenarioContext } from '../../types.js
 import { at, between, markRigRoles, metaAt0, spawnStanding, stepOfTime, stepScript, type StepAction } from '../kit.js';
 import { boxGround, flatTerrain, ledgeGround, roughGround, slopeGround, type Terrain } from '../terrain.js';
 import { analyseRun, lowestAboveSurface, peakPartSpeed, type RunAnalysis } from './judge.js';
+import { holdSpawnPose, spawnOnTerrain } from '../terrainSpawn.js';
 import { phase2Probe } from './probe.js';
 import { applyTune, envTune } from './tuning.js';
 import {
@@ -82,6 +83,8 @@ interface Spec {
   readonly meta: Meta;
   readonly pushes: readonly PushSpec[];
   readonly terrain?: (world: World) => Terrain;
+  /** Spawn level at the highest ground under the feet (a drop onto the lower foot) instead of each foot on its own ground. */
+  readonly dropSpawn?: boolean;
   readonly heading?: number;
   readonly balanceParams?: Readonly<Record<string, number | boolean | string>>;
   /** Largest single impulse (N·s) and its part, for the impulse-aware speed bound (0 = none). */
@@ -106,8 +109,10 @@ function make(spec: Spec): Scenario {
       restoreTune?.(); // a previous run in this worker that never reached evaluate
       restoreTune = applyTune(envTune());
       const terrain = (spec.terrain ?? flatTerrain)(world);
-      const c = spawnStanding(world, { position: terrain.spawnAt(0, 0), heading: spec.heading ?? 0 });
+      // each foot on its own local ground, pelvis level (terrainSpawn.ts); `dropSpawn` keeps the level spawn: the low foot floats and lands
+      const c = spec.dropSpawn ? spawnStanding(world, { position: terrain.spawnAt(0, 0), heading: spec.heading ?? 0 }) : spawnOnTerrain(world, terrain, { heading: spec.heading ?? 0 });
       startBalance(c, spec.balanceParams);
+      holdSpawnPose(c); // above the balance layer: the folded leg is held while the controller settles in
     },
     onStep: stepScript((ctx) => metaAt0({ ...meta, balance: currentBalanceImpl() })(ctx), at(0, markRigRoles), phase2Probe, ...spec.pushes.map(pushAction)),
     evaluate(rec) {
@@ -194,8 +199,9 @@ function outcomeCheck(a: RunAnalysis, fallAllowed: boolean): Check {
 }
 
 /** Judge a disturbance run: outcome, recovery time, steps, stance, motion quality. */
-export function recoveryChecks(a: RunAnalysis, o: { readonly within: number; readonly steps: readonly [number, number]; readonly fallAllowed: boolean; readonly noBalanceLost?: boolean }): Check[] {
+export function recoveryChecks(a: RunAnalysis, o: { readonly within: number; readonly steps: readonly [number, number]; readonly fallAllowed: boolean; readonly noBalanceLost?: boolean; readonly motion?: boolean }): Check[] {
   const out: Check[] = [outcomeCheck(a, o.fallAllowed)];
+  if (Number.isFinite(a.balanceLostAt)) out.push(expectTrue('balanceLost followed by a fall (not a pretext for lift-offs)', !a.balanceLostWithoutFall));
   if (a.outcome === 'fell-unclean' || a.outcome === 'unsettled') return out; // the outcome line says what happened
   if (a.outcome === 'recovered') {
     out.push(
@@ -204,7 +210,7 @@ export function recoveryChecks(a: RunAnalysis, o: { readonly within: number; rea
       expectAtLeast('steps taken (min)', a.stepsContacts, o.steps[0], 'steps'),
       expectAtMost('steps taken (max)', Math.max(a.stepsEvents, a.stepsContacts + a.shuffles), o.steps[1], 'steps'),
       ...stanceChecks(a),
-      ...motionChecks(a),
+      ...(o.motion === false ? [] : motionChecks(a)),
     );
     if (o.noBalanceLost !== false) out.push(expectTrue('no balanceLost although recovered', !Number.isFinite(a.balanceLostAt)));
   } else if (a.outcome === 'fell-clean') {
@@ -421,6 +427,21 @@ export function boxQuiet(): Scenario {
   });
 }
 
+/** The old behaviour on purpose: spawned level at the box height, the right foot floats 10 cm and the character drops onto it (games do this too). */
+export function dropBox(): Scenario {
+  return make({
+    name: 'drop-box',
+    description: `Drop onto uneven footing: spawned level on a ${TERRAIN.boxHeight * 100} cm box edge, so the low foot starts ${TERRAIN.boxHeight * 100} cm in the air and lands; recovered within ${TERRAIN.drop.recoverWithin} s, up to ${TERRAIN.drop.maxSteps} steps, step quality not judged.`,
+    tags: ['terrain', 'box', 'drop'],
+    duration: TERRAIN.drop.recoverWithin + 1,
+    terrain: (w) => boxGround(w, { height: TERRAIN.boxHeight, x: [0.02, 0.6], z: [-0.6, 0.6] }),
+    dropSpawn: true,
+    meta: { p2kind: 'drop', terrain: 'box', dropSpawn: true },
+    pushes: [],
+    judge: (_rec, a) => recoveryChecks(a, { within: TERRAIN.drop.recoverWithin, steps: [0, TERRAIN.drop.maxSteps], fallAllowed: false, motion: false }),
+  });
+}
+
 export function ledgeScenario(): Scenario {
   const L = TERRAIN.ledge;
   const v = directionVector(0);
@@ -562,7 +583,7 @@ export function buildPhase2Scenarios(): Scenario[] {
   for (const dir of CARDINAL_DIRECTIONS) for (const opposite of [false, true]) out.push(doublePushScenario(dir, opposite));
   for (const f of FACINGS) out.push(slopeQuiet(f));
   for (const f of FACINGS) for (const dir of CARDINAL_DIRECTIONS) out.push(slopePush(f, dir));
-  out.push(boxQuiet(), ledgeScenario(), roughQuiet());
+  out.push(boxQuiet(), dropBox(), ledgeScenario(), roughQuiet());
   for (const dir of CARDINAL_DIRECTIONS) out.push(roughPush(dir));
   for (const dir of STRENGTH.directions) for (const J of STRENGTH.impulses) out.push(strengthScenario(STRENGTH.weak, dir, J));
   for (let i = 0; i < RANDOM.count; i++) out.push(randomScenario(i));

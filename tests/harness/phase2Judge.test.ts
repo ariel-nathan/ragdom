@@ -403,6 +403,49 @@ describe('judge: classification of synthetic runs', () => {
     expect(a.duringFall).toEqual({ stepEvents: 1, footDownEvents: 1, liftOffs: 1 });
   });
 
+  describe('fall window from balanceLost', () => {
+    const lost = (t: number) => ({ t, type: 'balanceLost', data: { reason: 'x' } });
+    const rock = (t0: number): Move => ({ foot: 'l', t0, t1: t0 + 0.15, dz: 0.3 });
+
+    it('a lift-off after balanceLost of a real fall is the fall: excluded from the step checks', () => {
+      const rec = withMeta(synth({ fallAt: 2.0, stillAt: 9, moves: [{ foot: 'l', t0: 1.1, t1: 1.3, dz: 0.3 }, { foot: 'l', t0: 1.6, t1: 1.75, dz: 0.3 }], events: [{ t: 1.1, type: 'step', data: { foot: 'l', x: 0.09, z: 0.3, length: 0.3 } }, lost(1.5)] }), { ...META, J: 150 });
+      const a = analyseRun(rec);
+      expect(a.balanceLostWithoutFall).toBe(false);
+      expect(a.unreportedSteps).toBe(0);
+      expect(a.duringFall.liftOffs).toBe(1);
+      expect(recoveryChecks(a, { within: 4.5, steps: [0, 99], fallAllowed: true }).filter((c) => !c.pass)).toEqual([]);
+    });
+
+    it('balanceLost without a fall hides nothing and fails its own check', () => {
+      const rec = withMeta(synth({ stillAt: 9, moves: [rock(1.6)], events: [lost(1.5)] }), { ...META, J: 150 });
+      const a = analyseRun(rec);
+      expect(a.balanceLostWithoutFall).toBe(true);
+      expect(a.unreportedSteps).toBe(1);
+      expect(a.duringFall.liftOffs).toBe(0);
+      expect(recoveryChecks(a, { within: 4.5, steps: [0, 99], fallAllowed: true }).filter((c) => !c.pass).map((c) => c.name)).toContain('balanceLost followed by a fall (not a pretext for lift-offs)');
+    });
+
+    it('a fall later than the window does not count as following balanceLost', () => {
+      const rec = withMeta(synth({ fallAt: 3.5, stillAt: 9, moves: [rock(1.6)], events: [lost(1.5)] }), { ...META, J: 150 });
+      const a = analyseRun(rec);
+      expect(a.balanceLostWithoutFall).toBe(true);
+      expect(a.unreportedSteps).toBe(1);
+    });
+
+    it('a lift-off 0.05 s before balanceLost is still a step', () => {
+      const rec = withMeta(synth({ fallAt: 2.0, stillAt: 9, moves: [rock(1.45)], events: [lost(1.5)] }), { ...META, J: 150 });
+      const a = analyseRun(rec);
+      expect(a.balanceLostWithoutFall).toBe(false);
+      expect(a.unreportedSteps).toBe(1);
+      expect(a.duringFall.liftOffs).toBe(0);
+    });
+
+    it('step events after balanceLost stay counted (phantom when the foot does not move)', () => {
+      const rec = withMeta(synth({ fallAt: 2.0, stillAt: 9, events: [lost(1.5), { t: 1.6, type: 'step', data: { foot: 'r', x: -0.09, z: 0.3, length: 0.3 } }] }), { ...META, J: 150 });
+      expect(analyseRun(rec).phantomSteps).toBe(1);
+    });
+  });
+
   it('loaded slide is measured at the sole: a foot rolling onto its edge does not slide, a sliding foot does', () => {
     const lift: Move = { foot: 'l', t0: 1.0, t1: 1.1, dz: 0 };
     const roll = withMeta(synth({ moves: [lift], stillAt: 2.5, loads: true }), META);

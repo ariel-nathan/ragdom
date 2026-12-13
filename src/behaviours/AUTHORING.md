@@ -240,7 +240,10 @@ can be told apart.
       correction on the measured hand. When the target is on the other arm, that
       arm comes forward to meet the hand. Leg targets: with `cooperate` (default)
       an unloaded leg is drawn toward the hand first (hip, knee, ankle, pose weight
-      `legWeight`); a loaded leg moves only with `legs: true`. `hand: 'auto'`
+      `legWeight`); a loaded leg (foot sensor contact and load) moves only with
+      `legs: true`, and below the knee it is declined at once (`assistNeeded`).
+      Standing on a balance layer, the trunk lean is scaled down as the stability
+      margin shrinks, so the reach does not push the balancer into a step. `hand: 'auto'`
       picks the sensible hand and falls back to the other when the first is
       blocked. Events: `reached`, `unreachable`, `lost`, and `assistNeeded`
       {hand, residual, leg, hipFlexion, kneeFlexion} when the legs are needed but

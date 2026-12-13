@@ -79,6 +79,8 @@ export function bandOf(impulse: number): PushBand {
 export const CLEAN_FALL = {
   minStepsAttempted: 1,
   pelvisFraction: 0.6,
+  /** A fall is real when the pelvis is below `pelvisFraction` within this long (s) of `balanceLost` (data: 0.05-0.38 s over 160 push 100/150 runs). */
+  fallAfterLost: 1.0,
   /** Max joint separation (m), joint limit violation (deg) and part speed (m/s). */
   maxJointSeparation: 0.03,
   maxLimitViolationDeg: 5,
@@ -142,6 +144,8 @@ export const TERRAIN = {
   quiet: { duration: 10, settle: 3, steps: 0, footSlide: 0.02, comDrift: 0.05, peakPartSpeed: 0.3 },
   push: { impulse: 30, recoverWithin: 4, maxSteps: 5 },
   boxHeight: 0.1,
+  /** `drop-box`: spawned level so the low foot floats 10 cm and lands: recovery within `recoverWithin` s, up to `maxSteps` steps. */
+  drop: { recoverWithin: 4, maxSteps: 3 },
   ledge: { impulse: 45, distance: 0.4, drop: 0.15, recoverWithin: 5 },
   rough: { amplitude: 0.03, wavelength: 0.7, push: 30, recoverWithin: 4, maxSteps: 5 },
 } as const;
