@@ -23,7 +23,7 @@ for (const name of officialNames().filter((n) => re.test(n))) {
         const d = ctrl.debug, s = c.sensors, t = (k / 60).toFixed(2);
         if (d.mode === 2 && prevMode !== 2) {
           tgtX = d.swingTarget[0]!; tgtZ = d.swingTarget[2]!; liftT = k / 60; dur0 = d.swingDur;
-          console.log(`${t} LIFT ${d.swingSide === 0 ? 'L' : 'R'}${d.closing ? ' close' : ''} xi ${f(d.xi[0]!)},${f(d.xi[1]!)} xiP ${f(d.xiP[0]!)},${f(d.xiP[1]!)} tgt ${f(tgtX)},${f(tgtZ)} com ${f(s.com[0]!)},${f(s.com[2]!)} v ${f(s.comVel[0]!)},${f(s.comVel[2]!)} desp ${d.desperation.toFixed(2)}`);
+          console.log(`${t} LIFT ${d.swingSide === 0 ? 'L' : 'R'}${d.closing ? ' close' : ''} xi ${f(d.xi[0]!)},${f(d.xi[1]!)} xiP ${f(d.xiP[0]!)},${f(d.xiP[1]!)} tgt ${f(tgtX)},${f(tgtZ)} com ${f(s.com[0]!)},${f(s.com[2]!)} v ${f(s.comVel[0]!)},${f(s.comVel[2]!)} desp ${d.desperation.toFixed(2)} short ${f(d.shortfall)} F ${d.fExt[0]!.toFixed(0)},${d.fExt[1]!.toFixed(0)}`);
         }
         if (d.mode === 1 && prevMode !== 1) console.log(`${t} SHIFT ${d.swingSide === 0 ? 'L' : 'R'}${d.closing ? ' close' : ''}`);
         if (prevMode === 2 && d.mode !== 2) {
