@@ -21,7 +21,7 @@ import {
   type Rect,
 } from './geometry.js';
 import type { BALANCE_B_PARAMS } from './params.js';
-import { createStepPlan, createStepPlanInput, planFoothold } from './planner.js';
+import { createStepPlan, createStepPlanInput, planFoothold, touchdownTime } from './planner.js';
 
 export type BalanceBParams = Readonly<InferParams<typeof BALANCE_B_PARAMS>>;
 
@@ -58,7 +58,7 @@ export const BALANCE_B_TUNING = {
   reanchor: 0.006, followLegs: 0, heightKp: 12000, heightKd: 1500,
   swingOuter: 0.6,
   hipLeadExtra: 0.02,
-  overLat: 0.07, replanTolLon: 0.04, replanTolLat: 0.02, tdFrac: 0.88, loadPenalty: 0.15, evalFeet: 1,
+  overLat: 0.07, replanTolLon: 0.04, replanTolLat: 0.02, tdFrac: 0.88, reachModel: 0, tdLead: 0.05, reachScale: 1, crossMax: 0, loadPenalty: 0.15, evalFeet: 1,
   settle: 1, settleMargin: 0.04, settleGlide: 0.03, closeLon: 0.28, closeLatMin: 0.12, closeLatMax: 0.4, seqMargin: 0, seqLag: 0.08,
   reachDown: 0.15, reachRate: 0.6, nrmFilter: 0.08, nrmSnap: 0.05, nrmMaxTilt: 0.27, unplT: 0.03, unplClr: 0.01, downQuiet: 3, fallFrac: 0.66,
   lightLoad: 0.2,
@@ -70,6 +70,9 @@ export const BALANCE_B_TUNING = {
   hopelessDist: 0.4, hopelessSpeed: 1.8, toeLift: 0, toeLiftMax: 0.06,
 };
 
+// DEVTUNE-BEGIN (temporary dev hook)
+{ const e = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.B2TUNE; if (e) Object.assign(BALANCE_B_TUNING, JSON.parse(e)); }
+// DEVTUNE-END
 
 export interface StepRequest {
   foot: number;
@@ -389,9 +392,17 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     q.cx = r.cx; q.cz = r.cz; q.fx = r.fx; q.fz = r.fz; q.hx = r.hx; q.hz = r.hz;
     planIn.sx = footPos[3 * st]!; planIn.sz = footPos[3 * st + 2]!;
     planIn.xix = xiP[0]!; planIn.xiz = xiP[1]!;
-    planIn.omega = v.omega; planIn.T = T; planIn.hfx = hfx(); planIn.hfz = hfz(); planIn.side = sw === 0 ? 1 : -1;
+    // time to touchdown: during a swing from its commanded duration and the time already swung, otherwise from
+    // T (the touchdown model when reachModel is on, else the tdFrac fraction)
+    const RM = BALANCE_B_TUNING.reachModel > 0;
+    const inSwing = v.mode === MODE_SWING && v.swingSide === sw;
+    const Tsw = inSwing ? v.swingDur : T;
+    planIn.Tswing = RM ? Tsw : 0; planIn.reachScale = BALANCE_B_TUNING.reachScale; planIn.crossMax = BALANCE_B_TUNING.crossMax;
+    if (inSwing) { planIn.wx = swingStart[0]!; planIn.wz = swingStart[2]!; } else { planIn.wx = footPos[3 * sw]!; planIn.wz = footPos[3 * sw + 2]!; }
+    const Ttd = !RM ? T : inSwing ? Math.max(0.03, touchdownTime(v.swingDur, BALANCE_B_TUNING.tdLead) - v.swingT) : touchdownTime(T, BALANCE_B_TUNING.tdLead);
+    planIn.omega = v.omega; planIn.T = Ttd; planIn.hfx = hfx(); planIn.hfz = hfz(); planIn.side = sw === 0 ? 1 : -1;
     planIn.speed = v.speed; planIn.weakness = v.weakness;
-    planIn.copMargin = COP_MARGIN; planIn.predMargin = BALANCE_B_TUNING.predMargin; planIn.tdFrac = BALANCE_B_TUNING.tdFrac;
+    planIn.copMargin = COP_MARGIN; planIn.predMargin = BALANCE_B_TUNING.predMargin; planIn.tdFrac = RM ? 1 : BALANCE_B_TUNING.tdFrac;
     planIn.overshoot = params.stepOvershoot; planIn.overLat = BALANCE_B_TUNING.overLat;
     planIn.maxStepLength = params.maxStepLength;
     planFoothold(planIn, plan);
