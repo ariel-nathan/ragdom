@@ -8,11 +8,11 @@ import type { Vec3 } from '../../../core/types.js';
 import { balanceDef, currentBalanceImpl } from './balanceImpl.js';
 import type { Character, World } from '../../../world/types.js';
 import { expectAtLeast, expectAtMost, expectTrue, sanityChecks } from '../../checks.js';
-import { bodyIndex, maxOf, windowRange } from '../../metrics.js';
+import { bodyIndex, lowestBodyHeight, maxOf, meanOf, windowRange } from '../../metrics.js';
 import type { Check, Recording, Scenario, ScenarioContext } from '../../types.js';
 import { at, between, markRigRoles, metaAt0, spawnStanding, stepOfTime, stepScript, type StepAction } from '../kit.js';
 import { boxGround, flatTerrain, ledgeGround, roughGround, slopeGround, type Terrain } from '../terrain.js';
-import { analyseRun, speedBound, type RunAnalysis } from './judge.js';
+import { analyseRun, lowestAboveSurface, peakPartSpeed, type RunAnalysis } from './judge.js';
 import { phase2Probe } from './probe.js';
 import {
   BEHAVIOUR_COST_MS, CARDINAL_DIRECTIONS, DIRECTIONS, DOUBLE_PUSH, HIT_IMPULSES, HIT_PARTS, MOTION, PUSH_BANDS, PUSH_TIME, QUIET, RANDOM, SANITY, SHOVE,
@@ -106,22 +106,38 @@ function make(spec: Spec): Scenario {
     onStep: stepScript((ctx) => metaAt0({ ...meta, balance: currentBalanceImpl() })(ctx), at(0, markRigRoles), phase2Probe, ...spec.pushes.map(pushAction)),
     evaluate(rec) {
       const a = analyse(rec);
-      return [
-        ...sanityChecks(rec, {
-          maxJointSeparation: SANITY.maxJointSeparation,
-          maxLimitViolationDeg: SANITY.maxLimitViolationDeg,
-          maxPartSpeed: speedBound(rec, spec.part, spec.impulse ?? 0, SANITY.maxPartSpeed),
-          meanStepMs: STEP_MS,
-        }),
-        ...spec.judge(rec, a),
-        ...costChecks(a),
-      ];
+      const heightAt = (spec.terrain ?? flatTerrain)(STUB_WORLD).heightAt;
+      return [...phase2Sanity(rec, heightAt), ...spec.judge(rec, a), ...timingChecks(rec, a)];
     },
   };
 }
 
-function costChecks(a: RunAnalysis): Check[] {
-  return [expectAtMost('behaviours cost per step (mean)', a.behavioursMsMean, BEHAVIOUR_COST_MS.fail, 'ms')];
+/** Only `addStatic` is used by the terrain builders; evaluating a builder against it yields the analytic `heightAt` without a world. */
+const STUB_WORLD = { addStatic: () => 0 } as unknown as World;
+
+/**
+ * Phase 2 sanity: the shared checks, except that (1) the part-speed limit is impulse-aware for the struck part in a short window only
+ * (see `peakPartSpeed`), (2) the floor check is penetration below the LOCAL terrain surface, and (3) the wall-clock step time is
+ * information (see `timingChecks`).
+ */
+export function phase2Sanity(rec: Recording, heightAt: (x: number, z: number) => number): Check[] {
+  const base = sanityChecks(rec, { maxJointSeparation: SANITY.maxJointSeparation, maxLimitViolationDeg: SANITY.maxLimitViolationDeg, maxPartSpeed: SANITY.maxPartSpeed, floorY: -Infinity, meanStepMs: Infinity });
+  const drop = new Set(['sanity: max part speed', 'sanity: lowest body origin above floor', 'sanity: mean step time']);
+  const low = lowestAboveSurface(rec, heightAt);
+  return [
+    ...base.filter((c) => !drop.has(c.name)),
+    expectAtMost('sanity: max part speed (struck part impulse-aware in the push window)', peakPartSpeed(rec, SANITY.maxPartSpeed), SANITY.maxPartSpeed, 'm/s'),
+    expectAtLeast('sanity: lowest body origin above local surface', Number.isFinite(low) ? low : lowestBodyHeight(rec), SANITY.floorY, 'm'),
+  ];
+}
+
+/** `phase2:report --perf` (env PHASE2_PERF=1) turns the timing budgets into checks; otherwise timing is information only. */
+export const perfMode = (): boolean => process.env.PHASE2_PERF === '1';
+
+/** The wall-clock budgets: checks only in perf mode (they flip with machine load); the report shows them either way. */
+export function timingChecks(rec: Recording, a: RunAnalysis): Check[] {
+  if (!perfMode()) return [];
+  return [expectAtMost('timing: mean step time', meanOf(rec, 'stepMs'), STEP_MS, 'ms'), expectAtMost('timing: behaviours cost per step (mean)', a.behavioursMsMean, BEHAVIOUR_COST_MS.fail, 'ms')];
 }
 
 // ---- reusable judgements -------------------------------------------------------------
