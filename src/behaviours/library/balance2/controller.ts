@@ -195,6 +195,10 @@ export const BALANCE_B_TUNING = {
   dropN: 0,
   // dropS > 0: the cap only before swing phase dropS (the reach needs the descent late in the swing)
   dropS: 0,
+  // shaped single-support descent (descA > 0, m/s^2): from lift-off the pelvis height targets go to the touchdown height (the lower of the
+  // swing reach height and each stance leg's reach at the hip predicted for touchdown) on a bang-bang profile with |acceleration| <= descA
+  // that arrives at zero speed, so the stance knee lowers the body early, under load, instead of the stance leg vaulting and dropping late
+  descA: 0,
   // the swing leg's IK frame starts as the stance leg's (desired pelvis orientation, commanded pelvis position) and blends to the
   // measured pelvis over the first swBlend of the swing (the switch otherwise jumps the joint targets and kicks the loaded sole; 0 = off)
   swBlend: 0,
@@ -362,7 +366,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     startYaw: 0.5, targetYaw: 0.5, heading: 0.5, omega: 3.2, groundY: 0.5, weakness: 1.5,
     desperation: 0.5, legDecay: 1.5, giveTimer: -0.5, staggerT: 0.5, calmT: 0.5, lastLand: -10.5, failT: 0.5, bothOff: 0.5, bodyT: 0.5,
     time: 0.5, dt: 0.016, recoverySteps: 0, totalSteps: 0, closeSteps: 0, marginNow: 0.5, marginPred: 0.5, speed: 0.5,
-    shortfall: 0.5, notCapturable: 0, capSteps: 0, capResidual: 0.5, pelvisCmdY: 0.9, pelvisPoseY: 0.9, dropV: 0.5, dropVs: 0.5, ffSum: 0.5, refGlide: 0.5, lastFoot: -1, calmLand: false, refHold: false, pickFoot: -1, pickT: 0.5, settleHold: false, fixed: false, ncLanded: false, ncRun: 0, ncConfirmed: 0, thrown: 0, thrownFoot: -1, anchored: false,
+    shortfall: 0.5, notCapturable: 0, capSteps: 0, capResidual: 0.5, pelvisCmdY: 0.9, pelvisPoseY: 0.9, dropV: 0.5, dropVs: 0.5, descY: 0.9, descV: 0.5, descOn: false, ffSum: 0.5, refGlide: 0.5, lastFoot: -1, calmLand: false, refHold: false, pickFoot: -1, pickT: 0.5, settleHold: false, fixed: false, ncLanded: false, ncRun: 0, ncConfirmed: 0, thrown: 0, thrownFoot: -1, anchored: false,
     marginReal: 0.5, realT: 0.5, copClamp: 0.5, extConf: 0.5, dsT: 0.5, efOn: 0.5, efSus: 0.5, efLast: -10.5,
   };
   // (the 0.5 literals above only give V8 a double field representation; real initial values here)
@@ -1820,7 +1824,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     computeQdes();
     const knee = (params.kneeBend * Math.PI) / 180 + 0.1 * v.desperation + 0.08 * (1 - v.weakness);
     const span = legSpan(knee);
-    let hipY = Infinity;
+    let hipY = Infinity, descHip = NaN;
     for (let k = 0; k < 2; k++) {
       if (stance[k] !== 1) continue;
       ik[k]!.hipWorld(pelvisCmd, 0, Qdes, 0, hipW, 0);
@@ -1840,7 +1844,28 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       const s = Math.min(Math.max(v.swingT / v.swingDur, 0), 1);
       const cur = hipY === Infinity ? y : hipY;
       if (y < cur) hipY = cur + (y - cur) * smooth01((s - 0.2) / 0.5);
+      if (BALANCE_B_TUNING.descA > 0) {
+        // touchdown height: swing reach (unblended) and the stance legs' reach at the hip predicted for touchdown
+        let goal = y;
+        for (let k = 0; k < 2; k++) {
+          if (stance[k] !== 1) continue;
+          ik[k]!.hipWorld(pelvisCmd, 0, Qdes, 0, hipW, 0);
+          const ax = planted[3 * k]! - footFwd[2 * k]! * ankleBack, az = planted[3 * k + 2]! - footFwd[2 * k + 1]! * ankleBack;
+          const px = hipW[0]! + vel[0]! * trem, pz = hipW[2]! + vel[2]! * trem;
+          const dh2s = (px - ax) ** 2 + (pz - az) ** 2;
+          const ys = planted[3 * k + 1]! + ankleUp + Math.sqrt(Math.max(0.04, span * span - dh2s)) + (pelvisCmd[1]! - hipW[1]!);
+          if (ys < goal) goal = ys;
+        }
+        if (!v.descOn) { v.descOn = true; v.descY = v.pelvisPoseY; v.descV = 0; }
+        const a = BALANCE_B_TUNING.descA, d = v.descY - goal;
+        if (d > 0 && v.descV * v.descV < 2 * a * d) v.descV += a * dt;
+        else v.descV = Math.max(0, v.descV - a * dt);
+        if (d > 0) v.descV = Math.min(v.descV, Math.sqrt(2 * a * d) + a * dt);
+        v.descY -= v.descV * dt;
+        descHip = v.descY;
+      }
     }
+    if (!(v.mode === MODE_SWING && v.swingHold === 0)) v.descOn = false;
     if (hipY === Infinity) hipY = P[1]!;
     hipY -= 0.03 * v.desperation;
     let gy = Infinity;
@@ -1848,6 +1873,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     if (gy === Infinity) gy = v.groundY;
     const floor = gy + standPelvisH - (v.mode === MODE_SWING && v.swingHold === 0 ? BALANCE_B_TUNING.maxDropSwing : BALANCE_B_TUNING.maxDrop) - 0.04 * v.desperation;
     if (hipY < floor) hipY = floor;
+    if (descHip === descHip) hipY = Math.max(descHip, floor);
     // desired height for the feed-forward height servo (rate-limited), and the pose-target height
     let dropRate = 0.6;
     if (BALANCE_B_TUNING.hangDrop > 0 && (BALANCE_B_TUNING.hangStand !== 1 || (v.mode === MODE_STAND && !v.disturbed))) {
@@ -1869,6 +1895,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       v.dropVs = 0;
     }
     let py = Math.min(Math.max(hipY, P[1]! - (v.mode === MODE_SWING ? 0.03 : 0.04)), P[1]! + 0.02);
+    if (descHip === descHip) { py = hipY; v.pelvisCmdY = hipY; }
     if (da && py < v.pelvisPoseY - (v.dropV + BALANCE_B_TUNING.dropAcc * dt) * dt) py = v.pelvisPoseY - (v.dropV + BALANCE_B_TUNING.dropAcc * dt) * dt;
     if (swd && py < v.pelvisPoseY - dropRate * dt) py = v.pelvisPoseY - dropRate * dt;
     if (dropRate < 0.6 && py < v.pelvisPoseY - dropRate * dt) py = v.pelvisPoseY - dropRate * dt;
@@ -2255,7 +2282,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       lastTone.set(ctx.below.tone);
       v.pelvisCmdY = P[1]!;
       v.pelvisPoseY = P[1]!;
-      v.dropV = 0; v.dropVs = 0;
+      v.dropV = 0; v.dropVs = 0; v.descY = P[1]!; v.descV = 0;
       stRamp[0] = 1; stRamp[1] = 1;
       v.started = true;
     },
