@@ -143,6 +143,9 @@ const NECK_Y0 = 1.47, NECK_Y1 = 1.6, NECK_R = 0.045;
 const KNEE_BAND = 0.08;
 /** Re-plans of a hand caught on the way (more than 4 cm off 0.4 s after its planned arrival), per target. */
 const MAX_REPLANS = 1;
+/** hand: 'both': each hand this far (m) to the side of the contact point. At 5.5 cm the two hands touched
+ *  and squeezed each other, bending a wrist up to 2.8° past its limit (stiff solver, 40 iterations). */
+const BOTH_HALF_GAP = 0.07;
 /** A hand still closing in on its target is not judged yet: every PROGRESS (m) it gains on its best
  *  distance so far restarts the clock of the decisions on a slow hand (replan, other hand, unreachable,
  *  assistNeeded). Without it those decisions flip on a few ms of arrival time (solver noise, the mirror side). */
@@ -421,7 +424,7 @@ export const armReach = defineBehaviour({
       const mode = params.hand;
       if (mode === 'left') active[0] = 1;
       else if (mode === 'right') active[1] = 1;
-      else if (mode === 'both') { active[0] = 1; active[1] = 1; lateral[0] = 0.055; lateral[1] = -0.055; }
+      else if (mode === 'both') { active[0] = 1; active[1] = 1; lateral[0] = BOTH_HALF_GAP; lateral[1] = -BOTH_HALF_GAP; }
       else if (autoPrefer >= 0) active[autoPrefer] = 1;
       else {
         if (ownArm !== 0) {
@@ -555,7 +558,11 @@ export const armReach = defineBehaviour({
           for (let k = n0; k < n; k++) {
             const q = o + 3 * k, dx = path[q]! - sx0, dy = path[q + 1]! - sy0, dz = path[q + 2]! - sz0;
             const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
-            if (d > ARM_REACH) { const kk = ARM_REACH / d; path[q] = sx0 + dx * kk; path[q + 1] = sy0 + dy * kk; path[q + 2] = sz0 + dz * kk; }
+            if (d > ARM_REACH) {
+              // (not into the trunk: a point across the body stays where it is)
+              const kk = ARM_REACH / d, nx = sx0 + dx * kk, ny = sy0 + dy * kk, nz = sz0 + dz * kk;
+              if (!insideKeepOut(nx, ny, nz)) { path[q] = nx; path[q + 1] = ny; path[q + 2] = nz; }
+            }
           }
         }
       }
