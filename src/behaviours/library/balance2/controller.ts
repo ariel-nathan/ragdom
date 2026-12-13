@@ -1988,7 +1988,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         }
         if (BALANCE_B_TUNING.lfLoad > 0 && s < 0.3 && touching[k] === 1 && load[k]! > BALANCE_B_TUNING.lfLoad) {
           swingCmd[0] = footPos[3 * k]!; swingCmd[2] = footPos[3 * k + 2]!;
-          if (BALANCE_B_TUNING.lfY > 0) swingCmd[1] = footPos[3 * k + 1]!;
+          if (s < BALANCE_B_TUNING.lfY) swingCmd[1] = footPos[3 * k + 1]!; // lfY: phase up to which the lift itself also waits
         }
         // The swing height is meant for the whole sole, not its centre: in fast and backward swings the knee
         // bends past what the ankle can undo (it sits on its plantarflexion limit) and the toes hang ~2-5 cm
