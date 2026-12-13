@@ -1,3 +1,4 @@
+import './tune.js';
 /**
  * Per-frame foot trace of an official scenario with bodyBalanceB (dev tool).
  *   npx tsx tests/integration/balance2/trace.ts <scenario> [seed=1] [t0=0.9] [t1=4] [--jt]

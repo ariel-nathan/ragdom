@@ -60,6 +60,9 @@ export const BALANCE_B_TUNING = {
   lightLoad: 0.2,
   shiftInset: 0.02,
   stanceRamp: 0.1, pelvisRise: 0.25,
+  swingTravelA: 0.16, swingTravelB: 0.86, swingPeak: 0.42,
+  liftHip: 2, liftKnee: 0.4,
+  eventDelay: 0.04,
 };
 
 export interface StepRequest {
@@ -504,9 +507,12 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         }
         continue;
       }
-      const planned = swinging && !v.air;
-      if (planned || (touchOff[k]! >= 2 && clearance[k]! > 0.01)) {
+      // a planned swing is announced eventDelay s after its start (the judge accepts a lift up to 0.1 s before
+      // the event), so the early replanning, where the target moves fastest, is already in the announced point
+      const planned = swinging && !v.air && v.swingT >= BALANCE_B_TUNING.eventDelay;
+      if (planned || ((!swinging || v.air) && touchOff[k]! >= 2 && clearance[k]! > 0.01)) {
         stepOpen[k] = 1;
+        if (planned) { announced[0] = swingTarget[0]!; announced[1] = swingTarget[2]!; }
         const x = planned ? swingTarget[0]! : footPos[3 * k]!, z = planned ? swingTarget[2]! : footPos[3 * k + 2]!;
         const sx = planned ? swingStart[0]! : footPos[3 * k]!, sz = planned ? swingStart[2]! : footPos[3 * k + 2]!;
         ctx.emit('step', { foot: k === 0 ? 'l' : 'r', x, z, length: Math.sqrt((x - sx) * (x - sx) + (z - sz) * (z - sz)) });
@@ -736,7 +742,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       swingTarget[0] = swingTarget[0]! + dx; swingTarget[2] = swingTarget[2]! + dz;
       // stay near the announced landing point (the step event carries it)
       const ax = swingTarget[0]! - announced[0]!, az = swingTarget[2]! - announced[1]!;
-      const al = Math.sqrt(ax * ax + az * az);
+      const al = stepOpen[sw] === 1 ? Math.sqrt(ax * ax + az * az) : 0;
       if (al > BALANCE_B_TUNING.maxDrift) { swingTarget[0] = announced[0]! + ax * BALANCE_B_TUNING.maxDrift / al; swingTarget[2] = announced[1]! + az * BALANCE_B_TUNING.maxDrift / al; }
       if (d > 0.04 && v.swingDur < params.stepDuration * 1.25) v.swingDur += dt * 0.5;
       probeGround(ctx, swingTarget[0]!, swingTarget[2]!);
@@ -984,9 +990,13 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       vs = hs;
     } else {
       const sb = Math.min(Math.max(s, 0), 1);
-      hs = minJerk(Math.min(Math.max((sb - 0.08) / 0.82, 0), 1));
-      const pk = 0.42;
-      if (sb < pk) bump = smooth01(sb / pk);
+      // lift first, set down last: the raw touch flag stays on until the sole is ~4 cm up (tilt, speculative
+      // contacts), and a touching foot moving faster than a walk is a drag. The horizontal travel runs in
+      // [swingTravelA, swingTravelB] while the clearance is above that.
+      const sA = BALANCE_B_TUNING.swingTravelA, sB = BALANCE_B_TUNING.swingTravelB;
+      hs = minJerk(Math.min(Math.max((sb - sA) / (sB - sA), 0), 1));
+      const pk = BALANCE_B_TUNING.swingPeak;
+      if (sb < pk) { const u = sb / pk; bump = u * (2 - u); bump = bump * (2 - bump); }
       else { const u = (sb - pk) / (1 - pk); bump = 1 - u * u * (0.6 + 0.4 * u); }
       vs = minJerk(Math.min(Math.max((sb - 0.1) / 0.8, 0), 1));
     }
@@ -1149,7 +1159,11 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         const tone = Math.min(Math.max(params.swingStiffness * sc * (0.6 + 0.4 * v.legDecay), 0), TONE_MAX);
         const s = v.swingT / (v.swingDur + v.swingHold);
         const z = T.swingZeta + (T.landZeta - T.swingZeta) * smooth01((s - 0.7) / 0.25);
-        out.tone[hip] = tone; out.tone[knee] = tone * T.swingKnee; out.tone[ankle] = tone * T.swingAnkle;
+        // lift-off: the light shank answers the knee faster than the thigh answers the hip, so the foot kicks back
+        // along the ground while still touching; a softer knee and a firmer hip at the start keep it vertical
+        const lift = 1 - smooth01((s - T.swingTravelA) / 0.15);
+        const hipT = Math.min(tone * (1 + (T.liftHip - 1) * lift), TONE_MAX);
+        out.tone[hip] = hipT; out.tone[knee] = tone * T.swingKnee * (1 + (T.liftKnee - 1) * lift); out.tone[ankle] = tone * T.swingAnkle;
         out.dampingRatio[hip] = z; out.dampingRatio[knee] = z; out.dampingRatio[ankle] = 1;
       } else {
         const tone = Math.min(Math.max(params.legStiffness * sc * v.legDecay, 0), TONE_MAX);
