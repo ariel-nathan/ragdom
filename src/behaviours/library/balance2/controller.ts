@@ -82,8 +82,9 @@ export const BALANCE_B_TUNING = {
   // than giveJump in one frame) lets the trunk lean follow its measured tilt for giveT s (at most giveMax rad), then
   // returns at giveRate rad/s: the drives do not take that momentum out through the ground (which moves the capture
   // point 2-3 cm the wrong way). 0 = off.
-  // give up after the landing of a step the planner flagged notCapturable (fall path: balanceLost once, no more steps)
-  ncFail: 0,
+  // give up after a recovery landing at which the planner's not-capturable flag is confirmed (ncConfirmed: residual above
+  // ncConfRes at ncConfK consecutive recovery touchdowns; fall path: balanceLost once, no more steps)
+  ncFail: 1,
   // single support: the pelvis height targets (servo and pose) descend at most swDrop m/s, so the stance leg is
   // not asked to fold under the body (its load collapsed to 1/3 of body weight and the sole slipped); 0 = off
   swDrop: 0.4,
@@ -107,8 +108,8 @@ export const BALANCE_B_TUNING = {
   realPred: 0,
   // which foot the real-support step moves: 0 the worse-supported one, 1 the other, 2 a normal recovery step (planner)
   realPick: 0,
-  // loadLaw and lowAnkle only on level footing: both soles' corner clearances within flatTol of each other (0 = everywhere)
-  flatTol: 0,
+  // loadLaw and lowAnkle only on level footing: both soles' corner clearances within levelTol of each other (0 = everywhere)
+  levelTol: 0,
   // external force observer (double support only): F = m·a_com − F_grf,h, F_grf,h from the measured net CoP and the angular momentum
   // rate (efL 1); low-passed over efTau s, frames above efMax N (an impulse) are skipped, held/decayed over efHold s otherwise
   efTau: 0.1, efMax: 500, efHold: 0.5, efL: 1,
@@ -164,6 +165,14 @@ export const BALANCE_B_TUNING = {
   ncConfRes: 0.8, ncConfK: 2,
   // trailGo (standLogic): 1 recovery step only, 2 also the closing step; trailing load below trailLoad, active for trailAct s, within trailWin s of the landing, ξ beyond the landed foot by trailOut m
   unplHold: 0.2, annLate: 0.11,
+  // annMove 1: a planned swing is announced only once its foot actually moves as the judge sees it (off the ground or sliding):
+  // a swing the falling body pins to the ground is never announced (push 100: step events without foot motion)
+  annMove: 0,
+  // edgeFail: give up (reason footRoll) when the capture point is more than edgeM m outside the support and a supporting foot
+  // already rolls about its edge (tilt above edgeTilt rad): the body pitches over the foot, the lift that follows is the fall
+  edgeFail: 1, edgeM: 0.3, edgeTilt: 0.2,
+  // trailSup 1: a foot carrying less than trailSupLoad of the weight and moving faster than trailSupV m/s (dragged) is not support
+  trailSup: 0, trailSupLoad: 0.1, trailSupV: 0.3,
   // flatPick (rough ground): on/off, patch half-size, unevenness tolerance, search radius, minimum gain (m)
   // (round 7, off: rough-push pass 9 -> 7 (flatR 0.05) / 3 (0.08) of 40, recovered 24 -> 23)
   flat: 0, flatPatch: 0.06, flatTol: 0.015, flatR: 0.05, flatGain: 0.01,
@@ -573,7 +582,9 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     let a = -1, b = -1;
     for (let k = 0; k < 2; k++) {
       const swingNow = v.mode === MODE_SWING && v.swingSide === k;
-      if (contact[k] === 1 && !swingNow && ftilt[k]! < 0.6) { if (a < 0) a = k; else b = k; }
+      const T = BALANCE_B_TUNING;
+      const dragged = T.trailSup > 0 && load[k]! < T.trailSupLoad && footVel[3 * k]! ** 2 + footVel[3 * k + 2]! ** 2 > T.trailSupV * T.trailSupV;
+      if (contact[k] === 1 && !swingNow && ftilt[k]! < 0.6 && !dragged) { if (a < 0) a = k; else b = k; }
     }
     if (a < 0) { polyN = 0; realN = 0; return; }
     polyN = hullOfRects(rect[a]!, b >= 0 ? rect[b]! : null, poly, hullScratch, hullUsed);
@@ -932,7 +943,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       v.ncRun = v.capResidual > BALANCE_B_TUNING.ncConfRes ? v.ncRun + 1 : 0;
       v.ncConfirmed = v.ncRun >= BALANCE_B_TUNING.ncConfK ? 1 : 0;
     }
-    if (BALANCE_B_TUNING.ncFail === 1 && v.notCapturable === 1 && !v.closing && !v.voluntary) v.ncLanded = true;
+    if (BALANCE_B_TUNING.ncFail === 1 && v.ncConfirmed === 1 && !v.closing && !v.voluntary) v.ncLanded = true;
     stance[sw] = 1;
     stRamp[sw] = 0;
     v.lastFoot = sw;
@@ -1022,7 +1033,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       // a planned swing is announced eventDelay s after its start (the judge accepts a lift up to 0.1 s before
       // the event), so the early replanning, where the target moves fastest, is already in the announced point
       // (sooner when the foot was already sliding before its swing: the judge's lift-off is the start of that)
-      const planned = swinging && !v.air && (v.swingT >= BALANCE_B_TUNING.eventDelay || activeF[k]! * ctx.dt >= BALANCE_B_TUNING.eventActive);
+      const planned = swinging && !v.air && (v.swingT >= BALANCE_B_TUNING.eventDelay || activeF[k]! * ctx.dt >= BALANCE_B_TUNING.eventActive)
+        && (BALANCE_B_TUNING.annMove === 0 || activeF[k]! > 0);
       // once the pelvis is low the body is falling: feet leaving the ground are the fall, not steps
       const falling = P[1]! - Math.min(footPos[1]!, footPos[4]!) < BALANCE_B_TUNING.fallFrac * standPelvisH;
       // unplanned: off the ground (or sliding, then lifting) without a planned swing. The judge's lift-off is the
@@ -1069,6 +1081,11 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     if (s.tilt > (params.giveUpTilt * Math.PI / 180) * (0.75 + 0.25 * w)) { startFail(ctx, 'tooMuchLean'); return; }
     if (v.disturbed && v.recoverySteps > Math.max(1, Math.round(params.maxSteps * (0.5 + 0.5 * w)))) { startFail(ctx, 'maxSteps'); return; }
     if (v.disturbed && v.staggerT > params.maxStaggerTime) { startFail(ctx, 'staggerTimeout'); return; }
+    if (BALANCE_B_TUNING.edgeFail > 0 && v.disturbed && v.marginNow < -BALANCE_B_TUNING.edgeM) {
+      for (let k = 0; k < 2; k++) {
+        if (contact[k] === 1 && stance[k] === 1 && ftilt[k]! > BALANCE_B_TUNING.edgeTilt) { startFail(ctx, 'footRoll'); return; }
+      }
+    }
     if (contact[0] === 0 && contact[1] === 0) v.bothOff += ctx.dt; else v.bothOff = 0;
     if (v.bothOff > 0.25 && ctx.elapsed > 0.5) { startFail(ctx, 'feetOffGround'); return; }
     let body = false;
@@ -1501,17 +1518,17 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
    */
   /** Standing undisturbed (no recovery in progress, no landing in the last second): loadLaw and lowAnkle apply. */
   function quietStand(): boolean {
-    return v.mode === MODE_STAND && !v.disturbed && v.time - v.lastLand > 1.0 && (BALANCE_B_TUNING.flatTol <= 0 || levelSoles());
+    return v.mode === MODE_STAND && !v.disturbed && v.time - v.lastLand > 1.0 && (BALANCE_B_TUNING.levelTol <= 0 || levelSoles());
   }
 
-  /** Both soles flat on level ground: each foot's corner clearances agree within flatTol. */
+  /** Both soles flat on level ground: each foot's corner clearances agree within levelTol. */
   function levelSoles(): boolean {
     for (let k = 0; k < 2; k++) {
       const cc = (k === 0 ? sensorsNow!.footL : sensorsNow!.footR).cornerClearance;
       if (!cc) return false;
       let lo = Infinity, hi = -Infinity;
       for (let j = 0; j < 4; j++) { const c = cc[j]!; if (!(c === c)) return false; if (c < lo) lo = c; if (c > hi) hi = c; }
-      if (hi - lo > BALANCE_B_TUNING.flatTol) return false;
+      if (hi - lo > BALANCE_B_TUNING.levelTol) return false;
     }
     return true;
   }

@@ -31,6 +31,16 @@ const r = await runOfficial(opt('scen', 'box-quiet'), seed, {
       console.log(`  R corners(TL,TR,HR,HL) ${cc ? Array.from(cc).map((x) => (x * 1000).toFixed(0)).join(',') : '-'}mm tilt ${f3(s.footR.tilt)} vR ${f3(s.footR.velocity[0]!)},${f3(s.footR.velocity[1]!)},${f3(s.footR.velocity[2]!)} copDes-L ${f3(ctrl.debug.copDes[0]! - s.footL.position[0]!)},${f3(ctrl.debug.copDes[1]! - s.footL.position[2]!)} xi-L ${f3(ctrl.debug.xi[0]! - s.footL.position[0]!)},${f3(ctrl.debug.xi[1]! - s.footL.position[2]!)} com-L ${f3(com[0]! - s.footL.position[0]!)},${f3(com[2]! - s.footL.position[2]!)} copL-L ${s.footL.cop ? f3(s.footL.cop[0]! - s.footL.position[0]!) + "," + f3(s.footL.cop[2]! - s.footL.position[2]!) : "-"}`);
       void st;
     }
+    if (process.env.BXSW) {
+      // swing: phase, reference sole height and the swing foot's, pelvis height and pitch (chest up axis forward tilt), target
+      const d = ctrl.debug, k = d.swingSide;
+      if (k >= 0) {
+        const f = k === 0 ? s.footL : s.footR, st = s.states, o = c.rig.pelvis * 13 + 3;
+        const qx = st[o]!, qy = st[o + 1]!, qz = st[o + 2]!, qw = st[o + 3]!;
+        const fwdUp = 2 * (qy * qz + qw * qx);
+        console.log(`  sw${k} ph ${f3(d.swingPhase)} refY ${f3(d.swingRef[1]!)} footY ${f3(f.position[1]!)} clr ${f3(f.clearance)} refZ ${f3(d.swingRef[2]!)} footZ ${f3(f.position[2]!)} tgtZ ${f3(d.swingTarget[2]!)} pelY ${f3(st[c.rig.pelvis * 13 + 1]!)} pitch ${f3(fwdUp)} ik ${Array.from(d.swingIk).map(f3).join(',')}`);
+      }
+    }
     if (process.env.BXSP) {
       // per foot: support points as forward (a) / across (b) ranges in the foot frame, corner clearances, copDes and ξ in that frame
       const d = ctrl.debug;
