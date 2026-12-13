@@ -209,6 +209,11 @@ export const BALANCE_B_TUNING = {
   // descRef > 0: with descA, the pelvis height targets stay at most descRef m below the measured pelvis (the PD lag otherwise pulls the
   // body down faster than the profile)
   descRef: 0,
+  // descPred: fraction of the remaining swing time over which descA predicts the hip for the stance legs' reach (1 = to touchdown)
+  descPred: 1,
+  // descUp > 0: before swing phase descUp, when the touchdown height is above the profile, the profile rises toward it at pelvisRise m/s
+  // (0: it only ever descends, and a run of short steps ratchets the pelvis down to a crouch)
+  descUp: 0,
   // liftN > 0: swing lift-off height profile 1 - (1 - u)^liftN up to the peak (default shape is liftN 4: the foot leaves at full speed
   // and decelerates at 12 h / T^2, whose reaction unloads the stance sole; 2 = constant deceleration 2 h / T^2, same peak time)
   liftN: 0,
@@ -1914,7 +1919,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
           if (stance[k] !== 1) continue;
           ik[k]!.hipWorld(pelvisCmd, 0, Qdes, 0, hipW, 0);
           const ax = planted[3 * k]! - footFwd[2 * k]! * ankleBack, az = planted[3 * k + 2]! - footFwd[2 * k + 1]! * ankleBack;
-          const px = hipW[0]! + vel[0]! * trem, pz = hipW[2]! + vel[2]! * trem;
+          const px = hipW[0]! + vel[0]! * trem * BALANCE_B_TUNING.descPred, pz = hipW[2]! + vel[2]! * trem * BALANCE_B_TUNING.descPred;
           const dh2s = (px - ax) ** 2 + (pz - az) ** 2;
           const ys = planted[3 * k + 1]! + ankleUp + Math.sqrt(Math.max(0.04, span * span - dh2s)) + (pelvisCmd[1]! - hipW[1]!);
           if (ys < goal) goal = ys;
@@ -1925,6 +1930,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         else v.descV = Math.max(0, v.descV - a * dt);
         if (d > 0) v.descV = Math.min(v.descV, Math.sqrt(2 * a * d) + a * dt);
         v.descY -= v.descV * dt;
+        if (BALANCE_B_TUNING.descUp > 0 && d < 0 && s < BALANCE_B_TUNING.descUp) { v.descV = 0; v.descY = Math.min(goal, v.descY + BALANCE_B_TUNING.pelvisRise * dt); }
         descHip = BALANCE_B_TUNING.descRef > 0 ? Math.max(v.descY, P[1]! - BALANCE_B_TUNING.descRef) : v.descY;
       }
     }
