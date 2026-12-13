@@ -86,6 +86,27 @@ export interface FootSensor {
    * `slipSpeed` is the horizontal sole speed relative to it.
    */
   readonly groundVelocity?: Float64Array;
+
+  // ---- added in phase 3 (ground reaction) ------------------------------------------
+  /**
+   * Normal ground reaction on this foot (N): sum of the contact impulse slots (CONTACT_STRIDE
+   * offset 8) of this foot's non-self contacts divided by the step dt, i.e. the mean force over
+   * the physics step that just ended (same step as `contact`). With Jolt the world estimates it
+   * from the ankle joint reaction (src/world/footLoad.ts); 0 when the world writes no impulses
+   * or the foot has no contact points. Unfiltered.
+   */
+  force?: number;
+  /**
+   * Centre of pressure of this foot (world x, y, z): impulse-weighted mean of its contact points
+   * (the world's per-point split reproduces its CoP). NaN when force < GRF_MIN_FORCE.
+   */
+  readonly cop?: Float64Array;
+  /**
+   * Horizontal signed distance (m) from `cop` to the nearest edge of this foot's supportPoints
+   * (positive inside): how close the foot is to rolling over an edge. NaN when the CoP is NaN;
+   * −Infinity when loaded but not supporting (no support points).
+   */
+  copMargin?: number;
 }
 
 export interface SensorFrame {
@@ -163,6 +184,20 @@ export interface SensorFrame {
    */
   pendulumHeight?: number;
 
+  // ---- ground reaction (phase 3; describes the physics step that just ended) --------
+  /**
+   * Total normal ground reaction (N): sum of all non-self contact impulse slots / dt (≈ M·g
+   * standing, ≈ 0 airborne, > M·g on landing). With Jolt only the feet carry estimates (the
+   * world fills foot contacts only), so weight taken on hands / pelvis is not included there.
+   */
+  groundForce?: number;
+  /** groundForce / (totalMass · g). */
+  weightFraction?: number;
+  /** Net centre of pressure (world): impulse-weighted mean of all contact points; NaN when groundForce < GRF_MIN_FORCE. */
+  readonly cop?: Float64Array;
+  /** Horizontal signed distance (m) from `cop` to the support polygon edge (positive inside); NaN without CoP, −Infinity without support. */
+  copMargin?: number;
+
   // ---- balance --------------------------------------------------------------
   /** Natural frequency of the inverted pendulum, sqrt(g / pendulumHeight) (1/s). */
   omega0: number;
@@ -225,9 +260,9 @@ export interface SensorFrame {
 
 /** FootSensor with every phase-2 field present (what createSensorSystem produces). */
 export type CompleteFootSensor = FootSensor & Required<Pick<FootSensor,
-  'touching' | 'corners' | 'cornerClearance' | 'supportPoints' | 'supportPointCount' | 'yaw' | 'phaseTime' | 'groundBody' | 'groundVelocity'>>;
+  'touching' | 'corners' | 'cornerClearance' | 'supportPoints' | 'supportPointCount' | 'yaw' | 'phaseTime' | 'groundBody' | 'groundVelocity' | 'force' | 'cop' | 'copMargin'>>;
 /** SensorFrame with every phase-2 field present (what createSensorSystem produces). */
-export type CompleteSensorFrame = SensorFrame & Required<Pick<SensorFrame, 'groundVelocity' | 'pendulumHeight'>> & {
+export type CompleteSensorFrame = SensorFrame & Required<Pick<SensorFrame, 'groundVelocity' | 'pendulumHeight' | 'groundForce' | 'weightFraction' | 'cop' | 'copMargin'>> & {
   readonly footL: CompleteFootSensor;
   readonly footR: CompleteFootSensor;
 };

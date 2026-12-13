@@ -30,6 +30,14 @@
  *    contributing (`clavicle`), the palm facing the surface. The elbow swivel is
  *    searched (joint limits, keeping the upper arm and forearm out of the trunk)
  *    and low-passed (0.25 s) so the elbow never flips between solution branches.
+ *    Each arm joint's command is rate-limited (`maxJointSpeed`) and kept within
+ *    35° of its measured rotation, clamped to the joint range: a PD motor driven
+ *    toward a target far away can take the long way round through the limits and
+ *    stick there (seen on overhead targets).
+ *  - The other arm as target: it comes forward to meet the hand (shoulder
+ *    flexion 30°, internal rotation 50°, elbow 90°, additive, 0.6 s), the hand
+ *    plans once it is mostly there and rises over it on its own side first.
+ *  - Inner-thigh targets with `legs`: the target leg abducts 18° to open a gap.
  *  - Trunk assistance (`trunk`): when the contact point is further from the
  *    shoulder than a comfortable 85 % of the arm's length, the spine joints between
  *    the chest and the target's part (lumbar and thoracic for the pelvis, legs and
@@ -41,7 +49,8 @@
  *    once the hand is near the end (`correction` 1/s, bounded to 8 cm, frozen and
  *    leaking while the hand is blocked more than 7 cm from its own command)
  *    removes the static sag of the position-controlled arm; for pressing targets
- *    the component along the surface normal is excluded.
+ *    only the outward error along the normal is excluded (a hand held off by the
+ *    contact is not sagging; a hand short of the surface is still pulled in).
  *  - Contact press: the hand target is set `press` × 3 cm inside the surface;
  *    the muscles push the hand onto the part (self-collision stops it on the
  *    surface). The push is bounded by stiffness × that depth.
@@ -619,7 +628,6 @@ export const armReach = defineBehaviour({
           ikOpts.searchSwivel = false;
           solveArmIKInto(rig, side, st, W_4_7, out.pose, ikOpts, res);
           const residual = res.residual < searchResidual ? res.residual : searchResidual;
-          (globalThis as any).__reachDbg = [W[4]!, W[5]!, W[6]!, residual, swv[h]!, pathCount[h]!, TR[0]!, TR[3]!, TR[6]!, CW[0]!, CW[1]!, CW[2]!]; // DBG
           const maxStep = params.maxJointSpeed * DEG * dt;
           for (let k = 0; k < 4; k++) {
             const j = JOINTS[4 * h + k]!;

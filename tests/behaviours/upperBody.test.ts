@@ -184,11 +184,14 @@ describe('armReach', () => {
     ] as const) {
       const s = createBehaviourStack(rig, createRng(8));
       s.start(armReach, params as never, { fadeIn: 0 });
-      const { frame } = run(s, neutralSensors(rig), 40);
+      // a target on the other arm: that arm first comes forward (0.6 s), then the hand reaches
+      const onArm = params.target === 'part' && params.part.startsWith('upperarm');
+      const { frame } = run(s, neutralSensors(rig), onArm ? 70 : 40);
       const other = side === 'l' ? 'r' : 'l';
       const moved = (n: string) => { const a = ang(frame, n); return Math.abs(a.flexion) + Math.abs(a.abduction) + Math.abs(a.rotation); };
       expect(moved(`shoulder_${side}`)).toBeGreaterThan(0.05);
-      expect(moved(`shoulder_${other}`)).toBeLessThan(1e-6);
+      if (onArm) expect(ang(frame, `shoulder_${other}`).flexion / DEG).toBeCloseTo(30, 0); // presented, not reaching
+      else expect(moved(`shoulder_${other}`)).toBeLessThan(1e-6);
     }
   });
   it("emits 'unreachable' for a target out of reach, and 'reached' when the hand gets there", () => {
