@@ -197,6 +197,12 @@ function caught(xix: number, xiz: number, sx: number, sz: number, fx: number, fz
   return excess(xix, xiz, sx, sz, fx, fz, hx, hz) <= CAPTURE_TOL;
 }
 
+/** Recompute the capturability fields for out's landing point (e.g. after the caller moved it); see the top of the file. */
+export function planCapturability(p: StepPlanInput, out: StepPlan): void {
+  out.notCapturable = 0; out.capSteps = 0; out.capResidual = 0;
+  if (p.capSteps > 0) capturability(p, out);
+}
+
 function capturability(p: StepPlanInput, out: StepPlan): void {
   const r = p.stance;
   // the landed foot's sole: the stance sole's size, along the heading

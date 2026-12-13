@@ -21,7 +21,7 @@ import {
   type Rect,
 } from './geometry.js';
 import type { BALANCE_B_PARAMS } from './params.js';
-import { createStepPlan, createStepPlanInput, planFoothold, touchdownTime } from './planner.js';
+import { createStepPlan, createStepPlanInput, planCapturability, planFoothold, touchdownTime } from './planner.js';
 
 export type BalanceBParams = Readonly<InferParams<typeof BALANCE_B_PARAMS>>;
 
@@ -114,7 +114,13 @@ export const BALANCE_B_TUNING = {
   accBack: 0,
   // step-and-close may start this soon after landing (s) when the trailing foot is already off the ground and unloaded (0 = 0.12 always)
   // backward reach from the swing-leg IK (ikReachClamp): on/off and the hip limit correction allowed (rad)
-  ikReach: 0, ikReachTol: 0.05,
+  // touchdown lead reduction per m of ground drop at the target (s/m, planTarget)
+  tdDropK: 0,
+  // a larger touchdown lead at COM speeds from tdLeadV (m/s; 0 = off)
+  // (round 6: 0.07 from 0.45 m/s on level ground gives push 45 pass 39 -> 70 of 80; on slopes, rough ground and slow drops it
+  // costs: slope-down pass 32 -> 17, rough recovered 24 -> 14, drop-box 10 -> 5 of 10)
+  tdLeadV: 0.45, tdLeadFast: 0.07, tdLeadLevel: 0.02,
+  ikReach: 0, ikReachTol: 0.05, ikGate: 0, ikGateRes: 0.3,
   // not capturable (plan.notCapturable): plan the step with the accurate reach table (REACH_TABLE_ACC)
   // (ncScale: on that table; at push 100 the falling body lands its first step at about half the accurate reach)
   ncAcc: 1, ncScale: 0.55,
@@ -529,7 +535,16 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     const Tsw = inSwing ? v.swingDur : T;
     planIn.Tswing = RM ? Tsw : 0; planIn.reachScale = BALANCE_B_TUNING.reachScale; planIn.reachTable = BALANCE_B_TUNING.reachTable; planIn.crossMax = BALANCE_B_TUNING.crossMax;
     if (inSwing) { planIn.wx = swingStart[0]!; planIn.wz = swingStart[2]!; } else { planIn.wx = footPos[3 * sw]!; planIn.wz = footPos[3 * sw + 2]!; }
-    const Ttd = !TD ? T : inSwing ? Math.max(0.03, touchdownTime(v.swingDur, BALANCE_B_TUNING.tdLead) - v.swingT) : touchdownTime(T, BALANCE_B_TUNING.tdLead);
+    // touchdown lead: the foot meets level ground about tdLead before the commanded end; ground falling away under the
+    // target (downhill, a step down) meets it later: tdDropK s per m of drop below the stance foot's ground
+    const drop = inSwing ? groundH[st]! - swingTarget[1]! : 0;
+    // (tdLeadLevel: the larger lead only on level ground, stance sole normal within tdLeadLevel (tan) of vertical)
+    const tilt = Math.sqrt(sNrm[3 * st]! * sNrm[3 * st]! + sNrm[3 * st + 2]! * sNrm[3 * st + 2]!) / Math.max(0.3, sNrm[3 * st + 1]!);
+    const fastOk = (BALANCE_B_TUNING.tdLeadV > 0 || BALANCE_B_TUNING.tdLeadLevel > 0)
+      && (BALANCE_B_TUNING.tdLeadV <= 0 || v.speed >= BALANCE_B_TUNING.tdLeadV) && (BALANCE_B_TUNING.tdLeadLevel <= 0 || tilt < BALANCE_B_TUNING.tdLeadLevel);
+    const lead0 = fastOk ? BALANCE_B_TUNING.tdLeadFast : BALANCE_B_TUNING.tdLead;
+    const lead = Math.max(0, lead0 - BALANCE_B_TUNING.tdDropK * Math.max(0, drop));
+    const Ttd = !TD ? T : inSwing ? Math.max(0.03, touchdownTime(v.swingDur, lead) - v.swingT) : touchdownTime(T, lead);
     planIn.omega = v.omega; planIn.T = Ttd; planIn.hfx = hfx(); planIn.hfz = hfz(); planIn.side = sw === 0 ? 1 : -1;
     planIn.speed = v.speed; planIn.weakness = v.weakness;
     planIn.copMargin = COP_MARGIN; planIn.predMargin = BALANCE_B_TUNING.predMargin; planIn.tdFrac = TD ? 1 : BALANCE_B_TUNING.tdFrac;
@@ -567,7 +582,17 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     let lo = 0, hi = 1;
     for (let i = 0; i < 6; i++) { const m = 0.5 * (lo + hi); if (ikReachOk(sw, m, lon, y, fx, fz)) lo = m; else hi = m; }
     const back = (1 - lo) * lon;
+    const ox = plan.x, oz = plan.z, onc = plan.notCapturable, ocs = plan.capSteps, ocr = plan.capResidual;
     plan.x -= fx * back; plan.z -= fz * back;
+    // ikGate: keep the longer (less accurate) step when the reachable one leaves the capture point far outside the
+    // support after the following steps (capResidual above ikGateRes): the long step still catches the body
+    if (BALANCE_B_TUNING.ikGate > 0 && planIn.capSteps > 0) {
+      planCapturability(planIn, plan);
+      if (plan.capResidual > BALANCE_B_TUNING.ikGateRes) {
+        plan.x = ox; plan.z = oz; plan.notCapturable = onc; plan.capSteps = ocs; plan.capResidual = ocr;
+        return;
+      }
+    }
     plan.shortfall += Math.abs(back);
   }
 
