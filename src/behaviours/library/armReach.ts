@@ -93,6 +93,8 @@ const PART_NAMES = HUMANOID.parts.map((p) => p.name);
 const HAND_RADIUS = 0.035;
 /** Torso keep-out in chest rest space (character at rest at the origin): box half-width, depth, height range; head sphere. */
 const TORSO_X = 0.17, TORSO_Z = 0.13, TORSO_Y0 = 0.9, TORSO_Y1 = 1.52, HEAD_Y = 1.68, HEAD_R = 0.1;
+/** Neck: vertical capsule on the midline from NECK_Y0 to NECK_Y1, radius NECK_R. */
+const NECK_Y0 = 1.47, NECK_Y1 = 1.6, NECK_R = 0.045;
 /** Radius (from the torso axis) of the waypoints that route the hand round the trunk. */
 const ROUTE_R = 0.3;
 
@@ -101,7 +103,8 @@ function insideKeepOut(x: number, y: number, z: number): boolean {
   const m = HAND_RADIUS + 0.015;
   if (x > -TORSO_X - m && x < TORSO_X + m && y > TORSO_Y0 && y < TORSO_Y1 && z > -TORSO_Z - m && z < TORSO_Z + m) return true;
   const dy = y - HEAD_Y;
-  return x * x + dy * dy + z * z < (HEAD_R + m) * (HEAD_R + m);
+  if (x * x + dy * dy + z * z < (HEAD_R + m) * (HEAD_R + m)) return true;
+  return y > NECK_Y0 && y < NECK_Y1 && x * x + z * z < (NECK_R + m) * (NECK_R + m);
 }
 
 /** True when the straight segment a → b (chest rest space) passes through the keep-out. */
