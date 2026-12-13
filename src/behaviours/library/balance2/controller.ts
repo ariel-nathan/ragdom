@@ -180,6 +180,14 @@ export const BALANCE_B_TUNING = {
   // rollFail: in single support, give up (reason footRoll) when the capture point is more than rollM m outside the support and the only
   // supporting foot is starting to roll (tilt above rollTilt rad and rising faster than rollRate rad/s): a hard backward push pitches
   // the body over the heel and kicks that foot up before the edge test (edgeTilt) sees it; 0 = off (on: push 100 68 -> 78/80, recoveries identical)
+  // resFail > 0: in single support, give up (notCapturable) when the planner's residual after the best reachable step exceeds resFail m
+  // and has grown for resK frames in a row while the pelvis turns faster than resW rad/s (horizontal axes: the body pitching or rolling
+  // over; recovering runs measured <= 0.61 rad/s at residuals up to 1.2 m, push-180-100 1.9 rad/s) and the capture point is more than
+  // resXi m from the COM; first recovery step only; optional stance tilt confirm resTilt. Proposed 0.7 with ncGrow 0.25 under descA
+  resFail: 0, resK: 3, resTilt: 0, resW: 1.2, resXi: 0.4,
+  // ncGrow > 0: give up (notCapturable) when, after at least one recovery step, the planner finds the next plan not capturable while
+  // the capture-point margin is below -ncGrow m and has shrunk for resK frames in a row
+  ncGrow: 0,
   rollFail: 1, rollM: 0.3, rollTilt: 0.06, rollRate: 1.5,
   // trailSup 1: a foot carrying less than trailSupLoad of the weight and moving faster than trailSupV m/s (dragged) is not support
   trailSup: 0, trailSupLoad: 0.1, trailSupV: 0.3,
@@ -220,6 +228,10 @@ export const BALANCE_B_TUNING = {
   // ... and the ground under the sole centre within tdOver m of the lowest sole corner (a sole resting on a lip with its centre over a
   // drop is not a landing)
   tdOver: 0.04,
+  // pelvis reach assist (swing): the pelvis pitches forward by reachPitch rad per m that the landing point lies more than reachB0 m behind
+  // the pelvis (at most reachMax rad; the hip's 25 deg extension limit otherwise caps a backward step), ramped in over the first
+  // reachRamp of the swing; reachYaw does the same for lateral steps, yawing the pelvis to bring the swing hip toward the target; 0 = off
+  reachPitch: 0, reachYaw: 0, reachB0: 0.15, reachMax: 0.3, reachRamp: 0.3,
   // liftN > 0: swing lift-off height profile 1 - (1 - u)^liftN up to the peak (default shape is liftN 4: the foot leaves at full speed
   // and decelerates at 12 h / T^2, whose reaction unloads the stance sole; 2 = constant deceleration 2 h / T^2, same peak time)
   liftN: 0,
@@ -392,7 +404,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     startYaw: 0.5, targetYaw: 0.5, heading: 0.5, omega: 3.2, groundY: 0.5, weakness: 1.5,
     desperation: 0.5, legDecay: 1.5, giveTimer: -0.5, staggerT: 0.5, calmT: 0.5, lastLand: -10.5, failT: 0.5, bothOff: 0.5, bodyT: 0.5,
     time: 0.5, dt: 0.016, recoverySteps: 0, totalSteps: 0, closeSteps: 0, marginNow: 0.5, marginPred: 0.5, speed: 0.5,
-    shortfall: 0.5, notCapturable: 0, capSteps: 0, capResidual: 0.5, pelvisCmdY: 0.9, pelvisPoseY: 0.9, dropV: 0.5, dropVs: 0.5, descY: 0.9, descV: 0.5, descOn: false, ffSum: 0.5, refGlide: 0.5, lastFoot: -1, calmLand: false, refHold: false, pickFoot: -1, pickT: 0.5, settleHold: false, fixed: false, ncLanded: false, ncRun: 0, ncConfirmed: 0, thrown: 0, thrownFoot: -1, anchored: false, swingN: 0,
+    shortfall: 0.5, notCapturable: 0, capSteps: 0, capResidual: 0.5, pelvisCmdY: 0.9, pelvisPoseY: 0.9, dropV: 0.5, dropVs: 0.5, resPrev: 0.5, resRun: 0, mgPrev: 0.5, mgRun: 0, descY: 0.9, descV: 0.5, descOn: false, ffSum: 0.5, refGlide: 0.5, lastFoot: -1, calmLand: false, refHold: false, pickFoot: -1, pickT: 0.5, settleHold: false, fixed: false, ncLanded: false, ncRun: 0, ncConfirmed: 0, thrown: 0, thrownFoot: -1, anchored: false, swingN: 0,
     marginReal: 0.5, realT: 0.5, copClamp: 0.5, extConf: 0.5, dsT: 0.5, efOn: 0.5, efSus: 0.5, efLast: -10.5,
   };
   // (the 0.5 literals above only give V8 a double field representation; real initial values here)
@@ -1247,6 +1259,18 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         if (contact[k] === 1 && stance[k] === 1 && ftilt[k]! > BALANCE_B_TUNING.edgeTilt) { startFail(ctx, 'footRoll'); return; }
       }
     }
+    if (BALANCE_B_TUNING.resFail > 0) {
+      if (v.mode === MODE_SWING && v.capResidual > v.resPrev + 1e-4) v.resRun++; else v.resRun = 0;
+      v.resPrev = v.mode === MODE_SWING ? v.capResidual : 0;
+      const wh = Math.sqrt(s.states[pelvis * 13 + 10]! ** 2 + s.states[pelvis * 13 + 12]! ** 2);
+      if (v.disturbed && v.mode === MODE_SWING && v.recoverySteps <= 1 && v.capResidual > BALANCE_B_TUNING.resFail && v.resRun >= BALANCE_B_TUNING.resK
+        && wh > BALANCE_B_TUNING.resW && Math.hypot(xi[0]! - com[0]!, xi[1]! - com[2]!) > BALANCE_B_TUNING.resXi && ftilt[1 - v.swingSide]! > BALANCE_B_TUNING.resTilt) { startFail(ctx, 'notCapturable'); return; }
+    }
+    if (BALANCE_B_TUNING.ncGrow > 0) {
+      if (v.marginNow < v.mgPrev - 1e-4) v.mgRun++; else if (v.marginNow > v.mgPrev + 1e-4) v.mgRun = 0;
+      v.mgPrev = v.marginNow;
+      if (v.disturbed && v.recoverySteps >= 1 && v.notCapturable === 1 && v.marginNow < -BALANCE_B_TUNING.ncGrow && v.mgRun >= BALANCE_B_TUNING.resK) { startFail(ctx, 'notCapturable'); return; }
+    }
     if (BALANCE_B_TUNING.rollFail > 0 && v.disturbed && v.mode === MODE_SWING && v.marginNow < -BALANCE_B_TUNING.rollM) {
       const k = 1 - v.swingSide;
       if (contact[k] === 1 && ftilt[k]! > BALANCE_B_TUNING.rollTilt && ftiltRate[k]! > BALANCE_B_TUNING.rollRate) { startFail(ctx, 'footRoll'); return; }
@@ -1887,11 +1911,28 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
 
   function computeQdes(): void {
     // pelvis: heading yaw, tilted by half the lean
-    const ax = leanOut[0]! * 0.5, az = leanOut[1]! * 0.5;
+    let ax = leanOut[0]! * 0.5, az = leanOut[1]! * 0.5;
+    let yawAdd = 0;
+    if ((BALANCE_B_TUNING.reachPitch > 0 || BALANCE_B_TUNING.reachYaw > 0) && v.mode === MODE_SWING && v.swingHold === 0) {
+      const T = BALANCE_B_TUNING, fx = hfx(), fz = hfz();
+      const dx = swingTarget[0]! - P[0]!, dz = swingTarget[2]! - P[2]!;
+      const ramp = smooth01(v.swingT / Math.max(1e-3, v.swingDur * T.reachRamp));
+      const back = -(dx * fx + dz * fz);
+      if (T.reachPitch > 0 && back > T.reachB0) {
+        const p = Math.min(T.reachMax, T.reachPitch * (back - T.reachB0)) * ramp;
+        ax += fx * p; az += fz * p;
+      }
+      if (T.reachYaw > 0) {
+        // lateral offset of the target beyond the swing hip's side (positive = outward); yaw so the swing hip leads toward it
+        const lat = dx * fz - dz * fx, side = v.swingSide === 0 ? 1 : -1;
+        const out = lat * side - T.reachB0;
+        if (out > 0) yawAdd = -side * Math.min(T.reachMax, T.reachYaw * out) * ramp;
+      }
+    }
     const ang = Math.sqrt(ax * ax + az * az);
     let tx = 0, tz = 0, tw = 1;
     if (ang > 1e-9) { const s = Math.sin(ang / 2) / ang; tx = az * s; tz = -ax * s; tw = Math.cos(ang / 2); }
-    const hy = Math.sin(v.heading / 2), hw = Math.cos(v.heading / 2);
+    const hy = Math.sin((v.heading + yawAdd) / 2), hw = Math.cos((v.heading + yawAdd) / 2);
     Qdes[0] = tx * hw - tz * hy;
     Qdes[1] = tw * hy;
     Qdes[2] = tx * hy + tz * hw;
@@ -2378,7 +2419,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       lastTone.set(ctx.below.tone);
       v.pelvisCmdY = P[1]!;
       v.pelvisPoseY = P[1]!;
-      v.dropV = 0; v.dropVs = 0; v.descY = P[1]!; v.descV = 0;
+      v.dropV = 0; v.dropVs = 0; v.resPrev = 0; v.descY = P[1]!; v.descV = 0;
       stRamp[0] = 1; stRamp[1] = 1;
       v.started = true;
     },
