@@ -143,6 +143,10 @@ const NECK_Y0 = 1.47, NECK_Y1 = 1.6, NECK_R = 0.045;
 const KNEE_BAND = 0.08;
 /** Re-plans of a hand caught on the way (more than 4 cm off 0.4 s after its planned arrival), per target. */
 const MAX_REPLANS = 1;
+/** A hand still closing in on its target is not judged yet: every PROGRESS (m) it gains on its best
+ *  distance so far restarts the clock of the decisions on a slow hand (replan, other hand, unreachable,
+ *  assistNeeded). Without it those decisions flip on a few ms of arrival time (solver noise, the mirror side). */
+const PROGRESS = 0.01;
 /** Dead band (m) of the closed-loop correction round the contact point. */
 const CORR_DEADBAND = 0.01;
 /** A cooperating leg stops once the hand is this close (m) to the contact point on it. */
@@ -265,6 +269,7 @@ export const armReach = defineBehaviour({
     const unreachableSent = new Uint8Array(2);
     const nearTime = new Float64Array(2);
     const badTime = new Float64Array(2);
+    const bestDist = new Float64Array(2); // closest the hand has come since its clock last restarted
     const lateral = new Float64Array(2); // 'both': side-by-side shift along the surface (m)
     // trunk rotation vector (parent rest axes), tracked: 3 × (value, velocity, target)
     const TR = new Float64Array(9);
@@ -1052,7 +1057,7 @@ export const armReach = defineBehaviour({
             if (!active[h]) continue;
             L = Math.max(L, plan(ctx, h));
             corr[3 * h] = 0; corr[3 * h + 1] = 0; corr[3 * h + 2] = 0;
-            reached[h] = 0; unreachableSent[h] = 0; nearTime[h] = 0; badTime[h] = 0;
+            reached[h] = 0; unreachableSent[h] = 0; nearTime[h] = 0; badTime[h] = 0; bestDist[h] = 1e9;
             // the arm's configuration: start = measured now; goal = best final configuration
             const st = ctx.sensors.states;
             for (let k = 0; k < 4; k++) measureJoint(st, JOINTS[4 * h + k]!, measPose);
@@ -1221,6 +1226,7 @@ export const armReach = defineBehaviour({
             // the IK target includes this behaviour's own sag correction and press depth: discount them
             const own = Math.sqrt(corr[3 * h]! * corr[3 * h]! + corr[3 * h + 1]! * corr[3 * h + 1]! + corr[3 * h + 2]! * corr[3 * h + 2]!) + pressDepth;
             if (residual - own > 0.04 || (dist > 0.04 && !reached[h])) {
+              if (dist < bestDist[h]! - PROGRESS) { bestDist[h] = dist; badTime[h] = 0; } // still closing in
               badTime[h] = badTime[h]! + dt;
               if (replans < MAX_REPLANS && badTime[h]! >= 0.4 - 1e-9 && dist > 0.04) {
                 // the hand is caught on the way (another part in the way of the real arm, which
@@ -1242,7 +1248,9 @@ export const armReach = defineBehaviour({
                   e.residual = residual;
                   ctx.emit('unreachable', e);
                 }
-                if (!assistSent && targetLeg >= 0 && !legsOn && dist > 0.04) {
+                // the hand's own re-plan comes first: a hand caught or slipped off is laid out again
+                // before the legs are asked for (a request that flips on whether it slipped is noise)
+                if (!assistSent && targetLeg >= 0 && !legsOn && dist > 0.04 && (residual - own > 0.04 || (replans >= MAX_REPLANS && !needPlan))) {
                   assistSent = true;
                   legAssist(ctx, h);
                   evAssist.residual = dist;
@@ -1252,6 +1260,7 @@ export const armReach = defineBehaviour({
               }
             } else {
               badTime[h] = 0;
+              bestDist[h] = dist;
             }
           }
           if (!reached[h]) allReached = false;
