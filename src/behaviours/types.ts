@@ -55,6 +55,13 @@ export interface ControlFrame {
    * type-check.
    */
   minSubsteps?: number;
+  /**
+   * Solver velocity iterations per substep this layer asks for in the following
+   * step (solver convergence, e.g. load transfer through a closed leg chain).
+   * Same rules as `minSubsteps`: 0 = no request, max over layers with weight
+   * > 0, sanitised; the world steps with max(backend base, largest request).
+   */
+  minVelocityIterations?: number;
 }
 
 /**

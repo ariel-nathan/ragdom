@@ -193,10 +193,15 @@ export interface World {
    * Time spent in the last `step`, split by phase (ms), plus its substeps:
    * `substeps` = what the physics step used (base, behaviour request and boosts
    * combined by max); `requestedSubsteps` = the largest ControlFrame.minSubsteps
-   * of the characters that step (0 = no request). Both always filled by the
-   * built-in world; optional only for hand-made worlds.
+   * of the characters that step (0 = no request); `velocityIterations` /
+   * `requestedVelocityIterations` the same for solver velocity iterations per
+   * substep (0 = backend does not report). All always filled by the built-in
+   * world; optional only for hand-made worlds.
    */
-  readonly timings: { sensors: number; behaviours: number; muscles: number; physics: number; total: number; substeps?: number; requestedSubsteps?: number };
+  readonly timings: {
+    sensors: number; behaviours: number; muscles: number; physics: number; total: number;
+    substeps?: number; requestedSubsteps?: number; velocityIterations?: number; requestedVelocityIterations?: number;
+  };
 
   dispose(): void;
 }

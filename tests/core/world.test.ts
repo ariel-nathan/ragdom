@@ -428,6 +428,31 @@ describe('world: behaviour substep request (ControlFrame.minSubsteps)', () => {
     w.dispose();
   });
 
+  it('stub behaviours: velocity-iteration request -> max(base 20, requests) for the next step, reported in timings', async () => {
+    const w = await groundWorld();
+    const a = w.spawnCharacter({ position: [0, 0.95, 0] });
+    const b = w.spawnCharacter({ position: [2, 0.95, 0] });
+    w.step();
+    expect(w.timings.velocityIterations).toBe(20);
+    expect(w.timings.requestedVelocityIterations).toBe(0);
+    frameOf(a).minVelocityIterations = 30;
+    frameOf(b).minVelocityIterations = 40;
+    w.step();
+    expect(w.backend.lastVelocityIterations).toBe(40);
+    expect(w.timings.velocityIterations).toBe(40);
+    expect(w.timings.requestedVelocityIterations).toBe(40);
+    frameOf(b).minVelocityIterations = 0;
+    w.step();
+    expect(w.timings.velocityIterations).toBe(30);
+    frameOf(a).minVelocityIterations = 10; // below base
+    w.step();
+    expect(w.timings.velocityIterations).toBe(20);
+    frameOf(a).minVelocityIterations = 0;
+    w.step();
+    expect(w.timings.velocityIterations).toBe(20);
+    w.dispose();
+  });
+
   it('stub behaviours: honoured with the quality policy disabled; base set via WorldOptions.substeps', async () => {
     const w = await createWorld({ seed: 1, substeps: 4, quality: { enabled: false } });
     w.addStatic({ name: 'ground', shape: { kind: 'box', halfExtents: [50, 1, 50] }, position: [0, -1, 0], friction: 1 });

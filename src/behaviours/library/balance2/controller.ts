@@ -74,8 +74,9 @@ export const BALANCE_B_TUNING = {
   toeRef: 0, toeRefMax: 0.6, swingPelvisLead: 0,
   ankleFF: 1, failLegDown: 0,
   failNoUnpl: 1,
-  // physics substeps requested for the step after each update (ControlFrame.minSubsteps; 0 = no request)
-  substeps: 4,
+  // physics substeps / solver velocity iterations requested for the step after each update
+  // (ControlFrame.minSubsteps / minVelocityIterations; 0 = no request)
+  substeps: 4, velIters: 20,
 };
 
 
@@ -1474,6 +1475,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       v.time = ctx.time;
       v.dt = ctx.dt;
       ctx.out.minSubsteps = BALANCE_B_TUNING.substeps;
+      ctx.out.minVelocityIterations = BALANCE_B_TUNING.velIters;
       readState(ctx);
       computeWeakness(ctx);
       countAir();

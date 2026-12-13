@@ -332,6 +332,11 @@ class JoltBackend implements PhysicsBackend {
   private readonly basePosIter: number;
   private readonly boostPosIter: number;
   private curPosIter: number;
+  private baseVelIter: number;
+  private curVelIter: number;
+  /** One-step velocity-iteration raise from requestVelocityIterations (0 = none); cleared by step(). */
+  private reqVelIter = 0;
+  lastVelocityIterations = 0;
   private boostSub = 0;
   private boostFrames = 0;
   /** One-step base raise from requestSubsteps (0 = none); cleared by step(). */
@@ -445,6 +450,8 @@ class JoltBackend implements PhysicsBackend {
     this.basePosIter = phys.mNumPositionSteps;
     this.boostPosIter = Math.max(0, Math.floor((o as JoltBackendOptions).boostPositionIterations ?? 10));
     this.curPosIter = this.basePosIter;
+    this.baseVelIter = Math.max(1, Math.floor(phys.mNumVelocitySteps));
+    this.curVelIter = phys.mNumVelocitySteps;
 
     this.sV = new J.Vec3(0, 0, 0);
     this.sV2 = new J.Vec3(0, 0, 0);
@@ -1400,6 +1407,16 @@ class JoltBackend implements PhysicsBackend {
     }
   }
 
+  setVelocityIterations(iterations: number): void {
+    const n = Math.floor(iterations);
+    if (n >= 1) this.baseVelIter = n; // NaN / < 1: ignored
+  }
+
+  requestVelocityIterations(iterations: number): void {
+    const n = Math.floor(iterations);
+    if (n > this.reqVelIter) this.reqVelIter = n; // NaN/negative: no effect
+  }
+
   requestSubsteps(substeps: number): void {
     const s = Math.floor(substeps);
     if (s > this.reqSub) this.reqSub = s; // NaN/negative: no effect
@@ -1419,10 +1436,16 @@ class JoltBackend implements PhysicsBackend {
     this.lastSubsteps = sub;
     this.lastDt = dt;
     const posIter = boosted && this.boostPosIter > 0 ? Math.max(this.boostPosIter, this.basePosIter) : this.basePosIter;
-    if (posIter !== this.curPosIter) {
+    let velIter = this.baseVelIter;
+    if (this.reqVelIter > velIter) velIter = this.reqVelIter;
+    this.reqVelIter = 0;
+    this.lastVelocityIterations = velIter;
+    if (posIter !== this.curPosIter || velIter !== this.curVelIter) {
       this.phys.mNumPositionSteps = posIter;
+      this.phys.mNumVelocitySteps = velIter;
       this.ps.SetPhysicsSettings(this.phys);
       this.curPosIter = posIter;
+      this.curVelIter = velIter;
     }
     // contacts: the previous front becomes the back buffer (used for sleep carry-over)
     const prev = this.front;

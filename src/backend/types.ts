@@ -290,6 +290,20 @@ export interface PhysicsBackend {
    * to `boostSubsteps(substeps, 1)`).
    */
   requestSubsteps?(substeps: number): void;
+  /**
+   * Base solver velocity iterations per substep (BackendOptions.velocityIterations), changeable
+   * at runtime; values < 1 are ignored. The Jolt backend always provides it; optional only so
+   * that older hand-made backends still type-check.
+   */
+  setVelocityIterations?(iterations: number): void;
+  /**
+   * Like requestSubsteps for solver velocity iterations: the NEXT step uses at least this many
+   * per substep; several calls before one step keep the largest. Used by the world for
+   * ControlFrame.minVelocityIterations. Jolt provides it (same optionality rule).
+   */
+  requestVelocityIterations?(iterations: number): void;
+  /** Velocity iterations per substep the last `step` used (Jolt provides it; same optionality rule). */
+  readonly lastVelocityIterations?: number;
   /** Substeps the last `step` actually used. */
   readonly lastSubsteps: number;
 

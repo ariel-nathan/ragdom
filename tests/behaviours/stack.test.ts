@@ -478,6 +478,27 @@ describe('substep request (ControlFrame.minSubsteps)', () => {
     expect(o.minSubsteps).toBe(0);
   });
 
+  it('minVelocityIterations blends the same way (max over weighted layers, sanitised, cleared)', () => {
+    const a = createControlFrame(J), b = createControlFrame(J), o = createControlFrame(J);
+    expect(a.minVelocityIterations).toBe(0);
+    a.minVelocityIterations = 30;
+    b.minVelocityIterations = 40;
+    blendLayer(a, b, 0, o);
+    expect(o.minVelocityIterations).toBe(30);
+    blendLayer(a, b, 0.5, o);
+    expect(o.minVelocityIterations).toBe(40);
+    b.minVelocityIterations = NaN;
+    blendLayer(a, b, 1, o);
+    expect(o.minVelocityIterations).toBe(30);
+    b.minVelocityIterations = 30.5;
+    blendLayer(createControlFrame(J), b, 1, o);
+    expect(o.minVelocityIterations).toBe(31);
+    copyFrame(a, o);
+    expect(o.minVelocityIterations).toBe(30);
+    clearToNeutral(o);
+    expect(o.minVelocityIterations).toBe(0);
+  });
+
   it('a layer that does not write it requests nothing (cleared to 0 before every update)', () => {
     const stack = createBehaviourStack(rig, createRng(1));
     const r = { n: 6 };

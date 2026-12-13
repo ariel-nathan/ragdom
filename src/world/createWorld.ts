@@ -11,7 +11,9 @@
  * quality-policy boost). The behaviour request raises the base for that one step only
  * (backend.requestSubsteps: no boost side effects such as extra position iterations) and
  * applies whether or not the quality policy is enabled. Reported in `timings.substeps` /
- * `timings.requestedSubsteps`.
+ * `timings.requestedSubsteps`. ControlFrame.minVelocityIterations works the same way for the
+ * solver's velocity iterations per substep (backend.requestVelocityIterations; `timings.velocityIterations`
+ * / `timings.requestedVelocityIterations`).
  *
  * Collision groups: each character gets its own group id (its parts collide with each
  * other except parent/child pairs; different characters always collide). Statics and
@@ -403,7 +405,7 @@ class WorldImpl implements World {
   time = 0;
   stepCount = 0;
   readonly characters: CharacterImpl[] = [];
-  readonly timings = { sensors: 0, behaviours: 0, muscles: 0, physics: 0, total: 0, substeps: 0, requestedSubsteps: 0 };
+  readonly timings = { sensors: 0, behaviours: 0, muscles: 0, physics: 0, total: 0, substeps: 0, requestedSubsteps: 0, velocityIterations: 0, requestedVelocityIterations: 0 };
   bodiesVersion = 0;
   private readonly ownsBackend: boolean;
   private readonly rng: Rng;
@@ -671,7 +673,7 @@ class WorldImpl implements World {
     const q = this.quality;
     let tSens = 0, tBeh = 0, tMus = 0;
     let fast = false;
-    let req = 0;
+    let req = 0, reqVel = 0;
     this.mapContacts();
     if (q.enabled) {
       // Impact: a contact point (speculative ones included: about to hit) that was closing faster
@@ -701,6 +703,8 @@ class WorldImpl implements World {
       ch.control = frame;
       const ms = frame.minSubsteps;
       if (ms !== undefined && ms > req) req = ms; // NaN: no request
+      const mv = frame.minVelocityIterations;
+      if (mv !== undefined && mv > reqVel) reqVel = mv;
       const c = performance.now();
       ch.muscles.apply(frame);
       ch.updateAssistStats(frame);
@@ -716,6 +720,8 @@ class WorldImpl implements World {
       if (be.requestSubsteps) be.requestSubsteps(req);
       else be.boostSubsteps(req, 1);
     }
+    reqVel = reqVel > 1e6 ? 1e6 : Math.ceil(reqVel);
+    if (reqVel > 0 && be.requestVelocityIterations) be.requestVelocityIterations(reqVel);
     if (q.enabled) {
       const s = this.policySubsteps(fast);
       if (s > 0) be.boostSubsteps(s, 1);
@@ -727,6 +733,8 @@ class WorldImpl implements World {
     const tm = this.timings;
     tm.substeps = be.lastSubsteps;
     tm.requestedSubsteps = req;
+    tm.velocityIterations = be.lastVelocityIterations ?? 0;
+    tm.requestedVelocityIterations = reqVel;
     tm.sensors = tSens;
     tm.behaviours = tBeh;
     tm.muscles = tMus;
