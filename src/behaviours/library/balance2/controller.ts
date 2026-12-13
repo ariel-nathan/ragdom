@@ -67,7 +67,7 @@ export const BALANCE_B_TUNING = {
   swingTravelA: 0.16, swingTravelB: 0.86, swingPeak: 0.42,
   liftHip: 2, liftKnee: 0.4,
   eventDelay: 0.1, eventActive: 0.06,
-  hopelessDist: 0.4, hopelessSpeed: 1.8, toeLift: 1, toeLiftMax: 0.06,
+  hopelessDist: 0.4, hopelessSpeed: 1.8, toeLift: 0, toeLiftMax: 0.06,
 };
 
 
