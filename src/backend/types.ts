@@ -111,9 +111,14 @@ export const CONTACT_STRIDE = 9;
  * one entry per contact point, valid until the next `step`.
  * data layout per contact: point xyz (world; backends report it at the END-of-step pose of
  * bodyA, i.e. consistent with readStates after the step), normal xyz (unit, pointing from
- * bodyB toward bodyA), penetration depth (m, >= 0), approach speed (m/s along
- * the normal before solving, >= 0 when closing), normal impulse (N·s summed over
- * the step; 0 when `capabilities.contactImpulses` is false).
+ * bodyB toward bodyA), penetration depth (m, >= 0; = max(0, −separation) when `separation`
+ * is given), approach speed (m/s along the normal before solving, >= 0 when closing), normal
+ * impulse (N·s summed over the step; 0 when `capabilities.contactImpulses` is false).
+ *
+ * The buffer can contain SPECULATIVE points: a solver may report a contact pair before the
+ * shapes touch (Jolt does within its speculative contact distance). Such points have
+ * `separation > 0`; consumers that need actual contact must filter on it (the world does, see
+ * CONTACT_TOUCH_TOLERANCE in src/world/createWorld.ts).
  */
 export interface ContactBuffer {
   readonly count: number;
@@ -121,6 +126,12 @@ export interface ContactBuffer {
   readonly bodyA: Int32Array;
   readonly bodyB: Int32Array;
   readonly data: Float32Array;
+  /**
+   * Optional (Jolt provides it): signed separation (m) of the two surfaces along the normal at
+   * the point, at the END-of-step poses (same time as the point): < 0 overlapping (= −depth),
+   * > 0 a gap (speculative point, not touching). One float per contact, parallel to bodyA.
+   */
+  readonly separation?: Float32Array;
 }
 
 export interface QueryFilter {
