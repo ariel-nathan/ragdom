@@ -58,8 +58,7 @@ describe('bodyBalanceB on official phase 2 scenarios (own runner)', () => {
     expect(r.assist.netForcePeak).toBeLessThan(1);
     expect(r.assist.netTorquePeak).toBeLessThan(1);
   }, 60000);
-  // known miss: 30 N·s pushes mostly recover, but with too many steps / support slide (see the report)
-  it.fails('push 30 N·s forward: official checks pass', async () => {
+  it('push 30 N·s forward: official checks pass', async () => {
     const r = await runOfficial('push-000-30', 1);
     expect(r.checks.filter((c) => !c.pass).map((c) => c.name)).toEqual([]);
   }, 60000);

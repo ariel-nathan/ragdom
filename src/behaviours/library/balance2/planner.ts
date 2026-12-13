@@ -3,6 +3,25 @@
  *
  * Conventions as in controller.ts: horizontal vectors are (x, z); heading frame forward (fx, fz),
  * left (fz, −fx). `side` is +1 when the left foot swings (it lands to the left of the stance foot), −1 for the right.
+ *
+ * Interface for the execution layer, swing over uneven ground (ledges, steps down, boxes) — proposed, not yet
+ * implemented: the planner (or planTarget's caller) fills a ground profile along the straight swing path from
+ * lift-off (wx, wz) to the landing point (x, z) by raycasting down at PROFILE_N evenly spaced points
+ * (s = 0 at lift-off … 1 at landing), using the same probe as probeGround:
+ *
+ *   interface SwingGroundProfile {
+ *     n: number;                 // samples used (≤ PROFILE_N = 8)
+ *     s: Float64Array;           // path parameter of each sample, 0..1
+ *     y: Float64Array;           // ground height at each sample (world y; NaN where the ray found nothing)
+ *     maxY: number;              // highest ground strictly between lift-off and landing
+ *     maxS: number;              // where that is (path parameter)
+ *     landY: number;             // ground height at the landing point (= swingTarget[1] today)
+ *   }
+ *
+ * The execution layer then sets the swing apex to clear max(maxY, landY, lift-off height) + clearance, with the apex
+ * placed at maxS rather than mid-swing, and descends to landY only after passing the last sample above landY
+ * (so a foot stepping down off a ledge does not clip the ledge's edge). For a crossover (plan.cross = 1) the
+ * profile is taken along the via point path. Preallocated once; no allocation per update.
  */
 import { makeRect, type Rect } from './geometry.js';
 
