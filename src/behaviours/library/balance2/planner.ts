@@ -79,6 +79,12 @@ export interface StepPlanInput {
   /** Scale on the reach model, and which table: 0 REACH_TABLE (toe-strike swing), 1 REACH_TABLE_ACC (accurate swing). */
   reachScale: number;
   reachTable: number;
+  /** Scale on the reach model for the backward part of a step (1 + (reachBack - 1) * backward fraction; 1 = off). */
+  reachBack: number;
+  /** Backward limit applied by place() (set by the capturability simulation from capBack; 0 = none). */
+  backLim: number;
+  /** Longest backward step (m behind the stance foot along the heading) in the capturability simulation's later steps (0 = 0.7 maxStepLength). */
+  capBack: number;
   /**
    * Crossover: when the capture point needs the foot at least crossNeed beyond the stance foot's line on the
    * stance side (lateral offset below −crossNeed), the swing foot may cross in front of the stance foot, landing up
@@ -144,7 +150,7 @@ export function createStepPlanInput(hx: number, hz: number): StepPlanInput {
     stance: makeRect(hx, hz), sx: 0.5, sz: 0.5, xix: 0.5, xiz: 0.5, omega: 3.2, T: 0.36, hfx: 0.5, hfz: 0.5, side: 1,
     speed: 0.5, weakness: 1.5, copMargin: 0.02, predMargin: 0.035, tdFrac: 0.88, delay: 1 / 60, overshoot: 0.02, overLat: 0.07,
     wx: 0.5, wz: 0.5, Tswing: 0, reachScale: 1, reachTable: 0, crossMax: 0, crossNeed: 0.05, crossLon: 0.2, minWidth: 0.14, maxWidth: 0.7, maxStepLength: 0.75,
-    capSteps: 0, capT: 0.27, capMargin: 0, exAx: 0, exAz: 0, exHold: 1,
+    capSteps: 0, capT: 0.27, capMargin: 0, exAx: 0, exAz: 0, exHold: 1, reachBack: 1, capBack: 0, backLim: 0,
   };
 }
 
@@ -227,7 +233,7 @@ function capturability(p: StepPlanInput, out: StepPlan): void {
   q.stance.hx = hx; q.stance.hz = hz; q.stance.fx = fx; q.stance.fz = fz;
   q.omega = p.omega; q.hfx = fx; q.hfz = fz; q.speed = p.speed; q.weakness = p.weakness;
   q.copMargin = p.copMargin; q.predMargin = p.predMargin; q.tdFrac = 1; q.delay = 0;
-  q.overshoot = p.overshoot; q.overLat = p.overLat; q.reachScale = p.reachScale; q.reachTable = p.reachTable;
+  q.overshoot = p.overshoot; q.overLat = p.overLat; q.reachScale = p.reachScale; q.reachBack = p.reachBack; q.backLim = p.capBack; q.capBack = 0; q.reachTable = p.reachTable;
   q.crossMax = p.crossMax; q.exAx = p.exAx; q.exAz = p.exAz; q.exHold = p.exHold; q.crossNeed = p.crossNeed; q.crossLon = p.crossLon;
   q.minWidth = p.minWidth; q.maxWidth = p.maxWidth; q.maxStepLength = p.maxStepLength;
   q.T = p.capT; q.Tswing = p.Tswing > 0 ? p.capT + 0.05 : 0; q.capSteps = 0;
@@ -260,6 +266,7 @@ function place(p: StepPlanInput, out: StepPlan, dx: number, dz: number, cross: b
   const maxL = p.maxStepLength * (0.6 + 0.4 * p.weakness);
   if (lon > maxL) lon = maxL;
   if (lon < -0.7 * maxL) lon = -0.7 * maxL;
+  if (p.backLim > 0 && lon < -p.backLim) lon = -p.backLim;
   const len = Math.sqrt(lat * lat + lon * lon);
   if (len > maxL) { const k = maxL / len; lat *= k; lon *= k; if (out.cross === 0 && lat < p.minWidth) lat = p.minWidth; }
   out.x = p.sx + sg * lx * lat + fx * lon;
@@ -268,7 +275,8 @@ function place(p: StepPlanInput, out: StepPlan, dx: number, dz: number, cross: b
   if (p.Tswing > 0) {
     const wx = out.x - p.wx, wz = out.z - p.wz, wl = Math.sqrt(wx * wx + wz * wz);
     if (wl > 1e-6) {
-      const rl = p.reachScale * reachLimit((wx * lx + wz * lz) * sg, wx * fx + wz * fz, p.Tswing, p.weakness, p.reachTable);
+      const bk = p.reachBack !== 1 && wl > 1e-6 ? Math.max(0, -(wx * fx + wz * fz) / wl) : 0;
+      const rl = p.reachScale * (1 + (p.reachBack - 1) * bk) * reachLimit((wx * lx + wz * lz) * sg, wx * fx + wz * fz, p.Tswing, p.weakness, p.reachTable);
       if (wl > rl) {
         out.x = p.wx + wx * rl / wl; out.z = p.wz + wz * rl / wl;
         // never cross: keep the minimum width beside the stance foot
