@@ -55,6 +55,8 @@ export const BALANCE_B_TUNING = {
   replanUntil: 0.65, maxTargetSpeed: 2.5, maxDrift: 0.07, predMargin: 0.035,
   ffTorqueFrac: 0.85,
   copKi: 4, copILimit: 0.05,
+  // integral gain while balancing on one foot during a requested step / hold (a long hold winds the integral up)
+  copKiVol: 2,
   reanchor: 0.006, followLegs: 0, heightKp: 12000, heightKd: 1500,
   swingOuter: 1.2,
   hipLeadExtra: 0.02,
@@ -74,6 +76,14 @@ export const BALANCE_B_TUNING = {
   toeRef: 1, toeRefMax: 0.6, swingPelvisLead: 0.04,
   ankleFF: 1, failLegDown: 0,
   failNoUnpl: 1,
+  // a standing foot hanging over lower ground (drop onto uneven footing): the pelvis descends at most hangDrop m/s
+  // until that foot touches (0 = off)
+  hangDrop: 0.05,
+  // hangDrop only while standing undisturbed (mode STAND, no recovery in progress), not between the steps of a recovery (1 = on)
+  hangStand: 1,
+  // stance sole normal: at most nrmDev (slope, tan) away from the terrain plane, the slow mean (nrmPlaneT s) of the
+  // contact normals of both feet: a slope tilts both feet alike and persists, a bump under one sole does not (0 = off)
+  nrmDev: 0.05, nrmPlaneT: 1.0,
   // Two swing regimes (round 4): below accSpeed COM speed the accurate swing (toeRef, swingPelvisLead, swingOuter,
   // swingPeak) with durations scaled by durScale and floored at durFloor; faster steps (support must arrive within
   // about 0.3 s: the stance leg cannot buy time) keep the plain timing and fastPeak/fastOuter; closing steps
@@ -224,6 +234,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   const quietF = new Int32Array(2);
   const sNrm = Float64Array.of(0, 1, 0, 0, 1, 0);
   const sNrmAge = new Float64Array(2);
+  const gPlane = Float64Array.of(0, 1, 0);
+  let planeOk = false;
   const footPos = new Float64Array(6), footVel = new Float64Array(6), footNrm = new Float64Array(6), footFwd = new Float64Array(4);
   const contact = new Uint8Array(2), touching = new Uint8Array(2);
   const groundH = new Float64Array(2);
@@ -295,6 +307,13 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         sNrmAge[k] = sNrmAge[k]! + 1 / 60;
         const a = sNrmAge[k]! < BALANCE_B_TUNING.nrmSnap ? 1 : BALANCE_B_TUNING.nrmFilter;
         let nx = sNrm[3 * k]! + (footNrm[3 * k]! - sNrm[3 * k]!) * a, ny = sNrm[3 * k + 1]! + (footNrm[3 * k + 1]! - sNrm[3 * k + 1]!) * a, nz = sNrm[3 * k + 2]! + (footNrm[3 * k + 2]! - sNrm[3 * k + 2]!) * a;
+        const md = BALANCE_B_TUNING.nrmDev;
+        if (md > 0 && planeOk && ny > 0.3) {
+          const gx = gPlane[0]! / gPlane[1]!, gz = gPlane[2]! / gPlane[1]!;
+          let sx = nx / ny - gx, sz = nz / ny - gz;
+          const dl = Math.sqrt(sx * sx + sz * sz);
+          if (dl > md) { sx *= md / dl; sz *= md / dl; nx = (gx + sx) * ny; nz = (gz + sz) * ny; }
+        }
         const hl = Math.sqrt(nx * nx + nz * nz), mt = BALANCE_B_TUNING.nrmMaxTilt;
         if (hl > mt * ny) { nx *= mt * ny / hl; nz *= mt * ny / hl; }
         const l = Math.sqrt(nx * nx + ny * ny + nz * nz);
@@ -320,6 +339,19 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       footFwd[2 * k] = fx; footFwd[2 * k + 1] = fz;
       const r = rect[k]!;
       r.cx = footPos[3 * k]!; r.cz = footPos[3 * k + 2]!; r.fx = fx; r.fz = fz;
+    }
+    {
+      // terrain plane: slow mean of the raw contact normals (snapped at the first contact)
+      let cx = 0, cy = 0, cz = 0, cn = 0;
+      for (let k = 0; k < 2; k++) if (contact[k] === 1) { cx += footNrm[3 * k]!; cy += footNrm[3 * k + 1]!; cz += footNrm[3 * k + 2]!; cn++; }
+      if (cn > 0 && cy / cn > 0.3) {
+        cx /= cn; cy /= cn; cz /= cn;
+        const a = planeOk ? Math.min(1, (1 / 60) / BALANCE_B_TUNING.nrmPlaneT) : 1;
+        let px = gPlane[0]! + (cx - gPlane[0]!) * a, py = gPlane[1]! + (cy - gPlane[1]!) * a, pz = gPlane[2]! + (cz - gPlane[2]!) * a;
+        const l = Math.sqrt(px * px + py * py + pz * pz);
+        gPlane[0] = px / l; gPlane[1] = py / l; gPlane[2] = pz / l;
+        planeOk = true;
+      }
     }
     const sc = s.supportCenter[1]!;
     v.groundY = s.supportCount > 0 && Number.isFinite(sc) ? sc : Math.min(footPos[1]!, footPos[4]!);
@@ -934,7 +966,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
    * the realised centre of pressure (the pose drives and unmodelled torques shift it by 1-2 cm).
    */
   function integrateCop(ex: number, ez: number, dt: number): void {
-    const ki = BALANCE_B_TUNING.copKi, lim = BALANCE_B_TUNING.copILimit;
+    const ki = v.mode === MODE_SWING && v.voluntary ? BALANCE_B_TUNING.copKiVol : BALANCE_B_TUNING.copKi, lim = BALANCE_B_TUNING.copILimit;
     let x = copI[0]! + ex * ki * dt, z = copI[1]! + ez * ki * dt;
     const l = Math.sqrt(x * x + z * z);
     if (l > lim) { x *= lim / l; z *= lim / l; }
@@ -1150,8 +1182,13 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     const floor = gy + standPelvisH - (v.mode === MODE_SWING && v.swingHold === 0 ? BALANCE_B_TUNING.maxDropSwing : BALANCE_B_TUNING.maxDrop) - 0.04 * v.desperation;
     if (hipY < floor) hipY = floor;
     // desired height for the feed-forward height servo (rate-limited), and the pose-target height
-    v.pelvisCmdY += Math.min(Math.max(hipY - v.pelvisCmdY, -0.6 * dt), 0.4 * dt);
+    let dropRate = 0.6;
+    if (BALANCE_B_TUNING.hangDrop > 0 && (BALANCE_B_TUNING.hangStand !== 1 || (v.mode === MODE_STAND && !v.disturbed))) {
+      for (let k = 0; k < 2; k++) if (stance[k] === 1 && touching[k] === 0 && touching[1 - k] === 1 && clearance[k]! < BALANCE_B_TUNING.reachDown) dropRate = BALANCE_B_TUNING.hangDrop;
+    }
+    v.pelvisCmdY += Math.min(Math.max(hipY - v.pelvisCmdY, -dropRate * dt), 0.4 * dt);
     let py = Math.min(Math.max(hipY, P[1]! - (v.mode === MODE_SWING ? 0.03 : 0.04)), P[1]! + 0.02);
+    if (dropRate < 0.6 && py < v.pelvisPoseY - dropRate * dt) py = v.pelvisPoseY - dropRate * dt;
     // rise gently (after a step the stance legs re-extend; a jump in the height target bounces the load)
     if (py > v.pelvisPoseY + BALANCE_B_TUNING.pelvisRise * dt) py = Math.max(v.pelvisPoseY + BALANCE_B_TUNING.pelvisRise * dt, P[1]! - 0.01);
     pelvisCmd[1] = py;

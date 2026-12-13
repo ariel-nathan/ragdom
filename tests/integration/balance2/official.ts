@@ -11,6 +11,7 @@ import type { Check, Scenario } from '../../../src/harness/index.js';
 import { analyse } from '../../../src/harness/scenarios/phase2/index.js';
 import type { RunAnalysis } from '../../../src/harness/scenarios/phase2/judge.js';
 import { createWorld } from '../../../src/world/index.js';
+import { createJoltBackend } from '../../../src/backend/jolt/index.js';
 import type { Character, World } from '../../../src/world/types.js';
 import type { BehaviourDef } from '../../../src/behaviours/types.js';
 import { bodyBalanceB, type BalanceBController } from '../../../src/behaviours/library/balance2/index.js';
@@ -110,7 +111,7 @@ export async function runOfficial(name: string, seed: number, opts: OfficialOpti
       opts.onStep?.(c, holder.ctrl, ctx.world);
     },
   };
-  const [r] = await runScenario(wrapped, (s) => createWorld({ seed: s }), { seeds: [seed], keepPoses: true, diagnosticsEvery: 1 });
+  const [r] = await runScenario(wrapped, async (s) => createWorld({ seed: s, ...(process.env.B2POS ? { backend: await createJoltBackend({ positionIterations: Number(process.env.B2POS) } as never) } : {}) }), { seeds: [seed], keepPoses: true, diagnosticsEvery: 1 });
   if (!r) throw new Error('no result');
   let analysis: RunAnalysis | undefined;
   if (r.recording.meta?.p2kind !== undefined) {
