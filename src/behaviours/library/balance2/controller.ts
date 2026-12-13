@@ -17,10 +17,11 @@ import type { Behaviour, BehaviourContext, BehaviourStatus } from '../../types.j
 import { TONE_MAX } from '../../types.js';
 import { createBodyKinematics, createJointTorques } from './dynamics.js';
 import {
-  capturePointAtA, clampToRectA, hullOfRects, makeRect, minJerk, minJerkAcc, minJerkVel, polygonClampA, polygonDistanceA, smooth01, wrapPi,
+  clampToRectA, hullOfRects, makeRect, minJerk, minJerkAcc, minJerkVel, polygonClampA, polygonDistanceA, smooth01, wrapPi,
   type Rect,
 } from './geometry.js';
 import type { BALANCE_B_PARAMS } from './params.js';
+import { createStepPlan, createStepPlanInput, planFoothold } from './planner.js';
 
 export type BalanceBParams = Readonly<InferParams<typeof BALANCE_B_PARAMS>>;
 
@@ -201,6 +202,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   const groundH = new Float64Array(2);
   const clearance = new Float64Array(2), ftilt = new Float64Array(2), load = new Float64Array(2);
   const rect: Rect[] = [makeRect(footHX, footHZ), makeRect(footHX, footHZ)];
+  const planIn = createStepPlanInput(footHX, footHZ), plan = createStepPlan();
+  planIn.minWidth = MIN_WIDTH; planIn.maxWidth = MAX_WIDTH;
   const tmpRect = makeRect(footHX, footHZ);
   const P = new Float64Array(3), Q = new Float64Array(4);
   const com = new Float64Array(3), vel = new Float64Array(3);
@@ -382,43 +385,18 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
    * close to ξ as the sole allows, plus an overshoot, constrained in the heading frame.
    */
   function planTarget(sw: number, T: number): void {
-    const st = 1 - sw;
-    const sg = sw === 0 ? 1 : -1;
-    const fx = hfx(), fz = hfz(), lx = fz, lz = -fx;
-    // the realised COP stays well inside the sole: predict with a deep margin (conservative, longer steps)
-    {
-      const r = rect[st]!;
-      const dx0 = xiP[0]! - r.cx, dz0 = xiP[1]! - r.cz;
-      const a = Math.min(Math.max(dx0 * r.fx + dz0 * r.fz, -(r.hz - COP_MARGIN)), r.hz - COP_MARGIN);
-      const b = Math.min(Math.max(dx0 * r.fz - dz0 * r.fx, -(r.hx - BALANCE_B_TUNING.predMargin)), r.hx - BALANCE_B_TUNING.predMargin);
-      v2[0] = r.cx + r.fx * a + r.fz * b; v2[1] = r.cz + r.fz * a - r.fx * b;
-    }
-    // touchdown comes a little before the nominal end of the swing (contact after landAt), plus the sensor delay
-    const Ttd = T * BALANCE_B_TUNING.tdFrac + 1 / 60;
-    (ga[0] = v2[0]!, ga[1] = v2[1]!, ga[2] = xiP[0]!, ga[3] = xiP[1]!, ga[4] = v.omega, ga[5] = Ttd, capturePointAtA(ga, v2b));
-    const tx = v2b[0]!, tz = v2b[1]!;
-    let ux = tx - v2[0]!, uz = tz - v2[1]!;
-    const ul = Math.sqrt(ux * ux + uz * uz);
-    if (ul > 1e-6) { ux /= ul; uz /= ul; } else { ux = fx; uz = fz; }
-    // overshoot, larger across (the sole is narrow: the capture point must end up between the feet)
-    const ulat = ux * lx + uz * lz, ulon = ux * fx + uz * fz;
-    const oLon = params.stepOvershoot + 0.02 * Math.min(1.5, v.speed), oLat = BALANCE_B_TUNING.overLat;
-    const ox = ulat * oLat * lx + ulon * oLon * fx, oz = ulat * oLat * lz + ulon * oLon * fz;
-    const dx = tx + ox, dz = tz + oz;
-    const sx = footPos[3 * st]!, sz = footPos[3 * st + 2]!;
-    let lat = ((dx - sx) * lx + (dz - sz) * lz) * sg;
-    let lon = (dx - sx) * fx + (dz - sz) * fz;
-    // a step must also leave a usable stance: at least MIN_WIDTH to the side
-    if (lat < MIN_WIDTH) lat = MIN_WIDTH;
-    if (lat > MAX_WIDTH) lat = MAX_WIDTH;
-    const maxL = params.maxStepLength * (0.6 + 0.4 * v.weakness);
-    if (lon > maxL) lon = maxL;
-    if (lon < -0.7 * maxL) lon = -0.7 * maxL;
-    const len = Math.sqrt(lat * lat + lon * lon);
-    if (len > maxL) { const k = maxL / len; lat *= k; lon *= k; if (lat < MIN_WIDTH) lat = MIN_WIDTH; }
-    cand[0] = sx + sg * lx * lat + fx * lon;
-    cand[1] = sz + sg * lz * lat + fz * lon;
-    v.shortfall = Math.sqrt((cand[0]! - dx) * (cand[0]! - dx) + (cand[1]! - dz) * (cand[1]! - dz));
+    const st = 1 - sw, r = rect[st]!, q = planIn.stance;
+    q.cx = r.cx; q.cz = r.cz; q.fx = r.fx; q.fz = r.fz; q.hx = r.hx; q.hz = r.hz;
+    planIn.sx = footPos[3 * st]!; planIn.sz = footPos[3 * st + 2]!;
+    planIn.xix = xiP[0]!; planIn.xiz = xiP[1]!;
+    planIn.omega = v.omega; planIn.T = T; planIn.hfx = hfx(); planIn.hfz = hfz(); planIn.side = sw === 0 ? 1 : -1;
+    planIn.speed = v.speed; planIn.weakness = v.weakness;
+    planIn.copMargin = COP_MARGIN; planIn.predMargin = BALANCE_B_TUNING.predMargin; planIn.tdFrac = BALANCE_B_TUNING.tdFrac;
+    planIn.overshoot = params.stepOvershoot; planIn.overLat = BALANCE_B_TUNING.overLat;
+    planIn.maxStepLength = params.maxStepLength;
+    planFoothold(planIn, plan);
+    cand[0] = plan.x; cand[1] = plan.z;
+    v.shortfall = plan.shortfall;
   }
 
   /** Ground under (x, z): swingTarget[1] and swingNormal. */
