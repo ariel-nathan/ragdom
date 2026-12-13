@@ -15,7 +15,7 @@
 import { POSE_STRIDE } from '../../../core/types.js';
 import { bodyIndex, barePartName, durationOf } from '../../metrics.js';
 import type { Recording } from '../../types.js';
-import { CLEAN_FALL, EVENT_MATCH, LOAD, MOTION, RECOVERY_COM_SPEED, RECOVERY_HOLD, SANITY, SOLE_CONTACT_TOL, SPAWN_SETTLE, SPAWN_SETTLED_COM_SPEED, STEP_CLASS } from './targets.js';
+import { CLEAN_FALL, EVENT_MATCH, KNOCK_WINDOW, LOAD, MOTION, RECOVERY_COM_SPEED, RECOVERY_HOLD, SANITY, SOLE_CONTACT_TOL, SPAWN_SETTLE, SPAWN_SETTLED_COM_SPEED, STEP_CLASS } from './targets.js';
 
 // ---- small helpers ------------------------------------------------------------------
 
@@ -194,7 +194,9 @@ export interface RunAnalysis {
   /** Step / footDown events and foot lift-offs at or after the pelvis started to fall: reported here, not counted anywhere else. */
   /** Foot activity before the first settled double support (the spawn landing / settling): not counted, reported here. */
   readonly spawnSettling: { readonly settledAt: number; readonly steps: number; readonly shuffles: number };
-  readonly duringFall: { readonly stepEvents: number; readonly footDownEvents: number; readonly liftOffs: number };
+  readonly duringFall: { readonly stepEvents: number; readonly footDownEvents: number; readonly liftOffs: number; readonly knockedOff: number; knockedEvents: number };
+  /** Steps attempted that the controller chose (without knocked-off lifts and the events that adopted them): information, the clean-fall rule still uses the larger count. */
+  readonly attemptedVoluntary: number;
   /** Mean per-step wall time (ms) of the whole run: information (a check only in `--perf` mode). */
   readonly stepMsMean: number;
   readonly unreportedSteps: number;
@@ -533,8 +535,19 @@ export function analyseRun(rec: Recording): RunAnalysis {
   const contactFallStart = fallStart >= 0 ? (lostFall ? Math.min(fallStart, lostStep) : fallStart) : lostFall ? lostStep : -1;
   // the clean-fall rule ("at least one step attempted") keeps counting lift-offs up to the pelvis fall, as before: only the step CHECKS use the earlier window
   const attemptedContact = fallStart >= 0 ? allContactSteps.filter((s) => s.liftStep < fallStart) : allContactSteps;
-  const contactSteps = contactFallStart >= 0 ? allContactSteps.filter((s) => s.liftStep < contactFallStart) : allContactSteps;
-  const duringFall = { stepEvents: stepEventsAll.length - stepEvents.length, footDownEvents: downEventsAll.length - downEvents.length, liftOffs: allContactSteps.length - contactSteps.length };
+  // Knocked off by the push: in a truthful fall, a lift-off that begins within KNOCK_WINDOW after an impulse (less than the controller's own
+  // reaction time, so it cannot have been planned) with no step announced BEFORE it began. A step event that arrives after the foot already
+  // left is the controller adopting the throw, not sending the foot: it is not judged for landing nor counted as phantom either.
+  const pushTimes = [tFirst, tLast];
+  const announcedBefore = (s: StepRecordLike): boolean =>
+    ev.some((e) => e.type === 'step' && (e.data?.foot === 'r' ? 'r' : 'l') === s.foot && e.step <= s.liftStep && e.step >= s.liftStep - Math.round(EVENT_MATCH.liftBefore / dt));
+  const isKnocked = (s: StepRecordLike): boolean =>
+    lostFall && !announcedBefore(s) && pushTimes.some((t) => s.liftStep * dt >= t - dt / 2 && s.liftStep * dt <= t + KNOCK_WINDOW);
+  const contactStepsAll = contactFallStart >= 0 ? allContactSteps.filter((s) => s.liftStep < contactFallStart) : allContactSteps;
+  const knockedSteps = contactStepsAll.filter(isKnocked);
+  const contactSteps = contactStepsAll.filter((s) => !isKnocked(s));
+  let knockedEvents = 0;
+  const duringFall = { stepEvents: stepEventsAll.length - stepEvents.length, footDownEvents: downEventsAll.length - downEvents.length, liftOffs: allContactSteps.length - contactStepsAll.length, knockedOff: knockedSteps.length, knockedEvents: 0 };
 
   // phantom / unreported steps and landing errors
   let phantom = 0;
@@ -546,7 +559,8 @@ export function analyseRun(rec: Recording): RunAnalysis {
     const after = Math.round(EVENT_MATCH.liftAfter / dt);
     const hit = contactSteps.find((s) => s.foot === foot && !matched.has(s) && s.liftStep >= e.step - before && s.liftStep <= e.step + after);
     if (!hit) {
-      phantom++;
+      if (knockedSteps.some((s) => s.foot === foot && s.liftStep >= e.step - before && s.liftStep <= e.step + after)) knockedEvents++;
+      else phantom++;
       continue;
     }
     matched.add(hit);
@@ -561,7 +575,7 @@ export function analyseRun(rec: Recording): RunAnalysis {
   const dwin = Math.round(EVENT_MATCH.downWindow / dt);
   const footDownUnmatched = downEvents.filter((e) => {
     const foot = e.data?.foot === 'r' ? 'r' : 'l';
-    return !contactSteps.some((s) => s.foot === foot && s.downStep >= 0 && Math.abs(s.downStep - e.step) <= dwin);
+    return ![...contactSteps, ...knockedSteps].some((s) => s.foot === foot && s.downStep >= 0 && Math.abs(s.downStep - e.step) <= dwin);
   }).length;
   const realSteps = contactSteps.filter((s) => s.kind === 'step');
   const shuffleSteps = contactSteps.filter((s) => s.kind === 'shuffle');
@@ -599,6 +613,9 @@ export function analyseRun(rec: Recording): RunAnalysis {
   const stepsEv = stepEvents.length;
   const stepsReal = realSteps.length;
   const attempted = Math.max(stepsEv, attemptedContact.length);
+  // information: steps the controller chose, i.e. without the knocked-off lifts and the events that adopted them
+  const attemptedVoluntary = Math.max(stepsEv - knockedEvents, attemptedContact.filter((s) => !isKnocked(s)).length);
+  duringFall.knockedEvents = knockedEvents;
   let outcome: Outcome;
   let summary: string;
   const stepsText = `${stepsEv} step${stepsEv === 1 ? '' : 's'}`;
@@ -780,6 +797,7 @@ export function analyseRun(rec: Recording): RunAnalysis {
     fellAt: fellStep >= 0 ? fellStep * dt : Number.NaN,
     balanceLostAt,
     balanceLostWithoutFall,
+    attemptedVoluntary,
     balanceLostReason,
     balanceRecoveredEvents,
     stepsEvents: stepsEv,
