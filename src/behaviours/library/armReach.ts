@@ -222,6 +222,7 @@ export const armReach = defineBehaviour({
     const H3 = new Float64Array(3), K1 = new Float64Array(1);
     let legsOn = false; // leg targets applied (cooperation allowed and useful)
     let legsPlanned = false; // leg cooperation decided for the current target
+    let autoPrefer = -1; // 'auto': the hand switched to after the first one failed (-1 none yet)
     const hipAng = { flexion: 0, abduction: 0, rotation: 0 };
     const kneeAng = { flexion: 0 };
     // scalars: 0 planTime, 1 duration
@@ -277,7 +278,7 @@ export const armReach = defineBehaviour({
       // only a change of WHAT is reached (target kind, site, part, hand, approach) replans; moving
       // the point / offset just moves the live end of the current path (graceful moving targets)
       const key = params.target + '|' + params.site + '|' + params.part + '|' + params.hand + '|' + params.approach;
-      if (key !== lastKey) { lastKey = key; needPlan = true; legsPlanned = false; }
+      if (key !== lastKey) { lastKey = key; needPlan = true; legsPlanned = false; autoPrefer = -1; }
       const site = params.target === 'part' && params.site !== '' ? BODY_SITES[params.site] : undefined;
       if (params.target === 'part' && params.site !== '' && !site) throw new RangeError(`armReach: unknown site '${params.site}'`);
       const partName = site ? site.part : params.part;
@@ -343,9 +344,14 @@ export const armReach = defineBehaviour({
       if (mode === 'left') active[0] = 1;
       else if (mode === 'right') active[1] = 1;
       else if (mode === 'both') { active[0] = 1; active[1] = 1; lateral[0] = 0.055; lateral[1] = -0.055; }
+      else if (autoPrefer >= 0) active[autoPrefer] = 1;
       else {
         if (ownArm !== 0) {
           active[ownArm > 0 ? 1 : 0] = 1;
+        } else if (kneeBelow && targetLeg >= 0) {
+          // knee, shin, foot: the opposite hand (the leg drawn up across the body meets it; the
+          // same-side arm would be trapped outside the folded leg)
+          active[targetLeg === 0 ? 1 : 0] = 1;
         } else {
           contactRest(ctx, 0);
           const x = W[0]!;
@@ -838,7 +844,7 @@ export const armReach = defineBehaviour({
 
     return {
       onStart(ctx) {
-        TR.fill(0); LG.fill(0); assistSent = false; legsPlanned = false; legsOn = false;
+        TR.fill(0); LG.fill(0); assistSent = false; legsPlanned = false; legsOn = false; autoPrefer = -1;
         SC[2] = ctx.elapsed;
       },
       onParams() {
@@ -975,7 +981,6 @@ export const armReach = defineBehaviour({
           }
           sv.writePose(qc, out.pose);
           const residual = sv.out[0]!;
-          const DBG = (globalThis as { __reachDebug?: (h: number, u: number, out: Float64Array, path: Float64Array, n: number, w: Float64Array) => void }).__reachDebug; if (DBG) { (globalThis as { __corr?: Float64Array; __hc?: number }).__corr = corr; (globalThis as { __cw?: Float64Array; __svh?: Float64Array }).__cw = CW; { for (let k = 0; k < 4; k++) measureJoint(st, JOINTS[4 * h + k]!, measPose); sv.readPose(measPose, qTmp[h]!); sv.evaluate(qTmp[h]!, qr, WTRACK); (globalThis as { __svh?: Float64Array }).__svh = Float64Array.from(sv.hand); sv.solve(qc, qr, WTRACK, 0); } (globalThis as { __hc?: number }).__hc = Math.hypot(sv.hand[0]! - CW[0]!, sv.hand[1]! - CW[1]!, sv.hand[2]! - CW[2]!) + 1000 * Math.hypot(W[4]! - CW[0]!, W[5]! - CW[1]!, W[6]! - CW[2]!); DBG(h, u, sv.out, path, pathCount[h]!, W); } // DEBUG-REMOVE
           res.hand[0] = sv.hand[0]!; res.hand[1] = sv.hand[1]!; res.hand[2] = sv.hand[2]!;
           const maxStep = params.maxJointSpeed * DEG * dt;
           for (let k = 0; k < 4; k++) {
@@ -1035,6 +1040,13 @@ export const armReach = defineBehaviour({
             const own = Math.sqrt(corr[3 * h]! * corr[3 * h]! + corr[3 * h + 1]! * corr[3 * h + 1]! + corr[3 * h + 2]! * corr[3 * h + 2]!) + pressDepth;
             if (residual - own > 0.04 || (dist > 0.04 && !reached[h])) {
               badTime[h] = badTime[h]! + dt;
+              if (params.hand === 'auto' && autoPrefer < 0 && ownArm === 0 && badTime[h]! >= 0.8 - 1e-9) {
+                // 'auto': the first hand is blocked (by the body, a limb lain on, a pinned or held
+                // arm): the other hand takes over, once
+                autoPrefer = 1 - h;
+                legsPlanned = false; // the leg posture is searched again for the other hand
+                needPlan = true;
+              }
               if (badTime[h]! >= 0.3 - 1e-9) {
                 if (!unreachableSent[h] && residual - own > 0.04) {
                   unreachableSent[h] = 1;
