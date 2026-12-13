@@ -180,11 +180,17 @@ class ContactBufferImpl implements ContactBuffer {
    * NaN in slot 0 = A is static (nothing to re-project).
    */
   readonly local: Float64Array;
+  /** Internal: the same point in body B's frame (relative to its COM); NaN in slot 0 = B static. */
+  readonly localB: Float64Array;
+  /** Signed separation along the normal at bodyA's end-of-step pose (contract: ContactBuffer.separation). */
+  readonly separation: Float32Array;
   constructor(cap: number) {
     this.bodyA = new Int32Array(cap);
     this.bodyB = new Int32Array(cap);
     this.data = new Float32Array(cap * CONTACT_STRIDE);
     this.local = new Float64Array(cap * 3);
+    this.localB = new Float64Array(cap * 3);
+    this.separation = new Float32Array(cap);
   }
 }
 
@@ -1641,28 +1647,36 @@ class JoltBackend implements PhysicsBackend {
       c2x = t.GetX(); c2y = t.GetY(); c2z = t.GetZ();
     }
 
-    // body A's pose at this collision step (for re-projection to its end-of-step pose)
-    const rA = aIs1 ? r1 : r2;
-    const aDyn = rA.motion !== 'static';
-    let aqx = 0, aqy = 0, aqz = 0, aqw = 1;
+    // poses of A and B at this collision step (for re-projection to their end-of-step poses)
+    const rA = aIs1 ? r1 : r2, rB = aIs1 ? r2 : r1;
+    const aDyn = rA.motion !== 'static', bDyn = rB.motion !== 'static';
+    let aqx = 0, aqy = 0, aqz = 0, aqw = 1, bqx = 0, bqy = 0, bqz = 0, bqw = 1;
     const acx = aIs1 ? c1x : c2x, acy = aIs1 ? c1y : c2y, acz = aIs1 ? c1z : c2z;
+    const bcx = aIs1 ? c2x : c1x, bcy = aIs1 ? c2y : c1y, bcz = aIs1 ? c2z : c1z;
     if (aDyn) {
       const q = rA.body.GetRotation();
       aqx = q.GetX(); aqy = q.GetY(); aqz = q.GetZ(); aqw = q.GetW();
+    }
+    if (bDyn) {
+      const q = rB.body.GetRotation();
+      bqx = q.GetX(); bqy = q.GetY(); bqz = q.GetZ(); bqw = q.GetW();
     }
 
     const buf = this.front;
     const start = buf.count;
     if (start + npts > this.maxContacts) return; // buffer full: drop
     buf.count += npts;
-    const loc = buf.local;
+    const loc = buf.local, locB = buf.localB, sepArr = buf.separation;
     for (let i = 0; i < npts; i++) {
       const pa = m.GetWorldSpaceContactPointOn1(i);
       const p1x = pa.GetX(), p1y = pa.GetY(), p1z = pa.GetZ();
       const pb = m.GetWorldSpaceContactPointOn2(i);
       const p2x = pb.GetX(), p2y = pb.GetY(), p2z = pb.GetZ();
       const px = 0.5 * (p1x + p2x), py = 0.5 * (p1y + p2y), pz = 0.5 * (p1z + p2z);
-      const depth = Math.max(0, (p1x - p2x) * n12x + (p1y - p2y) * n12y + (p1z - p2z) * n12z);
+      // signed penetration at this collision step: > 0 overlapping, < 0 a speculative point
+      // (Jolt reports manifolds up to its speculative contact distance before they touch)
+      const pen = (p1x - p2x) * n12x + (p1y - p2y) * n12y + (p1z - p2z) * n12z;
+      const depth = Math.max(0, pen);
       // point velocities
       let rx = px - c1x, ry = py - c1y, rz = pz - c1z;
       const u1x = v1x + w1y * rz - w1z * ry, u1y = v1y + w1z * rx - w1x * rz, u1z = v1z + w1x * ry - w1y * rx;
@@ -1681,7 +1695,18 @@ class JoltBackend implements PhysicsBackend {
       data[d + 6] = depth;
       data[d + 7] = approach;
       data[d + 8] = 0;
+      sepArr[e] = -pen;
       const l = 3 * e;
+      if (bDyn) {
+        // localB = R_B^T (p − c_B)
+        const ex = px - bcx, ey = py - bcy, ez = pz - bcz;
+        const tx = 2 * (-bqy * ez + bqz * ey), ty = 2 * (-bqz * ex + bqx * ez), tz = 2 * (-bqx * ey + bqy * ex);
+        locB[l] = ex + bqw * tx + (-bqy * tz + bqz * ty);
+        locB[l + 1] = ey + bqw * ty + (-bqz * tx + bqx * tz);
+        locB[l + 2] = ez + bqw * tz + (-bqx * ty + bqy * tx);
+      } else {
+        locB[l] = Number.NaN;
+      }
       if (aDyn) {
         // local = R_A^T (p − c_A)
         const ex = px - acx, ey = py - acy, ez = pz - acz;
@@ -1709,33 +1734,64 @@ class JoltBackend implements PhysicsBackend {
         f.bodyB[w] = f.bodyB[r]!;
         f.data.copyWithin(w * CONTACT_STRIDE, r * CONTACT_STRIDE, (r + 1) * CONTACT_STRIDE);
         f.local.copyWithin(w * 3, r * 3, (r + 1) * 3);
+        f.localB.copyWithin(w * 3, r * 3, (r + 1) * 3);
+        f.separation[w] = f.separation[r]!;
       }
       w++;
     }
     f.count = w;
-    // re-project: p = c_A + R_A · local (A's pose after the step); one pose read per run of equal A
+    // Re-project: p = c_A + R_A · local (A's pose after the step), one pose read per run of equal
+    // A. The separation follows the motion of the point fixed in A relative to the point fixed in B
+    // along the normal: sep_end = sep_rec + (ΔpA − ΔpB) · n_BA (a planar contact model over one step).
     {
-      const loc = f.local, data = f.data;
+      const loc = f.local, locB = f.localB, data = f.data, sep = f.separation;
       let lastA = -1, cx = 0, cy = 0, cz = 0, qx = 0, qy = 0, qz = 0, qw = 1;
+      let lastB = -1, ex = 0, ey = 0, ez = 0, rx = 0, ry = 0, rz = 0, rw = 1;
       for (let e = 0; e < w; e++) {
         const l = 3 * e;
-        const lx = loc[l]!;
-        if (lx !== lx) continue; // static A
-        const a = f.bodyA[e]!;
-        if (a !== lastA) {
-          const b = this.bodies[a]!.body;
-          const c = b.GetCenterOfMassPosition();
-          cx = c.GetX(); cy = c.GetY(); cz = c.GetZ();
-          const q = b.GetRotation();
-          qx = q.GetX(); qy = q.GetY(); qz = q.GetZ(); qw = q.GetW();
-          lastA = a;
-        }
-        const ly = loc[l + 1]!, lz = loc[l + 2]!;
-        const tx = 2 * (qy * lz - qz * ly), ty = 2 * (qz * lx - qx * lz), tz = 2 * (qx * ly - qy * lx);
         const d = e * CONTACT_STRIDE;
-        data[d] = cx + lx + qw * tx + (qy * tz - qz * ty);
-        data[d + 1] = cy + ly + qw * ty + (qz * tx - qx * tz);
-        data[d + 2] = cz + lz + qw * tz + (qx * ty - qy * tx);
+        const ox = data[d]!, oy = data[d + 1]!, oz = data[d + 2]!;
+        let ax = ox, ay = oy, az = oz, bx = ox, by = oy, bz = oz;
+        const lx = loc[l]!;
+        if (lx === lx) {
+          const a = f.bodyA[e]!;
+          if (a !== lastA) {
+            const b = this.bodies[a]!.body;
+            const c = b.GetCenterOfMassPosition();
+            cx = c.GetX(); cy = c.GetY(); cz = c.GetZ();
+            const q = b.GetRotation();
+            qx = q.GetX(); qy = q.GetY(); qz = q.GetZ(); qw = q.GetW();
+            lastA = a;
+          }
+          const ly = loc[l + 1]!, lz = loc[l + 2]!;
+          const tx = 2 * (qy * lz - qz * ly), ty = 2 * (qz * lx - qx * lz), tz = 2 * (qx * ly - qy * lx);
+          ax = cx + lx + qw * tx + (qy * tz - qz * ty);
+          ay = cy + ly + qw * ty + (qz * tx - qx * tz);
+          az = cz + lz + qw * tz + (qx * ty - qy * tx);
+          data[d] = ax;
+          data[d + 1] = ay;
+          data[d + 2] = az;
+        }
+        const mx = locB[l]!;
+        if (mx === mx) {
+          const bb = f.bodyB[e]!;
+          if (bb !== lastB) {
+            const b = this.bodies[bb]!.body;
+            const c = b.GetCenterOfMassPosition();
+            ex = c.GetX(); ey = c.GetY(); ez = c.GetZ();
+            const q = b.GetRotation();
+            rx = q.GetX(); ry = q.GetY(); rz = q.GetZ(); rw = q.GetW();
+            lastB = bb;
+          }
+          const my = locB[l + 1]!, mz = locB[l + 2]!;
+          const tx = 2 * (ry * mz - rz * my), ty = 2 * (rz * mx - rx * mz), tz = 2 * (rx * my - ry * mx);
+          bx = ex + mx + rw * tx + (ry * tz - rz * ty);
+          by = ey + my + rw * ty + (rz * tx - rx * tz);
+          bz = ez + mz + rw * tz + (rx * ty - ry * tx);
+        }
+        const s = sep[e]! + ((ax - bx) * data[d + 3]! + (ay - by) * data[d + 4]! + (az - bz) * data[d + 5]!);
+        sep[e] = s;
+        data[d + 6] = s < 0 ? -s : 0;
       }
     }
     const b = this.back;
@@ -1760,7 +1816,9 @@ class JoltBackend implements PhysicsBackend {
       f.bodyB[e] = b.bodyB[i]!;
       f.data.set(b.data.subarray(i * CONTACT_STRIDE, (i + 1) * CONTACT_STRIDE), e * CONTACT_STRIDE);
       f.data[e * CONTACT_STRIDE + 7] = 0;
+      f.separation[e] = b.separation[i]!;
       f.local[3 * e] = Number.NaN; // already at the (unchanged) sleeping pose
+      f.localB[3 * e] = Number.NaN;
     }
   }
 
@@ -1773,6 +1831,8 @@ class JoltBackend implements PhysicsBackend {
         buf.bodyB[w] = buf.bodyB[r]!;
         buf.data.copyWithin(w * CONTACT_STRIDE, r * CONTACT_STRIDE, (r + 1) * CONTACT_STRIDE);
         buf.local.copyWithin(w * 3, r * 3, (r + 1) * 3);
+        buf.localB.copyWithin(w * 3, r * 3, (r + 1) * 3);
+        buf.separation[w] = buf.separation[r]!;
       }
       w++;
     }

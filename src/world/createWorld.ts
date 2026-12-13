@@ -64,6 +64,21 @@ export interface WorldDeps {
 /** Spawned characters start this far above the requested point so no part starts in contact. */
 const SPAWN_CLEARANCE = 0.002;
 const CONTACTS_PER_CHARACTER = 512;
+/**
+ * A backend contact point counts as touching when its end-of-step separation
+ * (ContactBuffer.separation) is at most this (m). Jolt reports manifolds up to its speculative
+ * contact distance (2 cm, measured at the start of each substep) BEFORE the shapes touch, and keeps
+ * reporting a manifold while the surfaces stay within it; those points have separation > 0 and are
+ * kept out of PartContacts (so out of touching / contact evidence / support points / foot-load
+ * weights). Resting contacts sit at separation <= 0 (the solver holds them at or inside the
+ * surface; Jolt's penetration slop is 2 cm): standing still for 10 s the largest foot-point
+ * separation measured is -0.16 mm passive and +0.17 mm under bodyBalanceB, so 1 mm leaves a 6x
+ * margin and nothing flickers (tests/core/contacts.test.ts), while a gap larger than 1 mm (a foot
+ * hovering 2 mm above the ground at the spawn clearance, a heel lifting) is not reported as
+ * contact. A lifting foot passes 1 mm within one step above 0.06 m/s. Deterministic, no
+ * hysteresis needed (FootSensor.contact keeps its own 50 ms hold, FOOT_SUPPORT_HOLD_TIME).
+ */
+export const CONTACT_TOUCH_TOLERANCE = 0.001;
 
 interface QualityResolved {
   enabled: boolean;
@@ -104,7 +119,7 @@ function resolveQuality(q: QualityPolicyOptions | undefined): QualityResolved {
 function makePartContacts(cap: number): PartContacts {
   return {
     count: 0, part: new Int32Array(cap), self: new Uint8Array(cap), data: new Float32Array(cap * CONTACT_STRIDE),
-    other: new Int32Array(cap).fill(-1), otherVelocity: new Float32Array(cap * 3),
+    other: new Int32Array(cap).fill(-1), otherVelocity: new Float32Array(cap * 3), separation: new Float32Array(cap),
   };
 }
 
@@ -354,7 +369,7 @@ class CharacterImpl implements Character {
       const a = c.bodyA[i]!, b = c.bodyB[i]!;
       const ca = this.world.charOfBody(a), cb = this.world.charOfBody(b);
       const mine = (ca === this.id && cb < 0) || (cb === this.id && ca < 0);
-      if (mine) pen = Math.max(pen, c.data[i * CONTACT_STRIDE + 6]!);
+      if (mine && !(c.separation !== undefined && c.separation[i]! > CONTACT_TOUCH_TOLERANCE)) pen = Math.max(pen, c.data[i * CONTACT_STRIDE + 6]!);
     }
     return {
       maxJointSeparation: maxSep,
@@ -552,7 +567,10 @@ class WorldImpl implements World {
     for (const ch of this.characters) ch.contacts.count = 0;
     const c = this.backend.contacts;
     const d = c.data;
+    const sep = c.separation;
     for (let i = 0; i < c.count; i++) {
+      // speculative points (not touching at the end of the step) are not contacts
+      if (sep !== undefined && sep[i]! > CONTACT_TOUCH_TOLERANCE) continue;
       const a = c.bodyA[i]!, b = c.bodyB[i]!;
       const ca = this.charOfBody(a), cb = this.charOfBody(b);
       if (ca >= 0) this.pushContact(this.charById.get(ca)!, this.bodyPart[a]!, ca === cb, d, i, 1, b);
@@ -599,6 +617,8 @@ class WorldImpl implements World {
     out[o + 6] = d[s + 6]!;
     out[o + 7] = d[s + 7]!;
     out[o + 8] = d[s + 8]!;
+    const sep = this.backend.contacts.separation;
+    (pc.separation as Float32Array)[n] = sep !== undefined ? sep[i]! : -d[s + 6]!;
     (pc.other as Int32Array)[n] = other;
     this.pointVelocity(other, d[s]!, d[s + 1]!, d[s + 2]!, pc.otherVelocity as Float32Array, 3 * n);
     pc.count = n + 1;
