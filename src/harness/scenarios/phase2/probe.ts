@@ -14,6 +14,7 @@ import type { ScenarioContext } from '../../types.js';
 
 export const PROBE_TRACKS = ['footContactL', 'footContactR', 'facingX', 'facingZ', 'behavioursMs'] as const;
 
+/** Call it AFTER `world.step()` (Scenario `onAfterStep`, see runner.ts) so the values lag the poses by the same one frame as the standard tracks. */
 export function phase2Probe(ctx: ScenarioContext): void {
   const s = ctx.character.sensors;
   ctx.track('footContactL', s.footL.contact ? 1 : 0);

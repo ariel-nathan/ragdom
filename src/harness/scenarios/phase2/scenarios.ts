@@ -15,6 +15,7 @@ import { boxGround, flatTerrain, ledgeGround, roughGround, slopeGround, type Ter
 import { analyseRun, lowestAboveSurface, peakPartSpeed, type RunAnalysis } from './judge.js';
 import { holdSpawnPose, spawnOnTerrain } from '../terrainSpawn.js';
 import { phase2Probe } from './probe.js';
+import type { AfterStepScenario } from '../../runner.js';
 import { applyTune, envTune } from './tuning.js';
 import {
   BEHAVIOUR_COST_MS, CARDINAL_DIRECTIONS, DIRECTIONS, DOUBLE_PUSH, HIT_IMPULSES, HIT_PARTS, MOTION, PUSH_BANDS, PUSH_TIME, QUIET, RANDOM, SANITY, SHOVE,
@@ -99,11 +100,11 @@ interface Spec {
 /** Undoes the PHASE2_TUNE overrides applied by the current run's `setup` (see tuning.ts). */
 let restoreTune: (() => void) | undefined;
 
-function make(spec: Spec): Scenario {
+function make(spec: Spec): AfterStepScenario {
   if (spec.terrain) TERRAIN_OF.set(spec.name, spec.terrain);
   const tFirst = spec.pushes.length ? Math.min(...spec.pushes.map((p) => p.t)) : 0;
   const tLast = spec.pushes.length ? Math.max(...spec.pushes.map((p) => p.t + (p.sustain ?? 0))) : 0;
-  const meta: Meta = { ...spec.meta, sensorLagStd: SENSOR_LAG.standard, sensorLagExtra: SENSOR_LAG.probe, tFirst, tLast, J: spec.impulse ?? 0, part: spec.part ?? '', heading: spec.heading ?? 0 };
+  const meta: Meta = { ...spec.meta, sensorLagStd: SENSOR_LAG, sensorLagExtra: SENSOR_LAG, tFirst, tLast, J: spec.impulse ?? 0, part: spec.part ?? '', heading: spec.heading ?? 0 };
   return {
     name: spec.name,
     description: spec.description,
@@ -118,7 +119,9 @@ function make(spec: Spec): Scenario {
       startBalance(c, spec.balanceParams);
       holdSpawnPose(c); // above the balance layer: the folded leg is held while the controller settles in
     },
-    onStep: stepScript((ctx) => metaAt0({ ...meta, balance: currentBalanceImpl() })(ctx), at(0, markRigRoles), phase2Probe, ...spec.pushes.map(pushAction)),
+    onStep: stepScript((ctx) => metaAt0({ ...meta, balance: currentBalanceImpl() })(ctx), at(0, markRigRoles), ...spec.pushes.map(pushAction)),
+    // after the step: the probe reads the same sensor frame as the recorder's standard tracks (see runner.ts)
+    onAfterStep: phase2Probe,
     evaluate(rec) {
       restoreTune?.();
       restoreTune = undefined;

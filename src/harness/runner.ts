@@ -67,6 +67,11 @@ class RunContext implements ScenarioContext {
   readonly mark = (type: string, data?: Readonly<Record<string, number | string | boolean>>): void => this.recorder.mark(type, data);
 }
 
+/** A scenario may also sample sensors after the step (the `Scenario` type itself only has `onStep`, before it). */
+export interface AfterStepScenario extends Scenario {
+  onAfterStep?(ctx: ScenarioContext): void;
+}
+
 async function runOne(scenario: Scenario, createWorld: (seed: number) => Promise<World>, seed: number, options: HarnessRunOptions): Promise<ScenarioResult> {
   const t0 = performance.now();
   const errors: Check[] = [];
@@ -92,6 +97,9 @@ async function runOne(scenario: Scenario, createWorld: (seed: number) => Promise
       ctx.time = world.time;
       scenario.onStep?.(ctx);
       world.step();
+      // Sensor-derived tracks are written HERE (after the step, before capture files them under sample i), so they read the same frame as the
+      // recorder's own standard tracks: every sensor track then lags the poses by the same single frame.
+      (scenario as AfterStepScenario).onAfterStep?.(ctx);
       recorder.capture();
     }
   } catch (err) {

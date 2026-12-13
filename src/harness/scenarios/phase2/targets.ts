@@ -232,8 +232,12 @@ export const MOTION = {
  */
 export const KNOCK_WINDOW = 0.05;
 
-/** Frames the recorded sensor tracks lag the poses by: standard tracks 1 (read after the step), probe tracks 2 (read before the step). See judge.ts, sensorTrack. */
-export const SENSOR_LAG = { standard: 1, probe: 2 } as const;
+/**
+ * Frames EVERY recorded sensor-derived track lags the poses by: sample i holds the sensor frame computed at the start of step i, i.e. the state
+ * after step i - 1 (the world is the same for all sensors). Written into the run meta; judge.ts `sensorTrack` undoes it. Recordings made before
+ * the probe was moved after the step carry probe lag 2 in their meta and are still aligned correctly.
+ */
+export const SENSOR_LAG = 1;
 
 /**
  * `stepRetarget` { foot, x, z } (or `target: { x, z }`): the controller's revised landing target for a step it already announced with a

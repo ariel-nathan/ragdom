@@ -639,22 +639,24 @@ describe('judge: stepRetarget', () => {
   });
 });
 
-describe('judge: sensor / pose pairing', () => {
-  const LAGS = { sensorLagStd: 1, sensorLagExtra: 2 };
+describe.each([1, 2])('judge: sensor / pose pairing (meta: probe lag %i)', (probeLag) => {
+  /** Probe lag as declared in the meta: 1 for recordings made with the probe after the step, 2 for the older ones (probe before the step). */
+  const extraLag = probeLag;
+  const LAGS = (): { sensorLagStd: number; sensorLagExtra: number } => ({ sensorLagStd: 1, sensorLagExtra: extraLag });
   const later = (a: ArrayLike<number>, lag: number): Float32Array => Float32Array.from({ length: a.length }, (_v, i) => a[Math.max(0, i - lag)]!);
   /** What a real recording looks like: the same run, but standard sensor tracks lag the poses by 1 frame and probe tracks by 2 (declared in the meta). */
   function lagged<T extends ReturnType<typeof synth>>(rec: T, meta: Record<string, number | string | boolean> = META): T {
     const std = ['comHeight', 'comSpeed', 'uprightness', 'stabilityMargin', 'maxPartSpeed'] as const;
-    const tracks: Record<string, unknown> = { ...rec.tracks, extra: Object.fromEntries(Object.entries(rec.tracks.extra).map(([k, v]) => [k, later(v, 2)])) };
+    const tracks: Record<string, unknown> = { ...rec.tracks, extra: Object.fromEntries(Object.entries(rec.tracks.extra).map(([k, v]) => [k, later(v, extraLag)])) };
     for (const k of std) tracks[k] = later((rec.tracks as unknown as Record<string, Float32Array>)[k]!, 1);
     const posture = rec.posture;
-    return { ...rec, tracks, posture: Array.from({ length: rec.steps }, (_v, i) => posture[Math.max(0, i - 1)]), meta: { ...meta, ...LAGS } } as unknown as T;
+    return { ...rec, tracks, posture: Array.from({ length: rec.steps }, (_v, i) => posture[Math.max(0, i - 1)]), meta: { ...meta, ...LAGS() } } as unknown as T;
   }
 
   it('the helper: out[k] = track[k + lag] (clamped), per track kind, 0 when the recording declares nothing', () => {
     expect(Array.from(alignSensor([0, 1, 2, 3, 4], 2))).toEqual([2, 3, 4, 4, 4]);
     const rec = lagged(synth({ stillAt: 1.5 }));
-    expect(sensorLag(rec)).toEqual({ std: 1, extra: 2 });
+    expect(sensorLag(rec)).toEqual({ std: 1, extra: probeLag });
     expect(sensorLag(withMeta(synth(), META))).toEqual({ std: 0, extra: 0 });
     const raw = synth({ moves: [{ foot: 'l', t0: 1.0, t1: 1.3, dz: 0.2 }] });
     const lr = lagged(raw);
@@ -673,7 +675,7 @@ describe('judge: sensor / pose pairing', () => {
     expect(b.steps.map((s) => [s.foot, s.liftStep, s.downStep])).toEqual(a.steps.map((s) => [s.foot, s.liftStep, s.downStep]));
     expect(b.motion.swingMin).toBeCloseTo(a.motion.swingMin, 6);
     const undeclared = analyseRun({ ...lagged(synth(twoStepRecovery)), meta: META });
-    expect(undeclared.steps.map((s) => s.downStep)).not.toEqual(a.steps.map((s) => s.downStep));
+    if (probeLag === 2) expect(undeclared.steps.map((s) => s.downStep)).not.toEqual(a.steps.map((s) => s.downStep)); // a one-frame offset is within the detection tolerance of this synthetic run
   });
 
   it('recovery: the stable window (contact, margin, COM speed, posture) pairs with the poses', () => {
