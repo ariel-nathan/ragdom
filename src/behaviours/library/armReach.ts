@@ -312,6 +312,11 @@ export const armReach = defineBehaviour({
     const PV = new Float64Array(3);
     const PRESENT_TIME = 0.6;
     const shJ = [cl.shoulder, cr.shoulder], elJ = [cl.elbow, cr.elbow];
+    /** Comfortable reach (m, rest): shoulder joint to the hand's contact centre with the elbow nearly straight. */
+    const ARM_REACH = (() => {
+      const a = cache.anchor, s3 = 3 * cl.shoulder, e3 = 3 * cl.elbow, w3 = 3 * cl.wrist;
+      return 0.9 * (Math.hypot(a[e3]! - a[s3]!, a[e3 + 1]! - a[s3 + 1]!, a[e3 + 2]! - a[s3 + 2]!) + Math.hypot(a[w3]! - a[e3]!, a[w3 + 1]! - a[e3 + 1]!, a[w3 + 2]! - a[e3 + 2]!)) + 0.06;
+    })();
     /** Leash per joint (rad): the elbow's is shorter (LEASH_EL). A table, not a branch on the joint. */
     const leashLim = new Float64Array(rig.jointCount).fill(LEASH);
     for (const e of elJ) if (e >= 0) leashLim[e] = LEASH_EL;
@@ -534,6 +539,7 @@ export const armReach = defineBehaviour({
         }
         const bx2 = path[o + 3 * (n - 1)]!, by2 = path[o + 3 * (n - 1) + 1]!, bz2 = path[o + 3 * (n - 1) + 2]!;
         if (legBlocked(bx2, by2, bz2, ex, ey, ez)) {
+          const n0 = n;
           // come in from the site's side of the leg: a point well out along the surface normal
           const fx = W[0]! + 0.3 * NR[0]!, fy = W[1]! + 0.3 * NR[1]!, fz = W[2]! + 0.3 * NR[2]!;
           if (legBlocked(bx2, by2, bz2, fx, fy, fz) && n < 3) {
@@ -543,6 +549,14 @@ export const armReach = defineBehaviour({
           }
           path[o + 3 * n] = fx; path[o + 3 * n + 1] = fy; path[o + 3 * n + 2] = fz;
           n++;
+          // these detour points must stay within the arm's reach (rest shoulder): one the hand cannot
+          // reach makes the real arm swing out to its limit and drag across the leg
+          const a3 = 3 * shJ[h]!, sx0 = cache.anchor[a3]!, sy0 = cache.anchor[a3 + 1]!, sz0 = cache.anchor[a3 + 2]!;
+          for (let k = n0; k < n; k++) {
+            const q = o + 3 * k, dx = path[q]! - sx0, dy = path[q + 1]! - sy0, dz = path[q + 2]! - sz0;
+            const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (d > ARM_REACH) { const kk = ARM_REACH / d; path[q] = sx0 + dx * kk; path[q + 1] = sy0 + dy * kk; path[q + 2] = sz0 + dz * kk; }
+          }
         }
       }
       if (ownArm !== 0 && !riseFirst && n < 4) {
