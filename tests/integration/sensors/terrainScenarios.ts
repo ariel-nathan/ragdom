@@ -109,7 +109,7 @@ function marginOf(px: number, pz: number, poly: number[]): number {
 
 export interface WindowOpts {
   heading: number;
-  /** True support level (m) for pendulumHeight; default: mean analytic ground under the supporting soles. */
+  /** True support level (m) for pendulumHeight; default: mean analytic ground at the supporting feet's actual contact points. */
   supportY?: (r: TerrainRec) => number;
   supportVel?: (r: TerrainRec, i: number) => [number, number, number];
   groundBody?: number;
@@ -183,7 +183,7 @@ function meanSupportTruth(x: TerrainRec): number {
   let s = 0, n = 0;
   for (const f of [x.footL, x.footR]) {
     if (!f.contact) continue;
-    s += f.trueGround;
+    s += f.trueSupport;
     n++;
   }
   return n ? s / n : NaN;
