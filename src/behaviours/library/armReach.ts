@@ -347,6 +347,10 @@ export const armReach = defineBehaviour({
     /** Reference pull (m per rad): seeds (barely), the goal's continuity, tracking the joint-space interpolation. */
     const WSEED = new Float64Array(ARM_DOFS).fill(0.002);
     const WGOAL = new Float64Array(ARM_DOFS).fill(0.004);
+    // the wrist is damped as in tracking: the goal pose of the wrist is weakly determined (palm
+    // normal vs hand position) and with goal damping it wandered several degrees per frame, so
+    // mirrored reaches split on micrometre differences
+    for (let k = 7; k < ARM_DOFS; k++) WGOAL[k] = 0.02;
     const WTRACK = new Float64Array(ARM_DOFS).fill(0.02);
     const WCONT = new Float64Array(ARM_DOFS).fill(0.01);
     // path keyframes: up to 6 configurations per hand, at arc-length fractions KU
@@ -1247,7 +1251,8 @@ export const armReach = defineBehaviour({
             // the IK target includes this behaviour's own sag correction and press depth: discount them
             const own = Math.sqrt(corr[3 * h]! * corr[3 * h]! + corr[3 * h + 1]! * corr[3 * h + 1]! + corr[3 * h + 2]! * corr[3 * h + 2]!) + pressDepth;
             if (residual - own > 0.04 || (dist > 0.04 && !reached[h])) {
-              if (dist < bestDist[h]! - PROGRESS) { bestDist[h] = dist; badTime[h] = 0; } // still closing in
+              // still closing in (only a slow hand; an arm that cannot reach is judged on its own clock)
+              if (residual - own <= 0.04 && dist < bestDist[h]! - PROGRESS) { bestDist[h] = dist; badTime[h] = 0; }
               badTime[h] = badTime[h]! + dt;
               if (replans < MAX_REPLANS && badTime[h]! >= 0.4 - 1e-9 && dist > 0.04) {
                 // the hand is caught on the way (another part in the way of the real arm, which
