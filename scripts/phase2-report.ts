@@ -128,7 +128,7 @@ writeFileSync(join(outDir, 'report.json'), JSON.stringify(report, null, 2) + '\n
 
 const failing = report.totals.runs - report.totals.passed;
 const fam = familyTable(summary);
-console.log(`\n${formatFamilyTable(fam)}`);
+console.log(`\n${formatFamilyTable(fam, !!values.perf)}`);
 console.log(`\n${report.totals.runs} runs: ${report.totals.passed} passed, ${failing} failed.`);
 if (report.diff) console.log(`vs previous: ${report.diff.regressions.length} regression(s), ${report.diff.fixes.length} fixed.`);
 console.log(`Summary: ${summaryPath}\nReport:  ${join(outDir, 'report.html')}`);

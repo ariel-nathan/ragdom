@@ -98,6 +98,14 @@ export const SANITY = {
   floorY: -0.05,
 } as const;
 
+/**
+ * Spawn settling: foot activity before the character's first settled double support (both feet touching and COM speed below
+ * `comSpeed`), or at the latest `SPAWN_SETTLE` s, is the character landing / settling, not stepping. It is excluded from steps, shuffles,
+ * drag and slide and reported separately. No phase 2 scenario disturbs before t = 1 s, so nothing else is affected.
+ */
+export const SPAWN_SETTLE = 0.5;
+export const SPAWN_SETTLED_COM_SPEED = 0.1;
+
 /** A sole corner counts as supporting when it is within this height (m) of the lowest corner of the same foot. */
 export const SOLE_CONTACT_TOL = 0.01;
 

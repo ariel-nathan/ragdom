@@ -15,7 +15,7 @@
 import { POSE_STRIDE } from '../../../core/types.js';
 import { bodyIndex, barePartName, durationOf } from '../../metrics.js';
 import type { Recording } from '../../types.js';
-import { CLEAN_FALL, EVENT_MATCH, LOAD, MOTION, RECOVERY_COM_SPEED, RECOVERY_HOLD, SANITY, SOLE_CONTACT_TOL, STEP_CLASS } from './targets.js';
+import { CLEAN_FALL, EVENT_MATCH, LOAD, MOTION, RECOVERY_COM_SPEED, RECOVERY_HOLD, SANITY, SOLE_CONTACT_TOL, SPAWN_SETTLE, SPAWN_SETTLED_COM_SPEED, STEP_CLASS } from './targets.js';
 
 // ---- small helpers ------------------------------------------------------------------
 
@@ -190,6 +190,8 @@ export interface RunAnalysis {
   /** `footDown` events with no touchdown of that foot within +-0.1 s (information). */
   readonly footDownUnmatched: number;
   /** Step / footDown events and foot lift-offs at or after the pelvis started to fall: reported here, not counted anywhere else. */
+  /** Foot activity before the first settled double support (the spawn landing / settling): not counted, reported here. */
+  readonly spawnSettling: { readonly settledAt: number; readonly steps: number; readonly shuffles: number };
   readonly duringFall: { readonly stepEvents: number; readonly footDownEvents: number; readonly liftOffs: number };
   /** Mean per-step wall time (ms) of the whole run: information (a check only in `--perf` mode). */
   readonly stepMsMean: number;
@@ -459,6 +461,18 @@ export function analyseRun(rec: Recording): RunAnalysis {
   for (let i = refStart; i < Math.max(refStart + 1, refEnd); i++) if (i < n) refVals.push(pelvisAbove[i]!);
   const standingPelvis = percentile(refVals, 50);
 
+  // spawn settling: first settled double support (both feet touching, COM slow), at the latest SPAWN_SETTLE
+  const touchLs = track(rec, 'footTouchL') ?? contactL;
+  const touchRs = track(rec, 'footTouchR') ?? contactR;
+  let settleStep = Math.min(n, Math.round(SPAWN_SETTLE / dt));
+  for (let i = 0; i < settleStep; i++) {
+    if (touchLs[i]! > 0.5 && touchRs[i]! > 0.5 && comSpeed[i]! < SPAWN_SETTLED_COM_SPEED) {
+      settleStep = i;
+      break;
+    }
+  }
+  const iFrom = Math.max(iFirst, settleStep);
+
   // events
   const ev = balanceEvents(rec);
   // Once the pelvis is falling, feet leaving the ground and step events are the fall, not stepping: both sides use the same window.
@@ -467,8 +481,8 @@ export function analyseRun(rec: Recording): RunAnalysis {
     return -1;
   })();
   const inFall = (s: number): boolean => fallStart >= 0 && s >= fallStart;
-  const stepEventsAll = ev.filter((e) => e.type === 'step' && e.step >= iFirst);
-  const downEventsAll = ev.filter((e) => e.type === 'footDown' && e.step >= iFirst);
+  const stepEventsAll = ev.filter((e) => e.type === 'step' && e.step >= iFrom);
+  const downEventsAll = ev.filter((e) => e.type === 'footDown' && e.step >= iFrom);
   const stepEvents = stepEventsAll.filter((e) => !inFall(e.step));
   const downEvents = downEventsAll.filter((e) => !inFall(e.step));
   const lost = ev.find((e) => e.type === 'balanceLost');
@@ -477,7 +491,9 @@ export function analyseRun(rec: Recording): RunAnalysis {
   const balanceRecoveredEvents = ev.filter((e) => e.type === 'balanceRecovered').length;
 
   // independent steps from contacts
-  const allContactSteps = detectContactSteps(rec, iFirst, footI);
+  const allContactSteps = detectContactSteps(rec, iFrom, footI);
+  const early = iFrom > iFirst ? detectContactSteps(rec, iFirst, footI).filter((s) => s.liftStep < iFrom) : [];
+  const spawnSettling = { settledAt: settleStep * dt, steps: early.filter((s) => s.kind === 'step').length, shuffles: early.filter((s) => s.kind === 'shuffle').length };
 
   const contactSteps = fallStart >= 0 ? allContactSteps.filter((s) => s.liftStep < fallStart) : allContactSteps;
   const duringFall = { stepEvents: stepEventsAll.length - stepEvents.length, footDownEvents: downEventsAll.length - downEvents.length, liftOffs: allContactSteps.length - contactSteps.length };
@@ -618,7 +634,7 @@ export function analyseRun(rec: Recording): RunAnalysis {
         drags.push(d);
       }
     }
-    let i = Math.max(1, iFirst);
+    let i = Math.max(1, iFrom);
     while (i < n) {
       if (contact[i]! > 0.5 && contact[i - 1]! < 0.5) {
         let j = i;
@@ -747,6 +763,7 @@ export function analyseRun(rec: Recording): RunAnalysis {
     steps: contactSteps,
     phantomSteps: phantom,
     footDownUnmatched,
+    spawnSettling,
     duringFall,
     stepMsMean: meanArr(rec.tracks.stepMs),
     unreportedSteps: unreported,

@@ -9,7 +9,7 @@ import { ALL_SCENARIOS } from '../../src/harness/index.js';
 import { POSE_STRIDE } from '../../src/core/types.js';
 import { analyseRun, detectContactSteps, lowestAboveSurface, peakPartSpeed, percentile, segmentDistance } from '../../src/harness/scenarios/phase2/judge.js';
 import { directionVector, motionChecks, phase2Sanity, pushScenario, randomPushParams, recoveryChecks } from '../../src/harness/scenarios/phase2/scenarios.js';
-import { PHASE2_SCENARIOS, SEEDS, dirOfName, familyIdOf, filterSubset, impulseOfName } from '../../src/harness/scenarios/phase2/index.js';
+import { PHASE2_SCENARIOS, SEEDS, compareSummaries, formatComparison, twoProportionZ, dirOfName, familyIdOf, filterSubset, impulseOfName } from '../../src/harness/scenarios/phase2/index.js';
 import { aggregate, familyTable, formatFamilyTable, renderHtml, stableCheckName } from '../../src/harness/scenarios/phase2/report.js';
 import { buildSummary } from '../../src/harness/report.js';
 import { body, makeRecording } from './helpers.js';
@@ -467,6 +467,38 @@ describe('judge: event matching window, slide split', () => {
     expect(motionChecks(d).filter((c) => !c.pass).map((c) => c.name)).toContain('foot drag while lightly loaded (p95 per step)');
     // without load tracks the drag metric does not exist
     expect(Number.isNaN(analyseRun(withMeta(synth(mv(1.1)), META)).motion.dragP95)).toBe(true);
+  });
+});
+
+describe('spawn settling and decision comparison', () => {
+  const QUIET_META = { tFirst: 0, tLast: 0, J: 0, part: '', p2kind: 'quiet', dir: 0 };
+  it('foot activity before the first settled double support is reported separately, later activity counts', () => {
+    const early = analyseRun(withMeta(synth({ moves: [{ foot: 'l', t0: 0.1, t1: 0.3, dz: 0.0 }], stillAt: 0.3 }), QUIET_META));
+    expect(early.stepsContacts + early.shuffles).toBe(0);
+    expect(early.spawnSettling.steps + early.spawnSettling.shuffles).toBe(1);
+    const late = analyseRun(withMeta(synth({ moves: [{ foot: 'l', t0: 0.8, t1: 1.05, dz: 0.0 }], stillAt: 0.3 }), QUIET_META));
+    expect(late.stepsContacts).toBe(1);
+    expect(late.spawnSettling.steps).toBe(0);
+    // disturbed runs (tFirst = 1 s) are unaffected
+    const pushed = analyseRun(withMeta(synth({ ...twoStepRecovery }), META));
+    expect(pushed.stepsContacts).toBe(2);
+    expect(pushed.spawnSettling.steps + pushed.spawnSettling.shuffles).toBe(0);
+  });
+
+  it('two-proportion comparison marks significant changes only and lists the worse families', () => {
+    expect(twoProportionZ(10, 100, 10, 100)).toBe(0);
+    expect(twoProportionZ(50, 100, 70, 100)).toBeGreaterThan(2);
+    expect(twoProportionZ(5, 10, 6, 10)).toBeLessThan(2);
+    const rec = (name: string, pass: boolean, meta: Record<string, number | string | boolean>) => ({ scenario: name, seed: 1, pass, checks: [], wallMs: 1, recording: { steps: 1 } as never, analysis: {}, meta });
+    const mk = (passes: number) => {
+      const runs = Array.from({ length: 40 }, (_v, i) => rec('push-000-30', i < passes, { p2kind: 'push', J: 30 }));
+      const details = new Map(runs.map((r, i) => [`push-000-30#${i}`, { meta: { p2kind: 'push', J: 30 }, analysis: { outcome: i < passes ? 'recovered' : 'fell-clean', stepsContacts: 1, landingErrors: [], motion: {} } }]));
+      return JSON.parse(JSON.stringify(buildSummary(runs.map((r, i) => ({ ...r, seed: i })), new Map(), '2026', details as never)));
+    };
+    const c = compareSummaries(mk(35), mk(15));
+    expect(c.worse).toEqual(['push 30 N·s']);
+    expect(formatComparison(c)).toContain('SIGNIFICANTLY WORSE: push 30 N·s');
+    expect(compareSummaries(mk(20), mk(21)).worse).toEqual([]);
   });
 });
 
