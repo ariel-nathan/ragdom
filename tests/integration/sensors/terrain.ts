@@ -8,7 +8,8 @@ import { STATE_STRIDE, type Quat, type Vec3 } from '../../../src/core/types.js';
 import { createHoldPose, definePose } from '../../../src/behaviours/index.js';
 import { restPose } from '../../../src/rig/index.js';
 import type { Character, World } from '../../../src/world/types.js';
-import type { Posture } from '../../../src/sensors/types.js';
+import type { PartContacts, Posture } from '../../../src/sensors/types.js';
+import { CONTACT_STRIDE } from '../../../src/backend/types.js';
 import { DT, lyingTruth, makeWorldBare, stateTime, type LyingTruth } from './scenarios.js';
 
 const DEG = Math.PI / 180;
@@ -149,6 +150,12 @@ export interface FootRec {
   pos: Vec3;
   /** Analytic ground height / normal under the sole centre. */
   trueGround: number;
+  /**
+   * Analytic ground height averaged over the points where the foot actually touches (the world's
+   * contact list for the foot part, physics, not the sensors); under the sole centre when it has none.
+   * A foot standing on its heel or on one bump is supported there, not under its centre.
+   */
+  trueSupport: number;
   trueNormal: Vec3;
   slip: number;
   supportPoints: number;
@@ -212,6 +219,17 @@ export function record(w: World, c: Character, ter: Terrain): TerrainRec {
   const foot = (s: 0 | 1): FootRec => {
     const ft = s === 0 ? f.footL : f.footR;
     const p = v3(ft.position);
+    const part = s === 0 ? c.rig.footL : c.rig.footR;
+    const pc = (c as unknown as { contacts?: PartContacts }).contacts;
+    let supSum = 0, supN = 0;
+    if (pc) {
+      for (let i = 0; i < pc.count; i++) {
+        if (pc.part[i] !== part || pc.self[i]) continue;
+        const d = i * CONTACT_STRIDE;
+        supSum += ter.surface(pc.data[d]!, pc.data[d + 2]!);
+        supN++;
+      }
+    }
     const anyFt = ft as unknown as { touching?: boolean; supportPointCount?: number };
     return {
       contact: ft.contact,
@@ -222,6 +240,7 @@ export function record(w: World, c: Character, ter: Terrain): TerrainRec {
       tilt: ft.tilt,
       pos: p,
       trueGround: ter.surface(p[0], p[2]),
+      trueSupport: supN > 0 ? supSum / supN : ter.surface(p[0], p[2]),
       trueNormal: ter.normal(p[0], p[2]),
       slip: ft.slipSpeed,
       supportPoints: anyFt.supportPointCount ?? -1,
