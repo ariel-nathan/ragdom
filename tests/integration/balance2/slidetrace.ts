@@ -37,7 +37,7 @@ const dt = rec.dt;
 for (const foot of ['l', 'r'] as const) {
   const fi = bodyIndex(rec, `foot_${foot}`), k = foot === 'l' ? 0 : 1;
   const touch = tr[foot === 'l' ? 'footTouchL' : 'footTouchR']!, ld = tr[foot === 'l' ? 'footLoadL' : 'footLoadR']!;
-  const loaded = (i: number): boolean => touch[i]! > 0.5 && ld[i]! >= LOAD.loaded;
+  const loaded = (i: number): boolean => i + 1 < rec.steps && touch[i + 1]! > 0.5 && ld[i + 1]! >= LOAD.loaded; // (judge 33bcee0: sensor frame k+1 for pose k)
   let i = 1;
   while (i < rec.steps) {
     if (!(loaded(i) && !loaded(i - 1))) { i++; continue; }
@@ -46,15 +46,16 @@ for (const foot of ['l', 'r'] as const) {
     const st = i + Math.round(MOTION.slideSettle / dt);
     if (st < j) {
       const c0 = soleCorners(rec, fi, st)!;
-      let worst = 0, wk = st, wc: number[] = [];
+      let worst = 0, wk = st, wc: number[] = [], wrise = 0;
       for (let q = st; q < j; q++) {
         const c = soleCorners(rec, fi, q)!;
-        let ymin = Infinity;
-        for (let a = 0; a < 4; a++) ymin = Math.min(ymin, c[a * 3 + 1]!);
+        let ymin = Infinity, y0 = Infinity;
+        for (let a = 0; a < 4; a++) { ymin = Math.min(ymin, c[a * 3 + 1]!); y0 = Math.min(y0, c0[a * 3 + 1]!); }
+        if (ymin > y0 + 0.01) continue; // (judge 33bcee0: sole within 1 cm of where it stood)
         const trav = [0, 1, 2, 3].map((a) => Math.hypot(c[a * 3]! - c0[a * 3]!, c[a * 3 + 2]! - c0[a * 3 + 2]!));
         let best = Infinity;
         for (let a = 0; a < 4; a++) if (c[a * 3 + 1]! <= ymin + SOLE_CONTACT_TOL) best = Math.min(best, trav[a]!);
-        if (best > worst) { worst = best; wk = q; wc = trav.map((x, a) => (c[a * 3 + 1]! <= ymin + SOLE_CONTACT_TOL ? x : -x)); }
+        if (best > worst) { worst = best; wk = q; wrise = ymin - y0; wc = trav.map((x, a) => (c[a * 3 + 1]! <= ymin + SOLE_CONTACT_TOL ? x : -x)); }
       }
       if (worst >= minShow) {
         let muMax = 0, hipMax = 0;
@@ -63,7 +64,7 @@ for (const foot of ['l', 'r'] as const) {
         const modes = new Set<string>();
         for (let q = st; q <= wk; q++) modes.add(`${modeA[q]}${modeA[q] === 2 ? (swA[q] === k ? 'sw' : 'st') : ''}`);
         console.log(`${foot} stance ${(i * dt).toFixed(2)}-${(j * dt).toFixed(2)}s worst ${worst.toFixed(3)} m at ${(wk * dt).toFixed(2)}s modes {${[...modes].join(',')}} `
-          + `corners(TL,TR,HR,HL; -=lifted) ${wc.map((x) => x.toFixed(3)).join(',')} yaw ${dyaw.toFixed(1)}deg load ${ld[wk]!.toFixed(2)} mu<=${muMax.toFixed(2)} hipY<=${hipMax.toFixed(0)}Nm`);
+          + `corners(TL,TR,HR,HL; -=lifted) ${wc.map((x) => x.toFixed(3)).join(',')} yaw ${dyaw.toFixed(1)}deg load ${ld[wk + 1]!.toFixed(2)} rise ${(wrise * 1000).toFixed(0)}mm stanceEnd ${((j - 1 - wk))}fr mu<=${muMax.toFixed(2)} hipY<=${hipMax.toFixed(0)}Nm`);
       }
     }
     i = j;

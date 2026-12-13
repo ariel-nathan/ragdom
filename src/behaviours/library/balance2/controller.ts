@@ -185,6 +185,12 @@ export const BALANCE_B_TUNING = {
   // stance leg in single support solved with the pelvis orientation blended stQAct of the way from the desired to the measured one
   // (the swing leg's abduction rolls the pelvis; a stance leg held at its upright-pelvis angles then sweeps its foot outward; 0 = off)
   stQAct: 0,
+  // lift before travel: while the swing foot still touches and carries more than lfLoad of the weight, its horizontal command
+  // stays where the foot is (a recovery swing that starts on a fully loaded foot otherwise creeps it 2+ cm; 0 = off)
+  lfLoad: 0, lfY: 0,
+  // the swing leg's IK frame starts as the stance leg's (desired pelvis orientation, commanded pelvis position) and blends to the
+  // measured pelvis over the first swBlend of the swing (the switch otherwise jumps the joint targets and kicks the loaded sole; 0 = off)
+  swBlend: 0,
   // flatPick (rough ground): on/off, patch half-size, unevenness tolerance, search radius, minimum gain (m)
   // (round 7, off: rough-push pass 9 -> 7 (flatR 0.05) / 3 (0.08) of 40, recovered 24 -> 23)
   flat: 0, flatPatch: 0.06, flatTol: 0.015, flatR: 0.05, flatGain: 0.01,
@@ -1941,6 +1947,10 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
           if (el > 0.05) { ex *= 0.05 / el; ey *= 0.05 / el; ez *= 0.05 / el; }
           swingCmd[0] = swingCmd[0]! + ex; swingCmd[1] = swingCmd[1]! + ey; swingCmd[2] = swingCmd[2]! + ez;
         }
+        if (BALANCE_B_TUNING.lfLoad > 0 && s < 0.3 && touching[k] === 1 && load[k]! > BALANCE_B_TUNING.lfLoad) {
+          swingCmd[0] = footPos[3 * k]!; swingCmd[2] = footPos[3 * k + 2]!;
+          if (BALANCE_B_TUNING.lfY > 0) swingCmd[1] = footPos[3 * k + 1]!;
+        }
         // The swing height is meant for the whole sole, not its centre: in fast and backward swings the knee
         // bends past what the ankle can undo (it sits on its plantarflexion limit) and the toes hang ~2-5 cm
         // below the sole centre, scrape at lift-off and strike at ~60 % of the swing. Lift the command by how
@@ -1984,6 +1994,14 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
           const nl = Math.sqrt(nx * nx + ny * ny + nz * nz + nw * nw);
           nx /= nl; ny /= nl; nz /= nl; nw /= nl;
           Qsw[0] = nx; Qsw[1] = ny; Qsw[2] = nz; Qsw[3] = nw;
+        }
+        if (BALANCE_B_TUNING.swBlend > 0 && s < BALANCE_B_TUNING.swBlend) {
+          const a = smooth01(s / BALANCE_B_TUNING.swBlend), sg = Qsw[0]! * Qdes[0]! + Qsw[1]! * Qdes[1]! + Qsw[2]! * Qdes[2]! + Qsw[3]! * Qdes[3]! < 0 ? -1 : 1;
+          let l = 0;
+          for (let i = 0; i < 4; i++) { Qsw[i] = Qdes[i]! * sg * (1 - a) + Qsw[i]! * a; l += Qsw[i]! * Qsw[i]!; }
+          l = Math.sqrt(l);
+          for (let i = 0; i < 4; i++) Qsw[i] = Qsw[i]! / l;
+          for (let i = 0; i < 3; i++) pSw[i] = pelvisCmd[i]! + (pSw[i]! - pelvisCmd[i]!) * a;
         }
         if (!v.air && BALANCE_B_TUNING.toeRef > 0 && v.accSw === 1 && v.swingHold === 0) {
           let phi = 0;
