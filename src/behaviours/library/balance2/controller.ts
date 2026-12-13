@@ -432,7 +432,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
 
   /**
    * Choice of the swing foot and swing time by evaluation: for each free foot, the landing point at the nominal
-   * and at the shortest swing time (plus the weight shift a loaded foot needs first); the score is the distance
+   * and at the shortest swing time; the score is the distance
    * the reachable landing point falls short of the ideal one, plus a penalty for lifting a loaded foot.
    * Leaves the winner in cand, v.pickFoot and v.pickT.
    */
@@ -442,8 +442,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     v.pickFoot = -1;
     for (let k = 0; k < 2; k++) {
       if (stance[k] !== 1 || stance[1 - k] !== 1) continue;
-      const loaded = contact[k] === 1 && load[k]! > BALANCE_B_TUNING.shiftLoadDone + 0.15;
-      const shift = loaded ? BALANCE_B_TUNING.shiftMaxUrgent + 0.1 * (1 - Math.max(urgency(), v.desperation)) : 0;
+      const shift = 0; // recovery steps lift at once (no weight shift); a loaded foot only costs the penalty
       const pen = contact[k] === 1 ? BALANCE_B_TUNING.loadPenalty * Math.max(0, load[k]! - 0.4) : 0;
       for (let i = 0; i < 2; i++) {
         const T = i === 0 ? T0 : T1;
