@@ -215,6 +215,16 @@ export interface PhysicsBackend {
   /**
    * Optional: whether the engine may put this body to sleep (BodyDesc.allowSleep at runtime).
    * Disallowing also wakes a sleeping dynamic body. No-op for unchanged values and non-dynamic bodies.
+   *
+   * The world's policy (createWorld, applySleepPolicy): a character's bodies may sleep only while it is
+   * limp, i.e. every joint motor is off (tone 0) and no assist acts: a dead body at rest. Any toned
+   * character always simulates, even when idle. Cost (2 substeps x 40 velocity iterations, median
+   * physics per step):
+   *   - 6 statues at rest-pose tone 1: 0.02 ms -> 2.2 ms;
+   *   - 6 bodies lying at tone 0.3: 0.03 -> 2.6 ms;
+   *   - 6 characters balancing under bodyBalanceB: 2.2 ms either way (they never slept);
+   *   - 6 limp bodies lying: about 0.03 ms (they still sleep).
+   * Budget hosts for every toned character as fully active.
    */
   setAllowSleep?(body: BodyId, allow: boolean): void;
 
