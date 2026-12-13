@@ -124,7 +124,7 @@ import { ARM_DOFS, ArmSolver } from '../ik/armSolver.js';
 import { defineBehaviour } from '../params.js';
 import { clampJointInto } from '../poseKernels.js';
 import { conjInto, mulInto } from '../quat.js';
-import { KIND_HINGE, rigCache } from '../rigCache.js';
+import { KIND_HINGE, rigCache, type RigCache } from '../rigCache.js';
 import { TONE_MAX, type BehaviourContext } from '../types.js';
 import { addJointDofs, hingeD, normalize32, rateLimitJoint, shoulderD, trackDof, upperJoints } from './upperBody.js';
 
@@ -189,6 +189,72 @@ function segmentBlocked(ax: number, ay: number, az: number, bx: number, by: numb
     if (insideKeepOut(ax + (bx - ax) * t, ay + (by - ay) * t, az + (bz - az) * t)) return true;
   }
   return false;
+}
+
+/**
+ * Trunk assistance target for hand h (the closure 'trunkTarget' in armReach): the rotation (about the lowest pivot
+ * pj, in its parent's rest axes) that brings the rest shoulder sj within 85 % of the arm's length of the contact
+ * centre CW (95 % on the feet, loaded), forward flexion first for targets below the pelvis. Writes the target
+ * rotation vector into TR[2], TR[5], TR[8]. At module level, not a per-instance closure: a reach started after an
+ * earlier one ran its copy of a closure unoptimized (the first instance's compiled code is tied to its context),
+ * boxing every number (~0.6 kB per update) until it tiered up again, ~25k updates later.
+ */
+function trunkTargetInto(
+  rig: RigInfo, states: Float32Array | Float64Array, cache: RigCache, params: { readonly trunk: number }, TR: Float64Array, W: Float64Array,
+  W_30_33: Float64Array, CW: Float64Array, armLen: readonly number[], h: number, pivots: number, pivotParent: number, pj: number, sj: number, loaded: boolean,
+): void {
+  TR[2] = 0; TR[5] = 0; TR[8] = 0;
+  if (pivots === 0 || params.trunk <= 0 || pivotParent < 0) return;
+  const an = cache.anchor;
+  // contact centre in the pivot parent's rest space
+  worldToPartRest(rig, states, pivotParent, CW, W_30_33);
+  const ax = an[3 * sj]! - an[3 * pj]!, ay = an[3 * sj + 1]! - an[3 * pj + 1]!, az = an[3 * sj + 2]! - an[3 * pj + 2]!;
+  const bx = W[30]! - an[3 * pj]!, by = W[31]! - an[3 * pj + 1]!, bz = W[32]! - an[3 * pj + 2]!;
+  const a = Math.sqrt(ax * ax + ay * ay + az * az), b = Math.sqrt(bx * bx + by * by + bz * bz);
+  if (a < 1e-6 || b < 1e-6) return;
+  // on the feet the arm extends further before the trunk leans (a forward lean moves the
+  // centre of mass toward the edge of the feet): 95 % of the arm's length, else 85 %
+  const D = (loaded ? 0.95 : 0.85) * armLen[h]!;
+  const d0 = Math.sqrt((ax - bx) ** 2 + (ay - by) ** 2 + (az - bz) ** 2);
+  if (d0 <= D) return;
+  // the upper pivot turns the shoulder on a shorter radius: a little extra angle
+  const gain = (pivots === 2 ? 1.15 : 1) * params.trunk;
+  let fl = 0, ax2 = ax, ay2 = ay, az2 = az;
+  if (pivots === 2 && by < 0) {
+    // a target below the pelvis: bend forward first (the spine's large range; a person
+    // reaching to the knee folds forward): the flexion (−20..80°) that brings the shoulder
+    // within reach for the least bend, 8 cm of shortfall per rad of bend; lateral bend and
+    // twist only finish what flexion cannot
+    let bestS = d0 - D;
+    for (let k = -10; k <= 40; k++) {
+      const t = 2 * k * DEG, c = Math.cos(t), sn = Math.sin(t);
+      const y2 = ay * c - az * sn, z2 = ay * sn + az * c;
+      const dd = Math.sqrt((ax - bx) ** 2 + (y2 - by) ** 2 + (z2 - bz) ** 2);
+      const sc = (dd > D ? dd - D : 0) + 0.08 * Math.abs(t);
+      if (sc < bestS) { bestS = sc; fl = t; }
+    }
+    const c = Math.cos(fl), sn = Math.sin(fl);
+    ay2 = ay * c - az * sn; az2 = ay * sn + az * c;
+    fl *= gain;
+    if (fl > 80 * DEG) fl = 80 * DEG;
+  }
+  TR[2] = fl; TR[5] = 0; TR[8] = 0;
+  const d1 = Math.sqrt((ax2 - bx) ** 2 + (ay2 - by) ** 2 + (az2 - bz) ** 2);
+  if (d1 <= D) return;
+  let cphi = (ax2 * bx + ay2 * by + az2 * bz) / (a * b);
+  cphi = cphi > 1 ? 1 : cphi < -1 ? -1 : cphi;
+  const phi = Math.acos(cphi);
+  let cn = (a * a + b * b - D * D) / (2 * a * b);
+  cn = cn > 1 ? 1 : cn < -1 ? -1 : cn;
+  let th = phi - Math.acos(cn);
+  if (th <= 0) return;
+  th *= gain;
+  if (th > 80 * DEG - Math.abs(fl)) th = Math.max(0, 80 * DEG - Math.abs(fl));
+  let nx = ay2 * bz - az2 * by, ny = az2 * bx - ax2 * bz, nz = ax2 * by - ay2 * bx;
+  const nl = Math.sqrt(nx * nx + ny * ny + nz * nz);
+  if (nl < 1e-9) return;
+  nx /= nl; ny /= nl; nz /= nl;
+  TR[2] = fl + nx * th; TR[5] = ny * th; TR[8] = nz * th;
 }
 
 export const armReach = defineBehaviour({
@@ -650,58 +716,8 @@ export const armReach = defineBehaviour({
     const trunkTarget = (ctx: BehaviourContext, h: number): void => {
       TR[2] = 0; TR[5] = 0; TR[8] = 0;
       if (pivots === 0 || params.trunk <= 0 || pivotParent < 0) return;
-      const pj = pivots === 2 ? UJ.lumbar : UJ.thoracic;
-      const sj = JOINTS[4 * h + 1]!;
-      const an = cache.anchor;
-      // contact centre in the pivot parent's rest space
-      worldToPartRest(rig, ctx.sensors.states, pivotParent, CW, W_30_33);
-      const ax = an[3 * sj]! - an[3 * pj]!, ay = an[3 * sj + 1]! - an[3 * pj + 1]!, az = an[3 * sj + 2]! - an[3 * pj + 2]!;
-      const bx = W[30]! - an[3 * pj]!, by = W[31]! - an[3 * pj + 1]!, bz = W[32]! - an[3 * pj + 2]!;
-      const a = Math.sqrt(ax * ax + ay * ay + az * az), b = Math.sqrt(bx * bx + by * by + bz * bz);
-      if (a < 1e-6 || b < 1e-6) return;
-      // on the feet the arm extends further before the trunk leans (a forward lean moves the
-      // centre of mass toward the edge of the feet): 95 % of the arm's length, else 85 %
-      const D = (legLoaded(ctx, 0) || legLoaded(ctx, 1) ? 0.95 : 0.85) * armLen[h]!;
-      const d0 = Math.sqrt((ax - bx) ** 2 + (ay - by) ** 2 + (az - bz) ** 2);
-      if (d0 <= D) return;
-      // the upper pivot turns the shoulder on a shorter radius: a little extra angle
-      const gain = (pivots === 2 ? 1.15 : 1) * params.trunk;
-      let fl = 0, ax2 = ax, ay2 = ay, az2 = az;
-      if (pivots === 2 && by < 0) {
-        // a target below the pelvis: bend forward first (the spine's large range; a person
-        // reaching to the knee folds forward): the flexion (−20..80°) that brings the shoulder
-        // within reach for the least bend, 8 cm of shortfall per rad of bend; lateral bend and
-        // twist only finish what flexion cannot
-        let bestS = d0 - D;
-        for (let k = -10; k <= 40; k++) {
-          const t = 2 * k * DEG, c = Math.cos(t), sn = Math.sin(t);
-          const y2 = ay * c - az * sn, z2 = ay * sn + az * c;
-          const dd = Math.sqrt((ax - bx) ** 2 + (y2 - by) ** 2 + (z2 - bz) ** 2);
-          const sc = (dd > D ? dd - D : 0) + 0.08 * Math.abs(t);
-          if (sc < bestS) { bestS = sc; fl = t; }
-        }
-        const c = Math.cos(fl), sn = Math.sin(fl);
-        ay2 = ay * c - az * sn; az2 = ay * sn + az * c;
-        fl *= gain;
-        if (fl > 80 * DEG) fl = 80 * DEG;
-      }
-      TR[2] = fl; TR[5] = 0; TR[8] = 0;
-      const d1 = Math.sqrt((ax2 - bx) ** 2 + (ay2 - by) ** 2 + (az2 - bz) ** 2);
-      if (d1 <= D) return;
-      let cphi = (ax2 * bx + ay2 * by + az2 * bz) / (a * b);
-      cphi = cphi > 1 ? 1 : cphi < -1 ? -1 : cphi;
-      const phi = Math.acos(cphi);
-      let cn = (a * a + b * b - D * D) / (2 * a * b);
-      cn = cn > 1 ? 1 : cn < -1 ? -1 : cn;
-      let th = phi - Math.acos(cn);
-      if (th <= 0) return;
-      th *= gain;
-      if (th > 80 * DEG - Math.abs(fl)) th = Math.max(0, 80 * DEG - Math.abs(fl));
-      let nx = ay2 * bz - az2 * by, ny = az2 * bx - ax2 * bz, nz = ax2 * by - ay2 * bx;
-      const nl = Math.sqrt(nx * nx + ny * ny + nz * nz);
-      if (nl < 1e-9) return;
-      nx /= nl; ny /= nl; nz /= nl;
-      TR[2] = fl + nx * th; TR[5] = ny * th; TR[8] = nz * th;
+      trunkTargetInto(rig, ctx.sensors.states, cache, params, TR, W, W_30_33, CW, armLen, h, pivots, pivotParent,
+        pivots === 2 ? UJ.lumbar : UJ.thoracic, JOINTS[4 * h + 1]!, legLoaded(ctx, 0) || legLoaded(ctx, 1));
     };
 
     /** Apply rotation vector (TR values) × share on spine joint j, additive on below, clamped. */
