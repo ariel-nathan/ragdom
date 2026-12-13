@@ -84,6 +84,11 @@ export interface StepRequest {
   /** Test only: swing to (x, y, z) in the air (no landing); the foot is held there until the request ends. */
   air?: boolean;
   y?: number;
+  /**
+   * Test only (landing map): execute as a recovery step (no weight shift, recovery centre of pressure, the
+   * controller's own step height) to this fixed target (no replanning). Accepted while disturbed, if standing.
+   */
+  recovery?: boolean;
 }
 
 export interface BalanceBDebug {
@@ -119,6 +124,8 @@ export interface BalanceBDebug {
   readonly copI: Float64Array;
   /** Feed-forward joint torques of the last step (world, on the child part; 3 per joint, after the clamp). */
   readonly ffJoint: Float64Array;
+  /** Swing-leg IK of the last frame: target outside the reach (m), hip / knee / ankle limit corrections (rad). */
+  readonly swingIk: Float64Array;
 }
 
 export interface BalanceBController extends Behaviour {
@@ -178,7 +185,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     startYaw: 0.5, targetYaw: 0.5, heading: 0.5, omega: 3.2, groundY: 0.5, weakness: 1.5,
     desperation: 0.5, legDecay: 1.5, staggerT: 0.5, calmT: 0.5, lastLand: -10.5, failT: 0.5, bothOff: 0.5, bodyT: 0.5,
     time: 0.5, dt: 0.016, recoverySteps: 0, totalSteps: 0, closeSteps: 0, marginNow: 0.5, marginPred: 0.5, speed: 0.5,
-    shortfall: 0.5, pelvisCmdY: 0.9, pelvisPoseY: 0.9, ffSum: 0.5, refGlide: 0.5, lastFoot: -1, calmLand: false, refHold: false, pickFoot: -1, pickT: 0.5, settleHold: false,
+    shortfall: 0.5, pelvisCmdY: 0.9, pelvisPoseY: 0.9, ffSum: 0.5, refGlide: 0.5, lastFoot: -1, calmLand: false, refHold: false, pickFoot: -1, pickT: 0.5, settleHold: false, fixed: false,
   };
   // (the 0.5 literals above only give V8 a double field representation; real initial values here)
   v.desperation = 0; v.legDecay = 1; v.staggerT = 0; v.calmT = 0; v.bothOff = 0; v.bodyT = 0; v.failT = 0;
@@ -232,13 +239,13 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   const hit: QueryHit = { body: -1, userData: -1, distance: 0, point: [0, 0, 0], normal: [0, 1, 0] };
   const lastPose = new Float32Array(J * 4), lastTone = new Float32Array(J), failPose = new Float32Array(J * 4), failTone0 = new Float32Array(J);
   let noiseX: SmoothNoise | null = null, noiseZ: SmoothNoise | null = null;
-  const req: StepRequest = { foot: -1, x: 0, z: 0, duration: 0.4, height: 0.08, hold: 0, noShift: false, air: false, y: 0 };
+  const req: StepRequest = { foot: -1, x: 0, z: 0, duration: 0.4, height: 0.08, hold: 0, noShift: false, air: false, y: 0, recovery: false };
   let reqPending = false;
 
   const debug: BalanceBDebug = {
     mode: 0, swingSide: -1, swingPhase: 0, swingDur: 0, shortfall: 0, recoverySteps: 0, totalSteps: 0, desperation: 0, legDecay: 1, disturbed: false, closing: false,
     failReason: '', weakness: 1, ffClamp: 1, ffTorque: 0,
-    xi, xiP, xiRef, copDes, swingRef, swingTarget, pelvisCmd, copEst, copI, ffJoint: tq.joint,
+    xi, xiP, xiRef, copDes, swingRef, swingTarget, pelvisCmd, copEst, copI, ffJoint: tq.joint, swingIk: new Float64Array(4),
   };
 
   const hfx = (): number => Math.sin(v.heading);
@@ -512,6 +519,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     v.voluntary = false;
     v.noShift = false;
     v.air = false;
+    v.fixed = false;
     readFeetRects();
     refStart[0] = xi[0]!; refStart[1] = xi[1]!;
     v.refGlide = wasClosing ? 0.7 : 0.45;
@@ -739,7 +747,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       v.swingHold = req.hold;
       v.air = !!req.air; v.airY = req.y ?? 0;
       if (!v.disturbed) { v.disturbed = true; v.recoverySteps = 0; v.closeSteps = 0; v.staggerT = 0; }
-      beginStep(ctx, req.foot, req.duration, false, true);
+      v.fixed = !!req.recovery;
+      beginStep(ctx, req.foot, req.duration, false, !req.recovery);
       if (v.air) { swingTarget[1] = v.airY; swingNormal[0] = 0; swingNormal[1] = 1; swingNormal[2] = 0; }
       return;
     }
@@ -834,7 +843,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     const sw = v.swingSide;
     const total = v.swingDur + v.swingHold;
     const s = v.swingT / total;
-    if (!v.closing && !v.voluntary && s < BALANCE_B_TUNING.replanUntil) {
+    if (!v.closing && !v.voluntary && !v.fixed && s < BALANCE_B_TUNING.replanUntil) {
       planTarget(sw, Math.max(0.05, BALANCE_B_TUNING.tdFrac * total - v.swingT) / BALANCE_B_TUNING.tdFrac);
       const maxMove = BALANCE_B_TUNING.maxTargetSpeed * dt;
       let dx = cand[0]! - swingTarget[0]!, dz = cand[1]! - swingTarget[2]!;
@@ -1228,6 +1237,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         } else {
           ik[k]!.solve(P, 0, Q, 0, swingCmd, 0, footQ, 0, kneeDir, 0, out.pose);
         }
+        const ir = ik[k]!.result, di = debug.swingIk;
+        di[0] = ir.shortfall; di[1] = ir.hipCorrection; di[2] = ir.kneeCorrection; di[3] = ir.ankleCorrection;
       }
     }
     for (let i = 0; i < 6; i++) out.poseWeight[legJ[i]!] = 1;
@@ -1351,7 +1362,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     debug,
     requestStep(r) {
       if (v.mode !== MODE_STAND || v.mode as number === MODE_FAIL) return false;
-      req.foot = r.foot; req.x = r.x; req.z = r.z; req.duration = r.duration; req.height = r.height; req.hold = r.hold; req.noShift = r.noShift; req.air = !!r.air; req.y = r.y ?? 0;
+      req.foot = r.foot; req.x = r.x; req.z = r.z; req.duration = r.duration; req.height = r.height; req.hold = r.hold; req.noShift = r.noShift; req.air = !!r.air; req.y = r.y ?? 0; req.recovery = !!r.recovery;
       reqPending = true;
       return true;
     },
