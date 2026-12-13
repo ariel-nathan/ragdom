@@ -66,7 +66,7 @@ export const BALANCE_B_TUNING = {
   swingTravelA: 0.16, swingTravelB: 0.86, swingPeak: 0.42,
   liftHip: 2, liftKnee: 0.4,
   eventDelay: 0.1, eventActive: 0.06,
-  hopelessDist: 0.4, failLegRamp: 0.15,
+  hopelessDist: 0.4, hopelessSpeed: 1.3, failLegRamp: 0.15,
 };
 
 
@@ -657,7 +657,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     // wrongly announced step and a kicked-up trailing foot; fall now, feet on the ground.
     if (v.mode === MODE_STAND && stance[0] === 1 && stance[1] === 1 && contact[0] === 1 && contact[1] === 1) {
       const mx = xi[0]! - 0.5 * (footPos[0]! + footPos[3]!), mz = xi[1]! - 0.5 * (footPos[2]! + footPos[5]!);
-      if (Math.sqrt(mx * mx + mz * mz) > BALANCE_B_TUNING.hopelessDist * (0.7 + 0.3 * w)) startFail(ctx, 'captureUnreachable');
+      // (gated on speed as well: the planner recovers 60-75 N·s pushes whose capture point is that far out)
+      if (Math.sqrt(mx * mx + mz * mz) > BALANCE_B_TUNING.hopelessDist * (0.7 + 0.3 * w) && v.speed > BALANCE_B_TUNING.hopelessSpeed * (0.7 + 0.3 * w)) startFail(ctx, 'captureUnreachable');
     }
   }
 
