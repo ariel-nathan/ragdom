@@ -10,7 +10,7 @@ import { runOfficial } from './official.js';
 
 const args = process.argv.slice(2);
 const opt = (k: string, d: string): string => { const i = args.indexOf(`--${k}`); return i >= 0 && args[i + 1] ? args[i + 1]! : d; };
-const from = Number(opt('from', '1.0')), to = Number(opt('to', '1.5')), ax = opt('axis', 'x') === 'x' ? 0 : 2;
+const from = Number(opt('from', '1.0')), to = Number(opt('to', '1.5')), ax = { x: 0, y: 1, z: 2 }[opt('axis', 'x')] ?? 0;
 let k = 0, prevV: Float64Array | null = null, p0: number[] = [NaN, NaN];
 let swingParts: number[][] = [[], []];
 let sumSw = 0, sumRest = 0, sumFf = 0, n = 0;
@@ -38,7 +38,7 @@ const r = await runOfficial(opt('scen', 'push-090-75'), Number(opt('seed', '1'))
     const N = stf ? stf.force ?? 0 : (L.force ?? 0) + (R.force ?? 0);
     if (Number.isNaN(p0[0]!)) p0 = [L.position[ax]!, R.position[ax]!];
     const trav = stf ? stf.position[ax]! - p0[sw === 0 ? 1 : 0]! : NaN;
-    const ff = ctrl.debug.ffHoriz[ax === 0 ? 0 : 1]!;
+    const ff = ax === 1 ? NaN : ctrl.debug.ffHoriz[ax === 0 ? 0 : 1]!;
     if (sw >= 0) { sumSw += Math.abs(fSw); sumRest += Math.abs(fAll - fSw); sumFf += Math.abs(ff); n++; }
     console.log(`${t.toFixed(3)} m${ctrl.debug.mode} sw${sw} slip ${(stf ? stf.slipSpeed : NaN).toFixed(2)} trav ${trav.toFixed(3)} N ${N.toFixed(0)} | Fh total ${fAll.toFixed(0)} swingLeg ${fSw.toFixed(0)} rest ${(fAll - fSw).toFixed(0)} ff ${ff.toFixed(0)} |Fh|/N ${(N > 1 ? Math.abs(fAll) / N : NaN).toFixed(2)}`);
   },

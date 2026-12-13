@@ -188,6 +188,13 @@ export const BALANCE_B_TUNING = {
   // lift before travel: while the swing foot still touches and carries more than lfLoad of the weight, its horizontal command
   // stays where the foot is (a recovery swing that starts on a fully loaded foot otherwise creeps it 2+ cm; 0 = off)
   lfLoad: 0, lfY: 0,
+  // single support: the pelvis height targets descend with at most dropAcc m/s^2 of acceleration (a pose that drops the pelvis as fast
+  // as it falls unloads the stance sole to ~15 % of the weight and the swing leg's reaction then slides it; 0 = off)
+  dropAcc: 0,
+  // dropN > 0: the cap only while the stance sole carries less than dropN of the body weight (measured normal force)
+  dropN: 0,
+  // dropS > 0: the cap only before swing phase dropS (the reach needs the descent late in the swing)
+  dropS: 0,
   // the swing leg's IK frame starts as the stance leg's (desired pelvis orientation, commanded pelvis position) and blends to the
   // measured pelvis over the first swBlend of the swing (the switch otherwise jumps the joint targets and kicks the loaded sole; 0 = off)
   swBlend: 0,
@@ -355,7 +362,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     startYaw: 0.5, targetYaw: 0.5, heading: 0.5, omega: 3.2, groundY: 0.5, weakness: 1.5,
     desperation: 0.5, legDecay: 1.5, giveTimer: -0.5, staggerT: 0.5, calmT: 0.5, lastLand: -10.5, failT: 0.5, bothOff: 0.5, bodyT: 0.5,
     time: 0.5, dt: 0.016, recoverySteps: 0, totalSteps: 0, closeSteps: 0, marginNow: 0.5, marginPred: 0.5, speed: 0.5,
-    shortfall: 0.5, notCapturable: 0, capSteps: 0, capResidual: 0.5, pelvisCmdY: 0.9, pelvisPoseY: 0.9, ffSum: 0.5, refGlide: 0.5, lastFoot: -1, calmLand: false, refHold: false, pickFoot: -1, pickT: 0.5, settleHold: false, fixed: false, ncLanded: false, ncRun: 0, ncConfirmed: 0, thrown: 0, thrownFoot: -1, anchored: false,
+    shortfall: 0.5, notCapturable: 0, capSteps: 0, capResidual: 0.5, pelvisCmdY: 0.9, pelvisPoseY: 0.9, dropV: 0.5, dropVs: 0.5, ffSum: 0.5, refGlide: 0.5, lastFoot: -1, calmLand: false, refHold: false, pickFoot: -1, pickT: 0.5, settleHold: false, fixed: false, ncLanded: false, ncRun: 0, ncConfirmed: 0, thrown: 0, thrownFoot: -1, anchored: false,
     marginReal: 0.5, realT: 0.5, copClamp: 0.5, extConf: 0.5, dsT: 0.5, efOn: 0.5, efSus: 0.5, efLast: -10.5,
   };
   // (the 0.5 literals above only give V8 a double field representation; real initial values here)
@@ -1849,13 +1856,26 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     const swd = BALANCE_B_TUNING.swDrop > 0 && v.mode === MODE_SWING
       && (BALANCE_B_TUNING.swDropF === 0 || v.time - v.efLast < BALANCE_B_TUNING.swDropT);
     if (swd) dropRate = Math.min(dropRate, BALANCE_B_TUNING.swDrop);
-    v.pelvisCmdY += Math.min(Math.max(hipY - v.pelvisCmdY, -dropRate * dt), 0.4 * dt);
+    const da = BALANCE_B_TUNING.dropAcc > 0 && v.mode === MODE_SWING
+      && (BALANCE_B_TUNING.dropN === 0 || fForce[1 - v.swingSide]! < BALANCE_B_TUNING.dropN * M * 9.81)
+      && (BALANCE_B_TUNING.dropS === 0 || v.swingT < BALANCE_B_TUNING.dropS * v.swingDur);
+    if (da) {
+      const lim = Math.min(dropRate, v.dropVs + BALANCE_B_TUNING.dropAcc * dt);
+      const step = Math.min(Math.max(hipY - v.pelvisCmdY, -lim * dt), 0.4 * dt);
+      v.pelvisCmdY += step;
+      v.dropVs = step < 0 ? -step / dt : 0;
+    } else {
+      v.pelvisCmdY += Math.min(Math.max(hipY - v.pelvisCmdY, -dropRate * dt), 0.4 * dt);
+      v.dropVs = 0;
+    }
     let py = Math.min(Math.max(hipY, P[1]! - (v.mode === MODE_SWING ? 0.03 : 0.04)), P[1]! + 0.02);
+    if (da && py < v.pelvisPoseY - (v.dropV + BALANCE_B_TUNING.dropAcc * dt) * dt) py = v.pelvisPoseY - (v.dropV + BALANCE_B_TUNING.dropAcc * dt) * dt;
     if (swd && py < v.pelvisPoseY - dropRate * dt) py = v.pelvisPoseY - dropRate * dt;
     if (dropRate < 0.6 && py < v.pelvisPoseY - dropRate * dt) py = v.pelvisPoseY - dropRate * dt;
     // rise gently (after a step the stance legs re-extend; a jump in the height target bounces the load)
     if (py > v.pelvisPoseY + BALANCE_B_TUNING.pelvisRise * dt) py = Math.max(v.pelvisPoseY + BALANCE_B_TUNING.pelvisRise * dt, P[1]! - 0.01);
     pelvisCmd[1] = py;
+    v.dropV = py < v.pelvisPoseY ? (v.pelvisPoseY - py) / dt : 0;
     v.pelvisPoseY = py;
     void dt;
   }
@@ -2235,6 +2255,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       lastTone.set(ctx.below.tone);
       v.pelvisCmdY = P[1]!;
       v.pelvisPoseY = P[1]!;
+      v.dropV = 0; v.dropVs = 0;
       stRamp[0] = 1; stRamp[1] = 1;
       v.started = true;
     },
