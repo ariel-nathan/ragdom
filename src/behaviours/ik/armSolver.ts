@@ -32,6 +32,8 @@ import { conjInto, mulInto, rotateInto } from '../quat.js';
 import { KIND_HINGE, rigCache, type RigCache } from '../rigCache.js';
 import { armChainGeometry, type ArmChainGeometry, type ArmSide } from './arm.js';
 
+/** Parameters that change sign between an arm configuration and its mirror image on the other arm. */
+const MIRROR_FLIP = Uint8Array.of(0, 1, 1, 0, 1, 1, 0, 0, 1, 1);
 /** Number of solver parameters: clavicle 3, shoulder 3, elbow 1, wrist 3. */
 export const ARM_DOFS = 10;
 /** Parameter offset of each joint (clavicle, shoulder, elbow, wrist). */
@@ -103,9 +105,20 @@ export class ArmSolver {
   private stride = 13;
   private hasNormal = 0;
 
+  /**
+   * Finite-difference step sign per parameter: the parameters that change sign between the two
+   * arms in the mirror image (clavicle 1, 2; shoulder 1, 2; wrist 1, 2 — checked: mirrored
+   * parameters give the mirrored hand and elbow to 1e-15 m) step the other way on the left arm,
+   * so the numerical Jacobian of a mirrored problem is the mirror image of the right one. (A one-sided
+   * difference in the same direction on both sides differs across the non-smooth penetration
+   * terms and sent mirrored reaches into different solution branches.)
+   */
+  private readonly fdSign = new Float64Array(ARM_DOFS);
+
   constructor(rig: RigInfo, side: ArmSide) {
     this.rig = rig;
     this.side = side;
+    for (let k = 0; k < ARM_DOFS; k++) this.fdSign[k] = side === 'left' && MIRROR_FLIP[k] ? -1 : 1;
     this.c = rigCache(rig);
     const ch = armChainGeometry(rig, side);
     this.chain = ch;
@@ -355,8 +368,8 @@ export class ArmSolver {
       // numerical Jacobian of the nonlinear residuals
       for (let k = 0; k < ARM_DOFS; k++) {
         for (let i = 0; i < ARM_DOFS; i++) qk[i] = q[i]!;
-        let h = 1e-3;
-        if (qk[k]! + h > this.hi[k]!) h = -h;
+        let h = 1e-3 * this.fdSign[k]!;
+        if (qk[k]! + h > this.hi[k]! || qk[k]! + h < this.lo[k]!) h = -h;
         qk[k] = qk[k]! + h;
         this.evalQ(qk, R);
         for (let i = 0; i < NRES; i++) Jm[i * ARM_DOFS + k] = (R[i]! - R0[i]!) / h;

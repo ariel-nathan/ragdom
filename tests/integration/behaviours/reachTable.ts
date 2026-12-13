@@ -26,7 +26,7 @@ import { createWorld } from '../../../src/world/index.js';
 import type { Character, World } from '../../../src/world/types.js';
 import { armReach, BODY_SITES, PRIORITY, relax } from '../../../src/behaviours/index.js';
 import { bodyBalanceB } from '../../../src/behaviours/library/index.js';
-import { partPointToWorld, partRestDirToWorld } from '../../../src/behaviours/bodyFrame.js';
+import { partPointToWorld, partRestDirToWorld, worldToPartRest } from '../../../src/behaviours/bodyFrame.js';
 import { projectToSurface, surfaceDistance } from '../../../src/behaviours/bodySurface.js';
 import { fingerPadOffset, handContactPoint, palmNormal } from '../../../src/behaviours/ik/arm.js';
 import { PELVIS_REST_Y, readStates } from './helpers.js';
@@ -54,6 +54,36 @@ export const TABLE_SITES: readonly string[] = [
   'knee_l', 'knee_r', 'shin_l', 'shin_r', 'foot_l', 'foot_r',
 ];
 
+/** The mirror image of a site / hand / posture (left ↔ right). */
+export function mirrorSite(site: string): string {
+  return site.endsWith('_l') ? site.slice(0, -2) + '_r' : site.endsWith('_r') ? site.slice(0, -2) + '_l' : site;
+}
+export function mirrorHand(hand: Hand): Hand {
+  return hand === 'left' ? 'right' : hand === 'right' ? 'left' : 'auto';
+}
+export function mirrorPosture(p: Posture): Posture {
+  return p === 'side' ? 'side-left' : p === 'side-left' ? 'side' : p;
+}
+/**
+ * Mirror pairs among rows: for every row, the row of the mirrored site, hand and posture, and the
+ * distance (m) between the two hands' end points, one mirrored ((−x, y, z) in the rest frame).
+ * Each pair once; self-mirror rows (a central site reached with 'auto') are skipped.
+ */
+export function mirrorPairs(rows: readonly ReachRow[]): { a: ReachRow; b: ReachRow; d: number }[] {
+  const key = (s: string, h: Hand, p: Posture): string => s + '|' + h + '|' + p;
+  const m = new Map(rows.map((r) => [key(r.site, r.hand, r.posture), r]));
+  const out: { a: ReachRow; b: ReachRow; d: number }[] = [];
+  for (const a of rows) {
+    const kb = key(mirrorSite(a.site), mirrorHand(a.hand), mirrorPosture(a.posture));
+    if (kb === key(a.site, a.hand, a.posture) || kb < key(a.site, a.hand, a.posture)) continue;
+    const b = m.get(kb);
+    if (!b) continue;
+    const d = Math.hypot(a.handRest[0] + b.handRest[0], a.handRest[1] - b.handRest[1], a.handRest[2] - b.handRest[2]);
+    out.push({ a, b, d });
+  }
+  return out;
+}
+
 /** Hands that can anatomically reach a site: not the hand of the arm the site is on. */
 export function handsFor(site: string): Hand[] {
   const s = BODY_SITES[site]!;
@@ -71,6 +101,9 @@ export interface ReachRow {
    *  stability margin (m), the largest capture-point excursion from where it was when the
    *  reach started (m), and the largest trunk (chest) lean from vertical (deg). */
   steps: number; balanceLost: boolean; minMargin: number; cpExcursion: number; trunkLeanDeg: number;
+  /** The hand's contact point at the end in the target part's rest frame (the shared rest-model
+   *  coordinates, x = the body's left): mirrored cases end at (−x, y, z) of each other. */
+  handRest: [number, number, number];
   /** Peak relative angular speed (deg/s) of the shoulders / elbows over the run (both arms). */
   peakShoulder: number; peakElbow: number;
 }
@@ -166,7 +199,7 @@ export async function runReachTable(opts: {
   const rows: ReachRow[] = [];
   const batch = opts.batch ?? 48;
   const SP = new Float64Array(3), SN = new Float64Array(3), sw = new Float64Array(3), nw = new Float64Array(3);
-  const hp = new Float64Array(3), pn = new Float64Array(3), sd = new Float64Array(4);
+  const hp = new Float64Array(3), pn = new Float64Array(3), sd = new Float64Array(4), hr = new Float64Array(3);
   for (let b0 = 0; b0 < cases.length; b0 += batch) {
     const world = await createWorld({ seed: opts.seed ?? 21 });
     const runs: Run[] = cases.slice(b0, b0 + batch).map((c, i) => {
@@ -212,6 +245,7 @@ export async function runReachTable(opts: {
         for (const e of r.ch.behaviours.events) {
           if (e.behaviour !== 'armReach') continue;
           if (e.type === 'reached' || e.type === 'unreachable' || e.type === 'assistNeeded' || e.type === 'lost') r.events.push(`${e.type}@${(k * STEP).toFixed(2)}`);
+          if (e.type === 'error') r.events.push(`error@${(k * STEP).toFixed(2)}: ${(e.data as { message: string }).message}`);
           if (e.type === 'assistNeeded') {
             const d = e.data as { hipFlexion: number; kneeFlexion: number; residual: number };
             r.assist = { hipFlexion: d.hipFlexion, kneeFlexion: d.kneeFlexion, residual: d.residual };
@@ -231,11 +265,11 @@ export async function runReachTable(opts: {
   }
   return rows;
 
-  function finish(r: Run, m: { dist: number; palm: number; contact: boolean }): void {
-      rows.push({ site: r.site, hand: r.hand, posture: r.posture, used: r.used, dist: m.dist, palm: m.palm, contact: m.contact, time: r.time, events: r.events, assist: r.assist, maxLimitViolationDeg: r.ch.diagnostics().maxLimitViolationDeg, steps: r.steps, balanceLost: r.balanceLost, minMargin: r.posture === BALANCED ? r.minMargin : 0, cpExcursion: r.cpExcursion, trunkLeanDeg: r.trunkLeanDeg, peakShoulder: r.peakShoulder, peakElbow: r.peakElbow });
+  function finish(r: Run, m: { dist: number; palm: number; contact: boolean; handRest: [number, number, number] }): void {
+      rows.push({ site: r.site, hand: r.hand, posture: r.posture, used: r.used, dist: m.dist, palm: m.palm, contact: m.contact, time: r.time, events: r.events, assist: r.assist, maxLimitViolationDeg: r.ch.diagnostics().maxLimitViolationDeg, steps: r.steps, balanceLost: r.balanceLost, minMargin: r.posture === BALANCED ? r.minMargin : 0, cpExcursion: r.cpExcursion, trunkLeanDeg: r.trunkLeanDeg, peakShoulder: r.peakShoulder, peakElbow: r.peakElbow, handRest: m.handRest });
   }
 
-  function measure(r: Run): { dist: number; palm: number; contact: boolean } {
+  function measure(r: Run): { dist: number; palm: number; contact: boolean; handRest: [number, number, number] } {
     const ch = r.ch, rig = ch.rig, st = ch.sensors.states;
     const site = BODY_SITES[r.site]!;
     const part = rig.partIndex(site.part);
@@ -249,6 +283,7 @@ export async function runReachTable(opts: {
     palmNormal(rig, r.used, st, pn);
     const palm = Math.hypot(hp[0]! + HAND_R * pn[0]! - sw[0]!, hp[1]! + HAND_R * pn[1]! - sw[1]!, hp[2]! + HAND_R * pn[2]! - sw[2]!);
     surfaceDistance(rig, st, part, hp, sd);
-    return { dist, palm, contact: sd[0]! - HAND_R <= 0.01 };
+    worldToPartRest(rig, st, part, hp, hr);
+    return { dist, palm, contact: sd[0]! - HAND_R <= 0.01, handRest: [hr[0]!, hr[1]!, hr[2]!] };
   }
 }

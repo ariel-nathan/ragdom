@@ -56,8 +56,9 @@
  *    the other hand. The hand plans once the arm is mostly there and rises over it
  *    on its own side (first, for the high pose).
  *  - Leg targets (knee, shin, foot, inner thigh), `cooperate`: when the target
- *    leg bears no weight (its foot not supporting, or the body not upright /
- *    crouched), or with `legs`, the leg is drawn toward the hand first: the hip
+ *    leg bears no weight (its foot sensor: no contact, or a contact force under
+ *    15 % of body weight; without a force reading, load share ≤ 25 % or the body
+ *    not upright / crouched), or with `legs`, the leg is drawn toward the hand first: the hip
  *    flexion / abduction / rotation and knee flexion are searched (anatomical
  *    ranges; hamstrings limit hip flexion with a straight knee; the leg stays
  *    medial to the arm except to open the inner thigh; the knee and ankle out of
@@ -65,12 +66,26 @@
  *    plans once the leg is nearly there. Leg joints are written additively with
  *    pose weight `legWeight`, so a balance layer below can keep a share.
  *  - Trunk assistance (`trunk`): when the contact point is further from the
- *    shoulder than a comfortable 85 % of the arm's length, the spine joints between
- *    the chest and the target's part (lumbar and thoracic for the pelvis, legs and
- *    world points; thoracic only for the lower trunk) rotate the shoulder toward it
- *    by just the angle needed: flexion, rotation and lateral bend in proportion to
- *    the direction. Additive on the layers below, speed-capped (100°/s), clamped
- *    to the joint limits.
+ *    shoulder than a comfortable 85 % of the arm's length (95 % when a leg bears
+ *    weight: lean less on the feet), the spine joints between the chest and the
+ *    target's part (lumbar and thoracic for the pelvis, legs and world points;
+ *    thoracic only for the lower trunk) rotate the shoulder toward it by just the
+ *    angle needed. For targets below the shoulder bending forward comes first (the
+ *    least flexion that brings the target in, searched), then the remaining
+ *    rotation / lateral bend. Additive on the layers below, speed-capped (100°/s),
+ *    clamped to the joint limits.
+ *  - Standing on the feet (a balance layer below owns the legs): the trunk
+ *    contribution is scaled by a stability gain from the sensors' stability margin
+ *    (capture point to the support-polygon edge: full above 5.5 cm, none below
+ *    2 cm, smoothed), and the hand's path clock slows as the gain drops, so the
+ *    reach never pushes the capture point out of the feet. On a weight-bearing leg
+ *    (`legs` unset) a target more than 8 cm below the knee joint, or one whose
+ *    contact point lies inside the other leg (the inner thigh with the legs
+ *    together), is declined at once: 'assistNeeded' with the residual and the
+ *    leg posture, the body left as it is.
+ *  - Caught on the way (a hand still more than 4 cm off 0.4 s after the planned
+ *    arrival, e.g. stopped on the other arm or a leg): the path is replanned once
+ *    from where the hand is (once).
  *  - Closed loop: an integral of the measured hand error (from sensors.states)
  *    once the hand is near the end (`correction` 1/s, bounded to 8 cm, frozen and
  *    leaking while the hand is blocked more than 7 cm from its own command)
@@ -124,6 +139,10 @@ const NECK_Y0 = 1.47, NECK_Y1 = 1.6, NECK_R = 0.045;
 /** Radius (from the torso axis) of the waypoints that route the hand round the trunk. */
 /** Leg targets more than this far below the knee joint (rest) are declined on a weight-bearing leg. */
 const KNEE_BAND = 0.08;
+/** Re-plans of a hand caught on the way (more than 4 cm off 0.4 s after its planned arrival), per target. */
+const MAX_REPLANS = 1;
+/** How deep (m) the pressing hand may sink into the skin before the correction draws it back. */
+const SINK = 0.004;
 /** Stability margin (m) at which a standing reach stops leaning / slows to its minimum, and the band above it where it gives way gradually. */
 const STAB_MIN = 0.02, STAB_BAND = 0.035;
 const ROUTE_R = 0.3;
@@ -253,7 +272,7 @@ export const armReach = defineBehaviour({
     let legsOn = false; // leg targets applied (cooperation allowed and useful)
     let legsPlanned = false; // leg cooperation decided for the current target
     let declined = false; // a low leg target while that leg bears weight: assistNeeded, no reach
-    let replans = 0; // re-plans from where a blocked hand actually is (once per target)
+    let replans = 0; // re-plans from where a blocked hand actually is (per target, up to MAX_REPLANS)
     let autoPrefer = -1; // 'auto': the hand switched to after the first one failed (-1 none yet)
     const hipAng = { flexion: 0, abduction: 0, rotation: 0 };
     const kneeAng = { flexion: 0 };
@@ -1125,10 +1144,11 @@ export const armReach = defineBehaviour({
             corr[3 * h] = corr[3 * h]! * leak; corr[3 * h + 1] = corr[3 * h + 1]! * leak; corr[3 * h + 2] = corr[3 * h + 2]! * leak;
           } else if (tau > 0.7 && params.correction > 0) {
             if (part >= 0 && params.press > 0) {
-              // a hand held off by the contact is not sagging: drop the outward error only; a
-              // hand short of the surface (outside) is still pulled in
+              // the press sinks the hand a little into the skin (the contact is compliant): that much
+              // of the outward error is the press, not sag, and is dropped; a hand short of the
+              // surface (outside) is still pulled in, and one sunk deeper is drawn back to it
               const en = ex * NR[0]! + ey * NR[1]! + ez * NR[2]!;
-              if (en > 0) { ex -= en * NR[0]!; ey -= en * NR[1]!; ez -= en * NR[2]!; }
+              if (en > 0) { const k = en > SINK ? SINK : en; ex -= k * NR[0]!; ey -= k * NR[1]!; ez -= k * NR[2]!; }
             }
             const k = params.correction * dt;
             let cx = corr[3 * h]! + k * ex, cy = corr[3 * h + 1]! + k * ey, cz = corr[3 * h + 2]! + k * ez;
@@ -1159,10 +1179,10 @@ export const armReach = defineBehaviour({
             const own = Math.sqrt(corr[3 * h]! * corr[3 * h]! + corr[3 * h + 1]! * corr[3 * h + 1]! + corr[3 * h + 2]! * corr[3 * h + 2]!) + pressDepth;
             if (residual - own > 0.04 || (dist > 0.04 && !reached[h])) {
               badTime[h] = badTime[h]! + dt;
-              if (replans === 0 && badTime[h]! >= 0.4 - 1e-9 && dist > 0.04) {
+              if (replans < MAX_REPLANS && badTime[h]! >= 0.4 - 1e-9 && dist > 0.04) {
                 // the hand is caught on the way (another part in the way of the real arm, which
                 // lags its command): lay the path out again from where the hand actually is, once
-                replans = 1;
+                replans++;
                 needPlan = true;
               }
               if (params.hand === 'auto' && autoPrefer < 0 && ownArm === 0 && badTime[h]! >= 0.8 - 1e-9) {

@@ -11,9 +11,14 @@
  *   after: 207 (standing 42, supine 42, prone 41, side 41, ground 41), 0.93°. Misses:
  *   the top of the foot (10 cells) and the right elbow with the left hand prone / side /
  *   ground (3 cells).
+ *   fourth pass: 218 (44 / 44 / 44 / 43 / 43), 0.91° (re-plan of a caught hand, mirror-
+ *   consistent solver, elbow cupped with the fingers). Misses: the right foot lying on the
+ *   right side (the other leg on it), the right elbow with the left hand on 'ground'.
+ * Also: the balanced standing posture (bodyBalanceB underneath) and the left/right mirror
+ * symmetry of the outcomes.
  */
 import { describe, expect, it } from 'vitest';
-import { bestHand, POSTURES, runReachTable, TABLE_SITES, type ReachRow } from './reachTable.js';
+import { BALANCED, bestHand, mirrorPairs, POSTURES, runReachTable, TABLE_SITES, type Posture, type ReachRow } from './reachTable.js';
 import { report } from './helpers.js';
 
 const ok = (r: ReachRow): boolean => r.dist <= 0.02 && r.contact;
@@ -26,6 +31,8 @@ const EVERY_POSTURE = [
   'head_front', 'face', 'throat', 'head_side_l', 'head_side_r', 'head_top', 'head_back', 'neck_side_l', 'neck_side_r',
   // the other arm (it comes forward to meet the hand)
   'shoulder_l', 'shoulder_r', 'upperarm_l', 'upperarm_r', 'elbow_l', 'forearm_l', 'forearm_r', 'hand_l', 'hand_r',
+  // the top of the foot (the opposite hand, the leg drawn up)
+  'foot_l',
   // legs (whole-body cooperation: the unloaded leg is drawn up)
   'thigh_front_l', 'thigh_front_r', 'thigh_outer_l', 'thigh_outer_r', 'thigh_inner_l', 'thigh_inner_r', 'knee_l', 'knee_r', 'shin_l', 'shin_r',
 ];
@@ -37,7 +44,7 @@ function line(r: ReachRow): string {
 }
 
 describe('armReach reach table (real physics)', () => {
-  it('every site × hand × posture: best-hand coverage ≥ 205 / 220', async () => {
+  it('every site × hand × posture: best-hand coverage ≥ 214 / 220', async () => {
     const rows = await runReachTable({ postures: POSTURES, sites: TABLE_SITES, seconds: 4 });
     report('\narmReach reach table: site / hand / posture | hand→contact centre | contact | time within 2 cm');
     for (const r of rows) report(line(r));
@@ -47,7 +54,7 @@ describe('armReach reach table (real physics)', () => {
     report(`  best hand within 2 cm with contact: ${reached.length}/${cells.length}`);
     for (const r of cells.filter((x) => !ok(x))) report(`  miss: ${r.site} ${r.posture} (${r.hand}) ${(100 * r.dist).toFixed(1)} cm${r.contact ? ' in contact' : ''}`);
     expect(cells.length).toBe(TABLE_SITES.length * POSTURES.length);
-    expect(reached.length).toBeGreaterThanOrEqual(205);
+    expect(reached.length).toBeGreaterThanOrEqual(214);
     for (const site of EVERY_POSTURE) {
       for (const posture of POSTURES) {
         const r = best.get(site + '|' + posture)!;
@@ -70,4 +77,62 @@ describe('armReach reach table (real physics)', () => {
       expect(r.assist!.hipFlexion).toBeGreaterThan(30);
     }
   }, 300_000);
+
+  it('standing balanced (bodyBalanceB underneath): no step, no balanceLost; the legs below the knee and the inner thigh are left to the balance layer', async () => {
+    const rows = await runReachTable({ postures: [BALANCED], sites: TABLE_SITES, seconds: 4 });
+    report('\narmReach standing on the floor, bodyBalanceB underneath | steps | min stability margin | capture-point excursion | trunk lean');
+    for (const r of rows) report(`${line(r)} | steps ${r.steps}${r.balanceLost ? ' LOST' : ''} | margin ${(100 * r.minMargin).toFixed(1)} cm | cp ${(100 * r.cpExcursion).toFixed(1)} cm | lean ${r.trunkLeanDeg.toFixed(0)}°`);
+    for (const r of rows) {
+      expect(r.steps, `${r.site} ${r.hand}: no step`).toBe(0);
+      expect(r.balanceLost, `${r.site} ${r.hand}: balance kept`).toBe(false);
+      expect(r.minMargin, `${r.site} ${r.hand}: capture point inside the feet`).toBeGreaterThan(0.03);
+    }
+    const best = bestHand(rows);
+    // the leg sites a standing body cannot reach without moving that leg: declined at once
+    const declined = (s: string): boolean => /^(shin|foot|thigh_inner)_/.test(s);
+    const misses: ReachRow[] = [];
+    for (const site of TABLE_SITES) {
+      const r = best.get(site + '|' + BALANCED)!;
+      if (declined(site)) {
+        for (const x of rows.filter((y) => y.site === site)) {
+          expect(x.events[0], `${site} ${x.hand}: assistNeeded at once`).toBe('assistNeeded@0.00');
+          expect(x.events.some((e) => e.startsWith('reached')), `${site} ${x.hand}: no reach`).toBe(false);
+          expect(x.trunkLeanDeg, `${site} ${x.hand}: the body stays as it is`).toBeLessThan(5);
+        }
+      } else if (/^knee_/.test(site)) {
+        // the trunk alone (the stance legs are the balancer's) brings the hand to the knee only
+        // when it can: otherwise assistNeeded
+        expect(ok(r) || r.events.some((e) => e.startsWith('assistNeeded')), `${site}`).toBe(true);
+      } else if (!ok(r)) misses.push(r);
+    }
+    // every upper-body, head, neck, trunk, hip and thigh site is reached by the best hand; the one
+    // known exception is the upper arm with the other hand, which can be caught under the presented
+    // forearm (lying across the chest) and stay caught after the one re-plan: it is reached alone
+    // but not in every world (the result depends on tiny physics differences)
+    for (const r of misses) report(`  miss: ${r.site} (${r.hand}) ${(100 * r.dist).toFixed(1)} cm ${r.events.join(',')}`);
+    expect(misses.length, misses.map((r) => r.site).join(', ')).toBeLessThanOrEqual(1);
+    for (const r of misses) expect(r.site).toMatch(/^upperarm_/);
+    for (const r of rows) expect(r.events.some((e) => e.startsWith('error')), `${r.site} ${r.hand}: no behaviour error`).toBe(false);
+  }, 600_000);
+
+  it('left/right mirror symmetry: mirrored cases end at mirrored points', async () => {
+    // symmetric postures, plus lying on the right side vs lying on the left side; for every pair
+    // (site, hand, posture) ↔ (mirrored site, other hand, mirrored posture), the two hands' end
+    // points, one mirrored, in the target part's rest frame. The solver and the planning are
+    // exactly mirror-consistent (upperBody.test.ts); the physics is not bit-symmetric, so the
+    // tiny differences can still tip a case where the hand gets caught on the way.
+    const postures: Posture[] = ['standing', 'supine', 'prone', 'ground', 'side', 'side-left'];
+    const rows = await runReachTable({ postures, sites: TABLE_SITES, seconds: 4 });
+    const pairs = mirrorPairs(rows);
+    const both = pairs.filter((p) => ok(p.a) && ok(p.b)), one = pairs.filter((p) => ok(p.a) !== ok(p.b)), none = pairs.filter((p) => !ok(p.a) && !ok(p.b));
+    const st = (ps: typeof pairs): string => `${ps.length} pairs, ${ps.filter((p) => p.d > 0.01).length} > 1 cm, max ${(100 * Math.max(0, ...ps.map((p) => p.d))).toFixed(1)} cm`;
+    report(`\narmReach mirror symmetry (${pairs.length} pairs): both reached: ${st(both)}; one reached: ${st(one)}; neither: ${st(none)}`);
+    for (const p of pairs.filter((x) => x.d > 0.01)) report(`  ${p.a.posture} ${p.a.site}/${p.a.hand} ${(100 * p.a.dist).toFixed(1)} vs ${p.b.posture} ${p.b.site}/${p.b.hand} ${(100 * p.b.dist).toFixed(1)}: ${(100 * p.d).toFixed(1)} cm`);
+    expect(pairs.length).toBeGreaterThan(220);
+    // reached on both sides: at mirrored points (≤ 1 cm for ≥ 97 %, never beyond 1.5 cm)
+    expect(both.filter((p) => p.d <= 0.01).length / both.length).toBeGreaterThanOrEqual(0.97);
+    for (const p of both) expect(p.d, `${p.a.posture} ${p.a.site}/${p.a.hand}`).toBeLessThan(0.015);
+    // reached on one side only (a case tipped by the physics): at most 3 of the pairs
+    expect(one.length).toBeLessThanOrEqual(3);
+  }, 600_000);
 });
