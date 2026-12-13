@@ -796,6 +796,14 @@ class JoltBackend implements PhysicsBackend {
     if (r.motion !== 'static') this.bi.ActivateBody(r.id);
   }
 
+  setAllowSleep(body: BodyId, allow: boolean): void {
+    this.alive();
+    const r = this.bodyRec(body);
+    if (r.motion !== 'dynamic') return;
+    if (r.body.GetAllowSleeping() !== allow) r.body.SetAllowSleeping(allow);
+    if (!allow && !r.body.IsActive()) this.bi.ActivateBody(r.id);
+  }
+
   isActive(body: BodyId): boolean {
     this.alive();
     return this.bodyRec(body).body.IsActive();

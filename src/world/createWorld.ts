@@ -263,6 +263,7 @@ class CharacterImpl implements Character {
     if (pinned) be.setBodyVelocity(b, [0, 0, 0], [0, 0, 0]);
     else be.wake(b);
     this.pinned[i] = pinned ? 1 : 0;
+    this.sleepState = -1; // re-apply the sleep policy to the body's new motion type
   }
 
   reset(position?: Vec3, heading?: number): void {
@@ -297,6 +298,32 @@ class CharacterImpl implements Character {
   /** Assist usage of the last step (live view, refreshed by World.step after the muscles applied the frame). */
   readonly assistStats = { force: 0, torque: 0, netForce: 0, netTorque: 0 };
 
+  /** Sleep policy last applied to the bodies: 1 allowed, 0 disallowed, -1 not applied yet. */
+  private sleepState = -1;
+
+  /**
+   * Sleep policy: a character's bodies may sleep only while it is limp, i.e. every joint motor is
+   * off (effective tone below the muscles' minTone) and no assist acts: a dead ragdoll at rest.
+   * Otherwise sleeping is disallowed. The engine zeroes a body's velocity when it puts it to sleep,
+   * which glitches the sensors (ground load, smoothed COM acceleration) and would need a wake rule
+   * for every command path; a character with live muscles is never truly at rest anyway. A layer that
+   * holds tone 0 (the `limp` behaviour persists) counts as limp: the rule follows what the muscles
+   * do, not which layers exist. The world-wide `allowSleep: false` still wins. Allocation-free.
+   */
+  applySleepPolicy(frame: ControlFrame): void {
+    let limp = frame.assists.count === 0;
+    if (limp) {
+      const dr = this.muscles.drives;
+      for (let j = 2; j < dr.length; j += 3) if (dr[j - 2]! !== 0) { limp = false; break; }
+    }
+    const want = limp && this.world.allowSleep ? 1 : 0;
+    if (want === this.sleepState) return;
+    this.sleepState = want;
+    const be = this.world.backend;
+    if (!be.setAllowSleep) return;
+    for (let i = 0; i < this.bodies.length; i++) be.setAllowSleep(this.bodies[i]!, want === 1);
+  }
+
   /** Last muscle command seen (pose 4/joint, then 6 per joint: poseWeight, tone, toneWeight, toneScale, torqueScale, ζ). */
   private lastCmd: Float32Array | null = null;
   private hasLastCmd = false;
@@ -304,9 +331,9 @@ class CharacterImpl implements Character {
   /**
    * Wake the character when its muscle command changed while its bodies sleep. The physics
    * engine does not wake a sleeping body for a changed motor target or stiffness, so without this
-   * a character that came to rest (a standing statue sleeps after ~1 s at the default solver
-   * strength) would ignore every later behaviour (limp, relax, a new pose). Commands that stay
-   * the same let it keep sleeping. Allocation-free after the first call.
+   * a limp body that came to rest (the only case that may sleep, see applySleepPolicy) would
+   * ignore tone given back to it, a new pose or an assist. Commands that stay the same let it
+   * keep sleeping. Allocation-free after the first call.
    */
   wakeOnCommandChange(frame: ControlFrame): void {
     const J = frame.poseWeight.length;
@@ -751,6 +778,7 @@ class WorldImpl implements World {
       if (mv !== undefined && mv > reqVel) reqVel = mv;
       const c = performance.now();
       ch.muscles.apply(frame);
+      ch.applySleepPolicy(frame);
       ch.wakeOnCommandChange(frame);
       ch.updateAssistStats(frame);
       const d = performance.now();

@@ -3,6 +3,7 @@ import type { ControlFrame } from '../behaviours/types.js';
 import { TONE_MAX } from '../behaviours/types.js';
 import type { RigInfo } from '../rig/types.js';
 import type { MuscleOptions, MuscleSystem } from './types.js';
+import { DEFAULT_PASSIVE_FRICTION } from './types.js';
 
 /**
  * Create the muscle system of one character.
@@ -16,7 +17,7 @@ export function createMuscleSystem(
   options: MuscleOptions = {},
 ): MuscleSystem {
   const J = rig.jointCount;
-  const passive = options.passiveFriction ?? 0.02;
+  const passive = options.passiveFriction ?? DEFAULT_PASSIVE_FRICTION;
   const minTone = options.minTone ?? 1e-3;
   // Per joint: Rp0⁻¹ (conjugate of the parent's rest rotation) and Rc0.
   const rp0inv = new Float64Array(J * 4);

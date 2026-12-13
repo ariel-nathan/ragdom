@@ -212,6 +212,11 @@ export interface PhysicsBackend {
   setGravityFactor(body: BodyId, factor: number): void;
   wake(body: BodyId): void;
   isActive(body: BodyId): boolean;
+  /**
+   * Optional: whether the engine may put this body to sleep (BodyDesc.allowSleep at runtime).
+   * Disallowing also wakes a sleeping dynamic body. No-op for unchanged values and non-dynamic bodies.
+   */
+  setAllowSleep?(body: BodyId, allow: boolean): void;
 
   /** Write STATE_STRIDE floats per listed body into `out`. */
   readStates(bodies: Int32Array, out: Float32Array): void;

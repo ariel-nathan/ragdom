@@ -276,6 +276,13 @@ export const createSensorSystem: (rig: RigInfo) => CompleteSensorSystem = (rig: 
   const handIdx = new Int32Array([rig.handL, rig.handR]);
   /** Prediction parts: 0 head, 1 chest, 2 pelvis. */
   const predIdx = new Int32Array([rig.head, rig.chest, rig.pelvis]);
+  /** Per prediction part: last vertical velocity and smoothed downward acceleration (m/s², g until measured). */
+  const predPrevVy = new Float64Array(3);
+  const predAccDown = new Float64Array(3);
+  /** Per prediction part: the downward acceleration the last prediction used (m/s²). */
+  const predAcc = new Float64Array(3);
+  const ttiAccAlpha = C.TTI_ACC_SMOOTHING;
+  const ttiAccFloor = C.TTI_SUPPORTED_ACC_MIN * GRAVITY;
   const cosFootContactTilt = Math.cos(C.FOOT_CONTACT_MAX_TILT);
   const cosProxTilt = Math.cos(C.FOOT_PROXIMITY_MAX_TILT);
 
@@ -1136,7 +1143,10 @@ export const createSensorSystem: (rig: RigInfo) => CompleteSensorSystem = (rig: 
 
   /**
    * Clearance d of each part's lowest point above the ground probed under it; the
-   * ballistic time solves d + vy·t − g·t²/2 = 0. "Approaching": airborne (gravity
+   * time solves d + vy·t − a·t²/2 = 0. Airborne: a = g (ballistic). Touching
+   * something (a toppling or folding body): a = the part's measured downward
+   * acceleration, smoothed and clamped to [TTI_SUPPORTED_ACC_MIN·g, g], since a
+   * supported part does not fall freely. "Approaching": airborne (gravity
    * always brings it down), or touching something and moving down faster than
    * TTI_MIN_APPROACH_SPEED. Not approaching, or beyond TTI_HORIZON -> Infinity.
    */
@@ -1148,6 +1158,13 @@ export const createSensorSystem: (rig: RigInfo) => CompleteSensorSystem = (rig: 
       const p = predIdx[k]!;
       const o = p * STATE_STRIDE;
       const vy = st[o + 8]!;
+      if (!hasHistory || !(sc[S_DT]! > 0)) predAccDown[k] = g;
+      else predAccDown[k] = predAccDown[k]! + ttiAccAlpha * ((predPrevVy[k]! - vy) / sc[S_DT]! - predAccDown[k]!);
+      predPrevVy[k] = vy;
+      const m = predAccDown[k]!;
+      // NaN-safe: falls back to the floor
+      predAcc[k] = frame.airborne ? g : m > g ? g : m > ttiAccFloor ? m : ttiAccFloor;
+      const a = predAcc[k]!;
       probeQuery[0] = st[o]!;
       probeQuery[1] = st[o + 2]!;
       probeQuery[2] = st[o + 1]! + C.PROBE_START_ABOVE;
@@ -1156,7 +1173,7 @@ export const createSensorSystem: (rig: RigInfo) => CompleteSensorSystem = (rig: 
       const d = st[o + 1]! - low[p]! - predGround[k]!;
       let t = Infinity;
       if (falling || vy < -C.TTI_MIN_APPROACH_SPEED) {
-        t = d <= 0 ? 0 : (vy + Math.sqrt(vy * vy + 2 * g * d)) / g;
+        t = d <= 0 ? 0 : (vy + Math.sqrt(vy * vy + 2 * a * d)) / a;
         if (!(t <= C.TTI_HORIZON)) t = Infinity;
       }
       tti[k] = t;
@@ -1166,7 +1183,7 @@ export const createSensorSystem: (rig: RigInfo) => CompleteSensorSystem = (rig: 
     const t = tti[1]!;
     if (t < Infinity) {
       ip[0] = st[o]! + st[o + 7]! * t;
-      ip[1] = st[o + 1]! + st[o + 8]! * t - 0.5 * g * t * t;
+      ip[1] = st[o + 1]! + st[o + 8]! * t - 0.5 * predAcc[1]! * t * t;
       ip[2] = st[o + 2]! + st[o + 9]! * t;
     } else {
       // No impact predicted: the chest's projection on the ground below it.
