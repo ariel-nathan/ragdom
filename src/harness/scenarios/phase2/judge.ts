@@ -15,16 +15,63 @@
 import { POSE_STRIDE } from '../../../core/types.js';
 import { bodyIndex, barePartName, durationOf } from '../../metrics.js';
 import type { Recording } from '../../types.js';
-import { CLEAN_FALL, EVENT_MATCH, KNOCK_WINDOW, LOAD, MOTION, RECOVERY_COM_SPEED, RECOVERY_HOLD, SANITY, SOLE_CONTACT_TOL, SPAWN_SETTLE, SPAWN_SETTLED_COM_SPEED, STEP_CLASS } from './targets.js';
+import { CLEAN_FALL, EVENT_MATCH, KNOCK_WINDOW, LOAD, MOTION, RECOVERY_COM_SPEED, RECOVERY_HOLD, RETARGET, SANITY, SOLE_CONTACT_TOL, SPAWN_SETTLE, SPAWN_SETTLED_COM_SPEED, STEP_CLASS } from './targets.js';
 
 // ---- small helpers ------------------------------------------------------------------
 
 const rad2deg = 180 / Math.PI;
 
-function track(rec: Recording, name: string): Float32Array | undefined {
+// ---- sensor / pose pairing -----------------------------------------------------------
+//
+// Recorded sensor values lag the recorded poses (sample i of a recording has the pose AFTER step i):
+//  - standard tracks (comSpeed, stabilityMargin, uprightness, maxPartSpeed, posture ...) are read after step i from the sensor frame computed at the
+//    START of step i, i.e. from the state after step i - 1 = pose i - 1: lag 1;
+//  - probe tracks (footTouch/Load/Clear/Contact, facing ...) are recorded by `phase2Probe` in `onStep` BEFORE step i, from the frame of step i - 1,
+//    i.e. from pose i - 2: lag 2 (measured: first pose where a foot is 2 mm up vs the touching flag dropping: 2 frames in 90 of 123 lift-offs, 73 of
+//    120 touchdowns).
+// The scenario writes the lags into the recording's meta (`sensorLagStd` / `sensorLagExtra`); recordings without them (hand-made fixtures,
+// old files) are taken as already aligned. EVERY sensor track the judge combines with poses goes through `sensorTrack` / `sensorPosture`,
+// which return the value that BELONGS to pose k at index k.
+
+/** Frames the standard / probe sensor tracks lag the poses by in a recording (0 when unknown). */
+export function sensorLag(rec: Recording): { readonly std: number; readonly extra: number } {
+  const std = rec.meta?.sensorLagStd;
+  const extra = rec.meta?.sensorLagExtra;
+  return { std: typeof std === 'number' ? std : 0, extra: typeof extra === 'number' ? extra : 0 };
+}
+
+/** `out[k] = src[min(k + lag, n - 1)]`: the sample that belongs to pose k. */
+export function alignSensor(src: ArrayLike<number>, lag: number): Float32Array {
+  const n = src.length;
+  const out = new Float32Array(n);
+  for (let k = 0; k < n; k++) out[k] = src[Math.min(n - 1, k + lag)]!;
+  return out;
+}
+
+const alignedCache = new WeakMap<Recording, Map<string, Float32Array>>();
+function cachedAligned(rec: Recording, key: string, make: () => Float32Array): Float32Array {
+  let m = alignedCache.get(rec);
+  if (!m) alignedCache.set(rec, (m = new Map()));
+  let v = m.get(key);
+  if (!v) m.set(key, (v = make()));
+  return v;
+}
+
+/** A sensor track of the recording (standard or probe), aligned to the poses. */
+export function sensorTrack(rec: Recording, name: string): Float32Array | undefined {
   const std = (rec.tracks as unknown as Record<string, unknown>)[name];
-  if (std instanceof Float32Array) return std;
-  return rec.tracks.extra[name];
+  if (std instanceof Float32Array) return cachedAligned(rec, name, () => alignSensor(std, sensorLag(rec).std));
+  const ex = rec.tracks.extra[name];
+  return ex ? cachedAligned(rec, name, () => alignSensor(ex, sensorLag(rec).extra)) : undefined;
+}
+
+/** The posture that belongs to pose k. */
+export function sensorPosture(rec: Recording, k: number): string {
+  return rec.posture[Math.min(rec.steps - 1, k + sensorLag(rec).std)] as string;
+}
+
+function track(rec: Recording, name: string): Float32Array | undefined {
+  return sensorTrack(rec, name);
 }
 
 function need(rec: Recording, name: string): Float32Array {
@@ -201,6 +248,11 @@ export interface RunAnalysis {
   readonly stepMsMean: number;
   readonly unreportedSteps: number;
   readonly landingErrors: readonly number[];
+  /**
+   * `stepRetarget` events (see RETARGET in targets.ts). `events` counts every one outside a fall; the rest split them by outcome.
+   * `revision` is, per paired step with at least one valid retarget, the distance (m) between the first announced and the final target.
+   */
+  readonly retargets: { readonly events: number; readonly valid: number; readonly tooLate: number; readonly second: number; readonly noOpenStep: number; readonly revision: readonly number[] };
   readonly stance: { readonly width: number; readonly foreAft: number; readonly crossed: boolean; readonly valid: boolean };
   readonly motion: {
     readonly supportSlideP95: number;
@@ -289,6 +341,8 @@ function soleTravel(rec: Recording, fi: number, i: number, c0: number[] | null, 
 export function peakPartSpeed(rec: Recording, base: number): number {
   const n = rec.steps;
   const dt = rec.dt;
+  // NOT aligned: an impulse applied before step i is already in the velocities the sensors read at the start of step i, so the spike sits at the
+  // impulse's own index (the push window below is in those indices), unlike position-derived quantities.
   const track = rec.tracks.maxPartSpeed;
   const J = metaNum(rec, 'J', 0);
   const part = typeof rec.meta?.part === 'string' ? rec.meta.part : '';
@@ -454,8 +508,8 @@ export function analyseRun(rec: Recording, heightAt: (x: number, z: number) => n
   const contactR = need(rec, 'footContactR');
   const facX = need(rec, 'facingX');
   const facZ = need(rec, 'facingZ');
-  const comSpeed = rec.tracks.comSpeed;
-  const margin = rec.tracks.stabilityMargin;
+  const comSpeed = sensorTrack(rec, 'comSpeed')!;
+  const margin = sensorTrack(rec, 'stabilityMargin')!;
   const weight = bodyWeight(rec);
 
   // standing pelvis height above the lower foot, before the first disturbance
@@ -483,7 +537,7 @@ export function analyseRun(rec: Recording, heightAt: (x: number, z: number) => n
 
   // stable window
   const hold = Math.max(1, Math.round(RECOVERY_HOLD / dt));
-  const stable = (i: number): boolean => rec.posture[i] === 'upright' && margin[i]! > 0 && comSpeed[i]! < RECOVERY_COM_SPEED && contactL[i]! > 0.5 && contactR[i]! > 0.5;
+  const stable = (i: number): boolean => sensorPosture(rec, i) === 'upright' && margin[i]! > 0 && comSpeed[i]! < RECOVERY_COM_SPEED && contactL[i]! > 0.5 && contactR[i]! > 0.5;
   let recoveredStep = -1;
   let run = 0;
   for (let i = iLast; i < n; i++) {
@@ -553,6 +607,7 @@ export function analyseRun(rec: Recording, heightAt: (x: number, z: number) => n
   let phantom = 0;
   const landing: number[] = [];
   const matched = new Set<StepRecordLike>();
+  const matchedPairs: { e: BalanceEvent; hit: StepRecordLike }[] = [];
   for (const e of stepEvents) {
     const foot = e.data?.foot === 'r' ? 'r' : 'l';
     const before = Math.round(EVENT_MATCH.liftBefore / dt);
@@ -564,13 +619,51 @@ export function analyseRun(rec: Recording, heightAt: (x: number, z: number) => n
       continue;
     }
     matched.add(hit);
-    const tx = e.data?.x;
-    const tz = e.data?.z;
-    if (hit.downStep >= 0 && typeof tx === 'number' && typeof tz === 'number') {
+    matchedPairs.push({ e, hit });
+  }
+  // stepRetarget: a revised target for a step already announced. The open step of a retarget is the PAIRED step of that foot that is in the air
+  // at the event's step (lift <= step < touchdown; a touchdown never seen counts as still in the air). Only the first retarget emitted for
+  // an open step is evaluated (a later one is "second", whether or not the first was valid); it is valid when it comes at least RETARGET.minLead
+  // before the touchdown. Events are compared in their own indices (not shifted, see sensorTrack).
+  const retargetEvents = ev.filter((e) => e.type === 'stepRetarget' && e.step >= iFrom && !inFall(e.step));
+  const retarget = { events: retargetEvents.length, valid: 0, tooLate: 0, second: 0, noOpenStep: 0 };
+  const finalTarget = new Map<StepRecordLike, { x: number; z: number }>();
+  const firstTarget = new Map<StepRecordLike, { x: number; z: number }>();
+  const retargetSeen = new Set<StepRecordLike>();
+  const targetOf = (d: BalanceEvent['data']): { x: number; z: number } | null => {
+    const x = d?.x ?? d?.targetX;
+    const z = d?.z ?? d?.targetZ;
+    return typeof x === 'number' && typeof z === 'number' && Number.isFinite(x) && Number.isFinite(z) ? { x, z } : null;
+  };
+  for (const { e, hit } of matchedPairs) {
+    const t = targetOf(e.data);
+    if (t) { finalTarget.set(hit, t); firstTarget.set(hit, t); }
+  }
+  const leadFrames = RETARGET.minLead / dt - 1e-6;
+  for (const r of retargetEvents) {
+    const foot = r.data?.foot === 'r' ? 'r' : 'l';
+    const open = matchedPairs.find((p) => p.hit.foot === foot && p.hit.liftStep <= r.step && (p.hit.downStep < 0 || r.step < p.hit.downStep));
+    if (!open) { retarget.noOpenStep++; continue; }
+    if (retargetSeen.has(open.hit)) { retarget.second++; continue; }
+    retargetSeen.add(open.hit);
+    if (open.hit.downStep >= 0 && open.hit.downStep - r.step < leadFrames) { retarget.tooLate++; continue; }
+    const t = targetOf(r.data);
+    if (!t) { retarget.noOpenStep++; continue; }
+    finalTarget.set(open.hit, t);
+    retarget.valid++;
+  }
+  const revision: number[] = [];
+  for (const { e, hit } of matchedPairs) {
+    const foot = hit.foot;
+    const t = finalTarget.get(hit);
+    const t0 = firstTarget.get(hit);
+    if (t && t0 && (t.x !== t0.x || t.z !== t0.z)) revision.push(Math.hypot(t.x - t0.x, t.z - t0.z));
+    if (hit.downStep >= 0 && t) {
       const p = pos(rec, footI[foot], hit.downStep);
       // The foot body origin is the centre of the foot box, i.e. the sole centre horizontally when the foot is flat.
-      landing.push(Math.hypot(p[0] - tx, p[2] - tz));
+      landing.push(Math.hypot(p[0] - t.x, p[2] - t.z));
     }
+    void e;
   }
   const dwin = Math.round(EVENT_MATCH.downWindow / dt);
   const footDownUnmatched = downEvents.filter((e) => {
@@ -637,7 +730,7 @@ export function analyseRun(rec: Recording, heightAt: (x: number, z: number) => n
   } else {
     outcome = 'unsettled';
     const last = n - 1;
-    summary = `not recovered by the end (posture ${rec.posture[last]}, COM speed ${comSpeed[last]!.toFixed(2)} m/s, margin ${margin[last]!.toFixed(3)} m), ${stepsText}`;
+    summary = `not recovered by the end (posture ${sensorPosture(rec, last)}, COM speed ${comSpeed[last]!.toFixed(2)} m/s, margin ${margin[last]!.toFixed(3)} m), ${stepsText}`;
   }
 
   // motion quality (over stepping runs; values are NaN when nothing stepped)
@@ -652,10 +745,8 @@ export function analyseRun(rec: Recording, heightAt: (x: number, z: number) => n
     const loadT = track(rec, L ? 'footLoadL' : 'footLoadR');
     const clearT = track(rec, L ? 'footClearL' : 'footClearR');
     // loaded = carrying load AND touching; without load tracks (old recordings) fall back to the supporting flag.
-    // The sensor frame at index k is read at the START of step k, i.e. it describes the state after step k - 1 = pose k - 1: the sensors lag the
-    // recorded poses by one frame (sensors -> behaviours -> muscles -> physics, poses recorded after). So the sensor frame that belongs to pose k is
-    // k + 1: a foot that has already left the ground in pose k still reads its old load at index k.
-    const contact: ArrayLike<number> = loadT ? Float32Array.from({ length: n }, (_v, k) => (k + 1 < n && touchT[k + 1]! > 0.5 && loadT[k + 1]! >= LOAD.loaded ? 1 : 0)) : L ? contactL : contactR;
+    // (touch / load / contact are already aligned to the poses, see sensorTrack)
+    const contact: ArrayLike<number> = loadT ? Float32Array.from({ length: n }, (_v, k) => (touchT[k]! > 0.5 && loadT[k]! >= LOAD.loaded ? 1 : 0)) : L ? contactL : contactR;
     // lowest corner height above the local ground (analytic terrain) at pose k; 0 for a body that is not a box
     const above = (k: number): number => {
       const c = soleCorners(rec, footI[foot], k);
@@ -756,12 +847,13 @@ export function analyseRun(rec: Recording, heightAt: (x: number, z: number) => n
     const a = (pos(rec, pelvisI, i + 1)[1] - 2 * pos(rec, pelvisI, i)[1] + pos(rec, pelvisI, i - 1)[1]) / (dt * dt);
     if (Math.abs(a) > accPeak) accPeak = Math.abs(a);
   }
+  const upright = sensorTrack(rec, 'uprightness')!;
   let tiltPeak = 0;
-  for (let i = iFirst; i < (fellStep >= 0 ? fellStep : n); i++) tiltPeak = Math.max(tiltPeak, Math.acos(Math.min(1, Math.max(-1, rec.tracks.uprightness[i]!))) * rad2deg);
+  for (let i = iFirst; i < (fellStep >= 0 ? fellStep : n); i++) tiltPeak = Math.max(tiltPeak, Math.acos(Math.min(1, Math.max(-1, upright[i]!))) * rad2deg);
 
   // time to still
   let stillStep = -1;
-  const maxPart = rec.tracks.maxPartSpeed;
+  const maxPart = sensorTrack(rec, 'maxPartSpeed')!;
   for (let i = n - 1; i >= iLast; i--) {
     if (!(comSpeed[i]! < RECOVERY_COM_SPEED && maxPart[i]! < 0.15)) break;
     stillStep = i;
@@ -827,6 +919,7 @@ export function analyseRun(rec: Recording, heightAt: (x: number, z: number) => n
     stepMsMean: meanArr(rec.tracks.stepMs),
     unreportedSteps: unreported,
     landingErrors: landing,
+    retargets: { ...retarget, revision },
     stance,
     motion: {
       supportSlideP95: percentile(slides, 95),

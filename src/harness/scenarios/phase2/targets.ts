@@ -232,6 +232,19 @@ export const MOTION = {
  */
 export const KNOCK_WINDOW = 0.05;
 
+/** Frames the recorded sensor tracks lag the poses by: standard tracks 1 (read after the step), probe tracks 2 (read before the step). See judge.ts, sensorTrack. */
+export const SENSOR_LAG = { standard: 1, probe: 2 } as const;
+
+/**
+ * `stepRetarget` { foot, x, z } (or `target: { x, z }`): the controller's revised landing target for a step it already announced with a
+ * `step` event. It is valid only while that foot's paired step is in the air, and only if emitted at least `minLead` seconds before that
+ * step's touchdown; at most `max` per step. A valid retarget replaces the target, and the landing error is measured against the LAST valid
+ * one. The lead and the one-per-step limit are what stop a controller from simply re-announcing the foot's own position just before it lands
+ * (which would make the landing error zero by construction). Anything else is a failure of "step retargets valid", never silently ignored,
+ * and never replaces the target. `step` events are judged as before and a retarget is never counted as one.
+ */
+export const RETARGET = { minLead: 0.1, max: 1 } as const;
+
 export const EVENT_MATCH = { liftBefore: 0.1, liftAfter: 0.35, downWindow: 0.1 } as const;
 
 /** Foot load share thresholds (`foot.load`, 0..1 share of the normal impulse; 0.5/0.5 when standing evenly). */

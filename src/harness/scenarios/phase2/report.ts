@@ -25,6 +25,7 @@ interface AnalysisJson {
   shuffles?: number;
   steps: { foot: string; swing: N; length: N; kind?: string; airTime?: N; peakClearance?: N; meetsQuality?: boolean }[];
   landingErrors: N[];
+  retargets?: { events: number; valid: number; tooLate: number; second: number; noOpenStep: number; revision: N[] };
   phantomSteps: number;
   unreportedSteps: number;
   assistNet?: boolean;
@@ -328,6 +329,16 @@ export function aggregate(summary: SummaryJson, previous?: SummaryJson): Phase2R
     stat('step events without foot motion', 'steps', (a) => a.phantomSteps),
     stat('foot lift-offs without step event', 'steps', (a) => a.unreportedSteps),
   ];
+  // stepRetarget: only listed when some run emitted any (per run: events, and the distance between the first and the final target of its revised steps).
+  if (stepping.some((r) => (r.a!.retargets?.events ?? 0) > 0)) {
+    const rev = (pick: (v: number[]) => number) => (a: AnalysisJson): N => { const v = (a.retargets?.revision ?? []).map(num).filter(Number.isFinite); return v.length ? pick(v) : null; };
+    motion.push(
+      stat('stepRetarget events per run', 'events', (a) => a.retargets?.events ?? 0),
+      stat('invalid stepRetarget events per run (too late, second, no open step)', 'events', (a) => (a.retargets ? a.retargets.tooLate + a.retargets.second + a.retargets.noOpenStep : 0)),
+      stat('target revision, max per run (first to final target; runs with a revision)', 'm', rev((v) => Math.max(...v))),
+      stat('target revision, median per run (runs with a revision)', 'm', rev((v) => percentile(v, 50))),
+    );
+  }
 
   // step quality
   const sq = { counted: 0, meetsTarget: 0, shuffles: 0, runsWithShuffles: 0, runsWithSteps: 0 };
