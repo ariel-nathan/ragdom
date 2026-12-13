@@ -62,7 +62,7 @@ export const BALANCE_B_TUNING = {
   stanceRamp: 0.1, pelvisRise: 0.25,
   swingTravelA: 0.16, swingTravelB: 0.86, swingPeak: 0.42,
   liftHip: 2, liftKnee: 0.4,
-  eventDelay: 0.04,
+  eventDelay: 0.1, eventActive: 0.06,
 };
 
 export interface StepRequest {
@@ -514,7 +514,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       // a planned swing is announced eventDelay s after its start (the judge accepts a lift up to 0.1 s before
       // the event), so the early replanning, where the target moves fastest, is already in the announced point
       // (sooner when the foot was already sliding before its swing: the judge's lift-off is the start of that)
-      const planned = swinging && !v.air && (v.swingT >= BALANCE_B_TUNING.eventDelay || activeF[k]! * ctx.dt >= BALANCE_B_TUNING.eventDelay);
+      const planned = swinging && !v.air && (v.swingT >= BALANCE_B_TUNING.eventDelay || activeF[k]! * ctx.dt >= BALANCE_B_TUNING.eventActive);
       if (planned || ((!swinging || v.air) && touchOff[k]! >= 2 && clearance[k]! > 0.01)) {
         stepOpen[k] = 1;
         if (planned) { announced[0] = swingTarget[0]!; announced[1] = swingTarget[2]!; }
