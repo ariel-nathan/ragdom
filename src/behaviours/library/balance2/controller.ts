@@ -72,7 +72,7 @@ export const BALANCE_B_TUNING = {
   eventDelay: 0.1, eventActive: 0.06,
   hopelessDist: 0.4, hopelessSpeed: 1.8, toeLift: 0, toeLiftMax: 0.06,
   toeRef: 0, toeRefMax: 0.6, swingPelvisLead: 0,
-  durScale: 1, tdGate: 0,
+  durScale: 1, durFloor: 0, tdGate: 0,
 };
 
 
@@ -395,7 +395,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
 
   function stepTime(urg: number): number {
     const u = Math.min(Math.max(Math.max(urg, v.desperation), 0), 1);
-    return (params.stepDuration + (params.minStepDuration - params.stepDuration) * u) * BALANCE_B_TUNING.durScale;
+    return Math.max(BALANCE_B_TUNING.durFloor, (params.stepDuration + (params.minStepDuration - params.stepDuration) * u) * BALANCE_B_TUNING.durScale);
   }
 
   function urgency(): number {
@@ -474,7 +474,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
    * Leaves the winner in cand, v.pickFoot and v.pickT.
    */
   function pickStep(): void {
-    const T0 = stepTime(urgency()), T1 = params.minStepDuration * BALANCE_B_TUNING.durScale;
+    const T0 = stepTime(urgency()), T1 = Math.max(BALANCE_B_TUNING.durFloor, params.minStepDuration * BALANCE_B_TUNING.durScale);
     let best = Infinity;
     v.pickFoot = -1;
     for (let k = 0; k < 2; k++) {
