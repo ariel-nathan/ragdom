@@ -232,12 +232,19 @@ can be told apart.
       thoracic spine, neck and head, up to ±113° (cervical 80° + thoracic 33°,
       `HEAD_LOOK_LIMITS`);
     - `armReach`: hand to a world point, a named `site` or a point on a part. It
-      routes round the trunk, approaches along the surface normal, then presses,
-      with trunk assistance (`trunk`) and closed-loop correction on the measured
-      hand. When the target is on the other arm, that arm comes forward to meet the
-      hand. Events: `reached`, `unreachable`, `lost`, and `assistNeeded` {hand,
-      residual, leg, hipFlexion, kneeFlexion} for leg targets beyond arm + trunk
-      reach (`legs: true` applies that flexion);
+      routes round the trunk (and the head, neck and a drawn-up leg), approaches
+      along the surface normal, then presses with the palm or the finger pads
+      (`contact`; sites may choose). The whole arm (clavicle to wrist) comes from a
+      numerical solver that keeps it inside the joint limits and out of the body
+      (`ik/armSolver.ts`), with trunk assistance (`trunk`) and closed-loop
+      correction on the measured hand. When the target is on the other arm, that
+      arm comes forward to meet the hand. Leg targets: with `cooperate` (default)
+      an unloaded leg is drawn toward the hand first (hip, knee, ankle, pose weight
+      `legWeight`); a loaded leg moves only with `legs: true`. `hand: 'auto'`
+      picks the sensible hand and falls back to the other when the first is
+      blocked. Events: `reached`, `unreachable`, `lost`, and `assistNeeded`
+      {hand, residual, leg, hipFlexion, kneeFlexion} when the legs are needed but
+      may not move;
     - `flinch`: protective reaction, with per-joint latencies (neck first, arms
       later) and minimum-jerk profiles at human peak speeds (sources in the file
       header);

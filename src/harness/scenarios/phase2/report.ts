@@ -33,6 +33,7 @@ interface AnalysisJson {
   assist: { forcePeakFraction: N; forceMeanFraction: N; torquePeak: N; torqueMean: N };
   behavioursMsMean: N;
   stepMsMean?: N;
+  spawnSettling?: { settledAt: number; steps: number; shuffles: number };
   duringFall?: { stepEvents: number; footDownEvents: number; liftOffs: number };
 }
 
@@ -115,6 +116,8 @@ export interface Phase2Report {
   readonly motion: readonly { metric: string; unit: string; n: number; min: number; median: number; p95: number; max: number }[];
   readonly cost: { behavioursMsMean: number; behavioursMsMax: number; overWarn: number; overFail: number; warn: number; fail: number; stepMsMean: number; stepMsMedian: number; stepMsP95: number; stepOverBudget: number; behavioursMsMedian: number; behavioursMsP95: number };
   /** Step / footDown events and lift-offs after the fall began (excluded from the phantom / unreported / landing checks). */
+  /** Foot activity during the spawn landing / settling (not counted as steps or shuffles). */
+  readonly spawnSettling: { runs: number; steps: number; shuffles: number; settledMedian: number };
   readonly duringFall: { runs: number; stepEvents: number; footDownEvents: number; liftOffs: number };
   readonly random: readonly { bin: string; runs: number; recovered: number; fellClean: number; failed: number }[];
   readonly strength: readonly { direction: number; strength: number; largestRecovered: number; recoveredImpulses: readonly number[]; recovered: number; runs: number }[];
@@ -349,6 +352,13 @@ export function aggregate(summary: SummaryJson, previous?: SummaryJson): Phase2R
     behavioursMsP95: percentile(bms, 95),
   };
   const fallRuns = withA.filter((r) => !!r.a!.duringFall && r.a!.duringFall!.stepEvents + r.a!.duringFall!.footDownEvents + r.a!.duringFall!.liftOffs > 0);
+  const spawnRuns = withA.filter((r) => !!r.a!.spawnSettling && r.a!.spawnSettling.steps + r.a!.spawnSettling.shuffles > 0);
+  const spawnSettling = {
+    runs: spawnRuns.length,
+    steps: spawnRuns.reduce((s, r) => s + r.a!.spawnSettling!.steps, 0),
+    shuffles: spawnRuns.reduce((s, r) => s + r.a!.spawnSettling!.shuffles, 0),
+    settledMedian: percentile(withA.map((r) => r.a!.spawnSettling?.settledAt ?? Number.NaN).filter(Number.isFinite), 50),
+  };
   const duringFall = {
     runs: fallRuns.length,
     stepEvents: fallRuns.reduce((s, r) => s + r.a!.duringFall!.stepEvents, 0),
@@ -419,6 +429,7 @@ export function aggregate(summary: SummaryJson, previous?: SummaryJson): Phase2R
     assist,
     motion,
     cost,
+    spawnSettling,
     duringFall,
     stepQuality: sq,
     random,
@@ -652,6 +663,7 @@ export function renderHtml(r: Phase2Report, options: { readonly sandboxUrl?: str
 
   sections.push(
     `<h2>Cost</h2><p>Behaviour layer time per step per character: mean ${fmt(r.cost.behavioursMsMean)} ms, worst run ${fmt(r.cost.behavioursMsMax)} ms. Warn above ${r.cost.warn} ms: ${r.cost.overWarn} run(s); fail above ${r.cost.fail} ms: ${r.cost.overFail} run(s). Mean world step ${fmt(r.cost.stepMsMean)} ms. Timing is information only here (use <code>--perf</code> for checks): step time median ${fmt(r.cost.stepMsMedian)} / p95 ${fmt(r.cost.stepMsP95)} ms, ${r.cost.stepOverBudget} run(s) over ${STEP_MS} ms.</p>`,
+    `<h2>Spawn settling</h2><p>Foot activity before the first settled double support (both feet touching, COM speed &lt; 0.1 m/s; at the latest 0.5 s) is the character landing, not stepping, and is not counted: ${r.spawnSettling.steps} step(s) and ${r.spawnSettling.shuffles} shuffle(s) in ${r.spawnSettling.runs} run(s); median settled at ${fmt(r.spawnSettling.settledMedian)} s.</p>`,
     `<h2>During the fall</h2><p>Events and lift-offs after the pelvis started to fall are not judged (not phantom, unreported or landing): ${r.duringFall.stepEvents} step event(s), ${r.duringFall.footDownEvents} footDown event(s), ${r.duringFall.liftOffs} lift-off(s) in ${r.duringFall.runs} run(s).</p>`,
   );
 
@@ -790,11 +802,11 @@ export function familyTable(summary: SummaryJson): { rows: FamilyRow[]; totals: 
 }
 
 /** The console table: one row per family plus the two totals. `*` marks families where recovery is required. */
-export function formatFamilyTable(t: { rows: readonly FamilyRow[]; totals: FamilyTotals; timing?: TimingSummary }): string {
+export function formatFamilyTable(t: { rows: readonly FamilyRow[]; totals: FamilyTotals; timing?: TimingSummary }, perf = false): string {
   const f2 = (v: number, d: number): string => (Number.isFinite(v) ? v.toFixed(d) : '-');
   const tm = t.timing;
   const timingLines = tm
-    ? [`timing (information only, not a check; --perf makes it one): step time median ${f2(tm.stepMsMedian, 3)} / p95 ${f2(tm.stepMsP95, 3)} ms (${tm.stepOverBudget} of ${tm.runs} over ${STEP_MS} ms); behaviours median ${f2(tm.behavioursMsMedian, 3)} / p95 ${f2(tm.behavioursMsP95, 3)} ms (${tm.behavioursOverBudget} of ${tm.runs} over ${BEHAVIOUR_COST_MS.fail} ms)`]
+    ? [`timing (${perf ? '--perf: these budgets are checks in this run' : 'information only, not a check; --perf makes it one'}): step time median ${f2(tm.stepMsMedian, 3)} / p95 ${f2(tm.stepMsP95, 3)} ms (${tm.stepOverBudget} of ${tm.runs} over ${STEP_MS} ms); behaviours median ${f2(tm.behavioursMsMedian, 3)} / p95 ${f2(tm.behavioursMsP95, 3)} ms (${tm.behavioursOverBudget} of ${tm.runs} over ${BEHAVIOUR_COST_MS.fail} ms)`]
     : [];
   const f = (v: number | null, d: number): string => (v === null ? '-' : v.toFixed(d));
   const w = Math.max(6, ...t.rows.map((r) => r.family.length)) + 2;

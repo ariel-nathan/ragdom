@@ -3,11 +3,13 @@
  * posture: the measurement behind the reach table (upperBody.real.test.ts and
  * scripts/upperbody-report.ts).
  *
- * Postures: standing (pelvis pinned upright), supine / prone / side (the whole
+ * Postures: standing (pelvis pinned upright at 1.3 m: the feet hang about 0.3 m above the
+ * floor, so the legs bear no weight), supine / prone / side (the whole
  * character turned rigidly, then the pelvis pinned 1 m above the ground), and
  * ground (lying supine on the ground, not pinned, body relaxed by `relax`).
  * Metrics at the end of the run, from the measured part states:
- *  - dist: hand centre to the contact centre (surface point + hand radius × normal);
+ *  - dist: the hand's contact point (palm centre, or finger pads for sites touched with the
+ *    fingers: BodySite.contact) to the contact centre (surface point + hand radius × normal);
  *  - palm: palm point (hand centre + hand radius along the palm normal) to the surface point;
  *  - contact: the hand's sphere touches the target part (surface gap ≤ 1 cm);
  *  - time: first time the hand stayed within 2 cm of the contact centre for 0.1 s;
@@ -18,7 +20,7 @@ import type { Character, World } from '../../../src/world/types.js';
 import { armReach, BODY_SITES, PRIORITY, relax } from '../../../src/behaviours/index.js';
 import { partPointToWorld, partRestDirToWorld } from '../../../src/behaviours/bodyFrame.js';
 import { projectToSurface, surfaceDistance } from '../../../src/behaviours/bodySurface.js';
-import { handPoint, palmNormal } from '../../../src/behaviours/ik/arm.js';
+import { fingerPadOffset, handContactPoint, palmNormal } from '../../../src/behaviours/ik/arm.js';
 import { PELVIS_REST_Y, readStates } from './helpers.js';
 
 export type Posture = 'standing' | 'supine' | 'prone' | 'side' | 'ground';
@@ -52,6 +54,8 @@ export interface ReachRow {
   dist: number; palm: number; contact: boolean; time: number;
   events: string[]; assist: { hipFlexion: number; kneeFlexion: number; residual: number } | null;
   maxLimitViolationDeg: number;
+  /** Peak relative angular speed (deg/s) of the shoulders / elbows over the run (both arms). */
+  peakShoulder: number; peakElbow: number;
 }
 
 function rotQ(axis: [number, number, number], ang: number): [number, number, number, number] {
@@ -85,6 +89,20 @@ export function placeRigid(world: World, ch: Character, q: [number, number, numb
   }
 }
 
+/**
+ * Best hand per site × posture: the row with the smallest distance among those within 2 cm and
+ * in contact (else the smallest distance). Keys 'site|posture'.
+ */
+export function bestHand(rows: readonly ReachRow[]): Map<string, ReachRow> {
+  const m = new Map<string, ReachRow>();
+  const ok = (r: ReachRow): boolean => r.dist <= 0.02 && r.contact;
+  for (const r of rows) {
+    const k = r.site + '|' + r.posture, b = m.get(k);
+    if (!b || (ok(r) && !ok(b)) || (ok(r) === ok(b) && r.dist < b.dist)) m.set(k, r);
+  }
+  return m;
+}
+
 /** Spawn a character in a posture at x (along the world X axis, 3 m apart). */
 export function spawnPosture(world: World, posture: Posture, x: number): Character {
   if (posture === 'standing') {
@@ -102,7 +120,13 @@ export function spawnPosture(world: World, posture: Posture, x: number): Charact
   return ch;
 }
 
-interface Run { ch: Character; site: string; hand: Hand; posture: Posture; used: 'left' | 'right'; tIn: number; time: number; events: string[]; assist: ReachRow['assist'] }
+interface Run { ch: Character; site: string; hand: Hand; posture: Posture; used: 'left' | 'right'; tIn: number; time: number; events: string[]; assist: ReachRow['assist']; peakShoulder: number; peakElbow: number }
+
+/** Relative angular speed (deg/s) of joint j: |ω_child − ω_parent| (state stride 13, ω at 10..12). */
+function jointSpeed(ch: Character, j: number): number {
+  const st = ch.sensors.states, c = ch.rig.jointChild[j]!, p = ch.rig.partParent[c]!;
+  return Math.hypot(st[13 * c + 10]! - st[13 * p + 10]!, st[13 * c + 11]! - st[13 * p + 11]!, st[13 * c + 12]! - st[13 * p + 12]!) * (180 / Math.PI);
+}
 
 /**
  * Run the table. `batch` characters share one world (the backend caps the body count).
@@ -125,7 +149,7 @@ export async function runReachTable(opts: {
       const ch = spawnPosture(world, c.posture, 3 * i);
       if (c.posture === 'ground') ch.behaviours.start(relax, { relaxation: 0.6, persist: true }, { priority: PRIORITY.idle });
       ch.behaviours.start(armReach, { target: 'part', site: c.site, hand: c.hand, ...(opts.params ?? {}) } as never, { fadeIn: 0.1, priority: PRIORITY.upperBodyHigh });
-      return { ch, ...c, used: 'left', tIn: 0, time: NaN, events: [], assist: null };
+      return { ch, ...c, used: 'left', tIn: 0, time: NaN, events: [], assist: null, peakShoulder: 0, peakElbow: 0 };
     });
     // let a lying body settle a moment before measuring the first-arrival time
     const steps = Math.round(seconds / STEP);
@@ -142,13 +166,16 @@ export async function runReachTable(opts: {
           if ((e.type === 'reached' || e.type === 'unreachable') && e.data && typeof e.data.hand === 'string') r.used = e.data.hand as 'left' | 'right';
         }
         if (r.hand !== 'auto') r.used = r.hand;
+        const rg = r.ch.rig;
+        r.peakShoulder = Math.max(r.peakShoulder, jointSpeed(r.ch, rg.jointIndex('shoulder_l')), jointSpeed(r.ch, rg.jointIndex('shoulder_r')));
+        r.peakElbow = Math.max(r.peakElbow, jointSpeed(r.ch, rg.jointIndex('elbow_l')), jointSpeed(r.ch, rg.jointIndex('elbow_r')));
         const m = measure(r);
         if (m.dist < 0.02) { r.tIn += STEP; if (r.tIn >= 0.1 && Number.isNaN(r.time)) r.time = (k + 1) * STEP - 0.1; } else r.tIn = 0;
       }
     }
     for (const r of runs) {
       const m = measure(r);
-      rows.push({ site: r.site, hand: r.hand, posture: r.posture, used: r.used, dist: m.dist, palm: m.palm, contact: m.contact, time: r.time, events: r.events, assist: r.assist, maxLimitViolationDeg: r.ch.diagnostics().maxLimitViolationDeg });
+      rows.push({ site: r.site, hand: r.hand, posture: r.posture, used: r.used, dist: m.dist, palm: m.palm, contact: m.contact, time: r.time, events: r.events, assist: r.assist, maxLimitViolationDeg: r.ch.diagnostics().maxLimitViolationDeg, peakShoulder: r.peakShoulder, peakElbow: r.peakElbow });
     }
     world.dispose();
   }
@@ -161,7 +188,8 @@ export async function runReachTable(opts: {
     projectToSurface(rig, part, site.offset, SP, SN);
     partPointToWorld(rig, st, part, SP, sw);
     partRestDirToWorld(rig, st, part, SN, nw);
-    handPoint(rig, r.used, st, hp);
+    // the hand's contact point: palm centre, or the finger pads for a site touched with the fingers
+    handContactPoint(rig, r.used, st, site.contact === 'fingers' ? fingerPadOffset(rig, r.used) : 0, hp);
     const cx = sw[0]! + HAND_R * nw[0]!, cy = sw[1]! + HAND_R * nw[1]!, cz = sw[2]! + HAND_R * nw[2]!;
     const dist = Math.hypot(hp[0]! - cx, hp[1]! - cy, hp[2]! - cz);
     palmNormal(rig, r.used, st, pn);
