@@ -80,7 +80,7 @@ describe('locomotion judge', () => {
     }
     for (let k = 0; k * 0.543 < 10; k++) footsteps.push({ t: k * 0.543, foot: k % 2 ? 'r' : 'l', x: k % 2 ? -0.08 : 0.08, z: 0.76 * k, predErr: 0, tdVh: 0, tdVy: 0, sw80p: 0, sw80v: 0, sw90p: 0, sw90v: 0, sw100p: 0, sw100v: 0, swHipSat: 0, latMargin: 0, reach: 0 });
     const spec: LocoSpec = { name: 'syn', stage: 1, duration: 10, speed: 1.4, command: () => undefined, steady: [[1, 9]] };
-    return { run: { scenario: 'syn', seed: 1, dt, n, data, footsteps, modes: [], gaits: [], hash: '0', msPerStep: 0.5 }, spec };
+    return { run: { scenario: 'syn', seed: 1, dt, n, data, footsteps, modes: [], gaits: [], hash: '0', msPerStep: 0.5, peakTorque: { ffReq: { hip: 0, knee: 0, ankle: 0 }, applied: { hip: 0, knee: 0, ankle: 0 } }, torqueLimits: { hip: 220, knee: 220, ankle: 120 } }, spec };
   }
   it('passes an ideal human-like walk', () => {
     const { run, spec } = synthetic();

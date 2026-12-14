@@ -97,6 +97,10 @@ export const LOCOMOTION_PARAMS = {
     default: 1, min: 0, max: 1, step: 1,
     doc: '1: emit recover (the director hands over to bodyBalanceB) when the capture point is out of reach; 0: never (pure walking, for judging the gait alone).',
   },
+  heelRise: {
+    default: 0, min: 0, max: 40, unit: 'deg',
+    doc: 'Push-off: the trailing foot rolls onto its toe in double support (pitch ramping to this over the nominal double-support time) and its pressure point moves to the ball of the foot. 0 = the trailing foot stays flat.',
+  },
   swingPlan: {
     default: 0, min: 0, max: 1, step: 1,
     doc: 'Swing foot horizontal path. 0: min-jerk from lift-off to the (moving) foothold. 1: replanned every frame as a quintic from the current reference state (position, velocity, acceleration) to the foothold with the terminal velocity swingEndVel: retargeting bends the path instead of jumping it, and the foot arrives at ground speed by construction.',
