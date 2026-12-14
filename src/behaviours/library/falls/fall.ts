@@ -66,7 +66,7 @@ export interface FallParams {
   braceTone: number; headTone: number; trunkTone: number; legTone: number;
   yieldTone: number; yieldDamping: number; trunkYieldTone: number; yieldTime: number;
   settleDelay: number; settleSpeed: number; settleTimeout: number; relaxTime: number;
-  restTone: number; restNeckTone: number; restDamping: number; restDwell: number; lowerTime: number; holdSpeed: number; holdBlend: number; restEase: number; restEaseTime: number; restEaseTone: number; fallSubsteps: number;
+  restTone: number; restNeckTone: number; restDamping: number; restDwell: number; lowerTime: number; holdSpeed: number; holdBlend: number; restEase: number; restEaseTime: number; restEaseTone: number; restUnload: boolean; unloadLoad: number; unloadLockDeg: number; unloadTime: number; unloadYieldTone: number; unloadLift: number; unloadFoldDeg: number; unloadArmTone: number; unloadUnder: boolean; fallSubsteps: number;
   stallHeadN: number; stallTime: number;
   reach: number; reachDrop: number; reachLateral: number; reachLead: number; reachMinElbow: number; reachIterations: number;
   impactBraceTone: number; impactBraceTime: number; yieldRamp: number;
@@ -132,6 +132,23 @@ export class BodyFall {
   private readonly easeMode: Int8Array;
   private readonly easeP: Float32Array;
   private readonly easeJ: Uint8Array;
+  /** restUnload, per arm (0 left, 1 right): state (0 watching, 1 unloading, 2 done), kind (1 propped on a locked elbow,
+   *  2 jammed: elbow or wrist at a limit), start time, detection time, the arm load at the start; joint → arm (-1 none);
+   *  scratch: measured pose, its 1 deg ease and moved mask; the upper-arm parts; the assist force. */
+  private readonly unSt = new Int8Array(2);
+  private readonly unKind = new Int8Array(2);
+  /** 1 once an under-body unload has run: only a propped arm (the straightened arm left as a strut) is unloaded after it. */
+  private readonly unPropOnly = new Int8Array(2);
+  private readonly unT0 = new Float64Array(2);
+  private readonly unCnt = new Float64Array(2);
+  private readonly unLoad = new Float64Array(2);
+  private readonly armOf: Int8Array;
+  private readonly unP: Float32Array;
+  private readonly unE: Float32Array;
+  private readonly unM: Uint8Array;
+  private readonly upperArms: Int32Array;
+  private readonly unF: [number, number, number] = [0, 0, 0];
+  private readonly unTmp = new Float64Array(3);
   private easeSt = 0;
   private easeT0 = 0;
   private easeLow = 0;
@@ -257,6 +274,12 @@ export class BodyFall {
     this.armJ = this.solvers.map((sv) => Int32Array.of(sv.chain.clavicle, sv.chain.shoulder, sv.chain.elbow, sv.chain.wrist));
     this.hands = Int32Array.of(this.solvers[0]!.chain.hand, this.solvers[1]!.chain.hand);
     this.forearms = Int32Array.of(rig.jointChild[this.solvers[0]!.chain.elbow]!, rig.jointChild[this.solvers[1]!.chain.elbow]!);
+    this.upperArms = Int32Array.of(rig.jointChild[this.solvers[0]!.chain.shoulder]!, rig.jointChild[this.solvers[1]!.chain.shoulder]!);
+    this.armOf = new Int8Array(J).fill(-1);
+    for (let a = 0; a < 2; a++) for (let k = 1; k < 4; k++) this.armOf[this.armJ[a]![k]!] = a;
+    this.unP = new Float32Array(J * 4);
+    this.unE = new Float32Array(J * 4);
+    this.unM = new Uint8Array(J);
     for (const sv of this.solvers) {
       // elbow kept bent (never a locked straight arm): limit the hinge's box away from full extension
       const lo = sv.lo[6]!, hi = sv.hi[6]!, m = params.reachMinElbow * DEG;
@@ -295,6 +318,8 @@ export class BodyFall {
     this.yieldF.fill(0); this.armYield = 0; this.yieldArm = -1;
     this.ko = 0;
     this.easeSt = 0;
+    this.unSt.fill(0);
+    this.unPropOnly.fill(0);
     this.lowered = 0; this.rollLow = 0; this.rollDone = 0; this.assistOn = 0;
     this.stallT = 0;
     this.stallAt = -1;
@@ -589,6 +614,7 @@ export class BodyFall {
           }
         }
       }
+      if ((phase === PHASE_REST || (phase === PHASE_SETTLE && S[3]! >= 1)) && p.restUnload && this.ko === 0 && p.consciousness > 0) this.unloadUpdate(ctx, t, dt, phase);
       if (phase === PHASE_REST && S[5] !== 1 && s.restTime >= p.restDwell) {
         S[5] = 1;
         ctx.emit('atRest', describeRest(this.rig, s) as unknown as Readonly<Record<string, number | string | boolean>>);
@@ -1087,6 +1113,8 @@ export class BodyFall {
         const l = Math.sqrt(x * x + y * y + z * z + w4 * w4) || 1;
         x /= l; y /= l; z /= l; w4 /= l;
         out.pose[o] = x; out.pose[o + 1] = y; out.pose[o + 2] = z; out.pose[o + 3] = w4;
+        const ua = this.armOf[j]!;
+        if (ua >= 0 && this.unSt[ua] === 1) this.unloadPose(ctx, j, ua, rest, out.pose);
       } else {
         // descend: from the measured start pose (the balance's half squat) toward the table pose, at full pose weight (the
         // stack's own rest pose below is standing: blending against it by weight lifted the body ~0.3 m at the hand-over)
@@ -1104,6 +1132,9 @@ export class BodyFall {
         // descent balance feedback: added AFTER the start-pose blend (before, at stage progress 0 the blend returned the
         // measured start pose exactly and the feedback had no effect)
         if (staged || sideLean) this.applyDescentFeedback(j, out.pose);
+        // rest unload of a propped arm already in SETTLE (the prop found once the settle blend is done)
+        const ua = this.armOf[j]!;
+        if (phase === PHASE_SETTLE && ua >= 0 && this.unSt[ua] === 1) this.unloadPose(ctx, j, ua, rest, out.pose);
       }
       const reg = this.region[j]!;
       const sd = this.side[j]!;
@@ -1161,6 +1192,12 @@ export class BodyFall {
       // rest ease: the joints eased off a limit get restEaseTone from the ease on (a limb left strained under load would fold
       // back at restTone)
       if (this.easeSt > 0 && phase === PHASE_REST && this.easeJ[j] === 1 && p.restEaseTone > tone) tone = p.restEaseTone;
+      // rest unload: a propped arm's elbow gives way (unloadYieldTone, overdamped); a jammed arm moves out at restEaseTone
+      if (phase >= PHASE_SETTLE && this.armOf[j]! >= 0 && this.unSt[this.armOf[j]!] === 1) {
+        const ua = this.armOf[j]!;
+        if (this.unKind[ua] === 1 && j === this.armJ[ua]![2]) { tone = p.unloadYieldTone; zeta = p.yieldDamping; }
+        else tone = Math.max(tone, p.unloadArmTone);
+      }
       const passive = p.passiveTone;
       // consciousness and strength both scale the active part of the tone; at consciousness 0 nothing is stiffened (a loose
       // neck from a knockout stays loose)
@@ -1218,6 +1255,81 @@ export class BodyFall {
    * its light parts (feet, hands) kept chattering on the ground. With the motors off the target exerts nothing. With passive
    * tone left on, the target is the measured pose of every joint (no drive in any direction).
    */
+  /**
+   * Rest unload (restUnload, on by default): a resting body must not stay loaded on a locked or folded arm. Per arm with capability, from the end
+   * of the settle blend (a propped arm) or of the hold blend (alongside the rest ease): hand + forearm contact load >= unloadLoad for 0.3 s (propped) / 0.5 s with the elbow straight (<= unloadLockDeg: propped) or
+   * folded (>= unloadFoldDeg) or the elbow or wrist within 1 deg of a limit (under the body) starts the unload, once per arm. Propped: the arm lets go
+   * of the prop (its joints to the lying rest pose's arm at unloadYieldTone, overdamped): the trunk lowers. Jammed: the arm moves to
+   * the lying rest pose's arm over unloadTime while an upward assist on the upper trunk (unloadLift x the arm load at the
+   * start, at most 250 N; ramps over the first and last quarter) lifts the chest off it (unloadUnder only: measured
+   * mixed, see its doc); after it only a propped arm is unloaded (the straightened arm left as a strut). After unloadTime the measured pose is held again.
+   */
+  private unloadUpdate(ctx: BehaviourContext, t: number, dt: number, phase: number): void {
+    const p = this.params, s = ctx.sensors, f = s.partForce;
+    if (!f) return;
+    if (phase === PHASE_REST && t - this.holdT0 < p.holdBlend) return;
+    let scanned = false;
+    for (let a = 0; a < 2; a++) {
+      const st = this.unSt[a]!;
+      if (st === 2) continue;
+      const load = f[this.hands[a]!]! + f[this.forearms[a]!]!;
+      if (st === 1) {
+        const u = (t - this.unT0[a]!) / p.unloadTime;
+        if (this.unKind[a] === 2 && u < 1) {
+          const k = Math.min(250, p.unloadLift * this.unLoad[a]!) * Math.min(1, 4 * u, 4 * (1 - u));
+          this.unF[0] = 0; this.unF[1] = k; this.unF[2] = 0;
+          ctx.out.assists.addForce(this.spU, this.unF);
+        }
+        if (u >= 1) {
+          this.unSt[a] = this.unKind[a] === 2 && this.unPropOnly[a] === 0 ? 0 : 2;
+          if (this.unKind[a] === 2) this.unPropOnly[a] = 1;
+          this.unCnt[a] = 0;
+          ctx.emit('restUnload', { arm: a === 0 ? 'left' : 'right', phase: 'done' });
+          // hold what you have again (the ease blend at 1 holds easeP); in SETTLE the REST entry measures the hold
+          if (phase !== PHASE_REST) continue;
+          measurePose(this.rig, s.states, this.hold);
+          this.easeP.set(this.hold);
+          this.easeSt = 2; this.easeT0 = t - p.holdBlend;
+          this.holdT0 = Math.min(this.holdT0, t - p.holdBlend);
+        }
+        continue;
+      }
+      const ej = this.armJ[a]![2]!, wj = this.armJ[a]![3]!;
+      if (this.capB[ej]! < 0.5 || load < p.unloadLoad) { this.unCnt[a] = 0; continue; }
+      if (!scanned) { measurePose(this.rig, s.states, this.unP); easePose(this.rig, this.easeMode, DEG, this.unP, this.unE, this.unM); scanned = true; }
+      const o = 4 * ej, P = this.unP;
+      const flex = 2 * Math.atan2(Math.sqrt(P[o]! * P[o]! + P[o + 1]! * P[o + 1]! + P[o + 2]! * P[o + 2]!), Math.abs(P[o + 3]!));
+      const kind = flex <= p.unloadLockDeg * DEG ? 1 : flex >= p.unloadFoldDeg * DEG || this.unM[ej] === 1 || this.unM[wj] === 1 ? 2 : 0;
+      if (kind === 0 || (kind === 2 && (!p.unloadUnder || this.unPropOnly[a] === 1 || phase !== PHASE_REST))) { this.unCnt[a] = 0; continue; }
+      this.unCnt[a] = this.unCnt[a]! + dt;
+      if (this.unCnt[a]! >= (kind === 1 ? 0.3 : 0.5)) {
+        this.unSt[a] = 1; this.unKind[a] = kind; this.unT0[a] = t; this.unLoad[a] = load;
+        ctx.emit('restUnload', { arm: a === 0 ? 'left' : 'right', phase: 'start', kind: kind === 1 ? 'propped' : 'jammed', load });
+      }
+    }
+  }
+
+  /** Rest unload target for joint j of arm a (after the rest hold): the arm's joints go to the lying rest pose's (min-jerk
+   *  over unloadTime). */
+  private unloadPose(ctx: BehaviourContext, j: number, a: number, rest: Float64Array, pose: Float32Array): void {
+    const p = this.params, o = 4 * j, E = this.unE, tmp = this.unTmp;
+    const x = (ctx.elapsed - this.unT0[a]!) / p.unloadTime, q = x <= 0 ? 0 : x >= 1 ? 1 : x, u = q * q * q * (10 - 15 * q + 6 * q * q);
+    if (this.unKind[a] === 1 && j === this.armJ[a]![2]) { tmp[0] = 90 * DEG; tmp[1] = 0; tmp[2] = 0; }
+    else if (this.unKind[a] === 1) { tmp[0] = rest[3 * j]!; tmp[1] = rest[3 * j + 1]!; tmp[2] = rest[3 * j + 2]!; }
+    // under the body: the arm straightens down along the trunk (out from under the chest, not up beside the head)
+    else if (j === this.armJ[a]![1]) { tmp[0] = 0; tmp[1] = 15 * DEG; tmp[2] = 0; }
+    else if (j === this.armJ[a]![2]) { tmp[0] = 10 * DEG; tmp[1] = 0; tmp[2] = 0; }
+    else { tmp[0] = 0; tmp[1] = 0; tmp[2] = 0; }
+    // the target joint rotation into the scratch pose (free in write(): the scan uses it in update())
+    writeJointDofs(this.rig, E, j, tmp, true);
+    const d = pose[o]! * E[o]! + pose[o + 1]! * E[o + 1]! + pose[o + 2]! * E[o + 2]! + pose[o + 3]! * E[o + 3]!, sg = d < 0 ? -1 : 1;
+    let x0 = pose[o]! + (sg * E[o]! - pose[o]!) * u, x1 = pose[o + 1]! + (sg * E[o + 1]! - pose[o + 1]!) * u;
+    let x2 = pose[o + 2]! + (sg * E[o + 2]! - pose[o + 2]!) * u, x3 = pose[o + 3]! + (sg * E[o + 3]! - pose[o + 3]!) * u;
+    const l = Math.sqrt(x0 * x0 + x1 * x1 + x2 * x2 + x3 * x3) || 1;
+    x0 /= l; x1 /= l; x2 /= l; x3 /= l;
+    pose[o] = x0; pose[o + 1] = x1; pose[o + 2] = x2; pose[o + 3] = x3;
+  }
+
   private writeKnockout(ctx: BehaviourContext): void {
     const out = ctx.out, p = this.params, J = this.J;
     if (this.ko === 0) { this.ko = 1; measurePose(this.rig, ctx.sensors.states, this.koPose); }
