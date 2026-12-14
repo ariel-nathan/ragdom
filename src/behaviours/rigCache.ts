@@ -6,6 +6,9 @@
 import type { JointDef, RigInfo } from '../rig/types.js';
 import { createLimitFrames } from '../rig/limits.js';
 import { hypot3 } from '../core/math.js';
+import { spineSplitOf } from '../rig/variants.js';
+import { HUMANOID } from '../rig/humanoid.js';
+import { createRigInfo } from '../rig/rigInfo.js';
 
 export const KIND_HINGE = 0;
 export const KIND_SWING_TWIST = 1;
@@ -50,6 +53,7 @@ export interface RigCache {
 }
 
 const caches = new WeakMap<RigInfo, RigCache>();
+let legacyRig: RigInfo | undefined;
 const DEG = Math.PI / 180;
 
 function unit3(v: readonly number[], what: string): [number, number, number] {
@@ -127,6 +131,23 @@ export function rigCache(rig: RigInfo): RigCache {
       halfN[j] = f.halfNormal;
       halfP[j] = f.halfPlane;
       if (!(f.halfNormal < Math.PI && f.halfPlane < Math.PI)) throw new Error(`rig: ${def.name}: swing ranges wider than 360° are not supported`);
+    }
+  }
+
+  // spine4 variant: behaviours drive the leader joint of each split pair as today's joint (the muscles split its target
+  // over the pair), so the pose helpers clamp, ease and decompose it with today's joint and limits; the follower keeps
+  // its own (half) definition. Physics limits (rig.def, rig/limits.ts) are untouched.
+  const split = spineSplitOf(rig.def);
+  if (split) {
+    legacyRig ??= createRigInfo(HUMANOID);
+    const lc = rigCache(legacyRig);
+    for (const pr of split.pairs) {
+      const j = rig.jointIndex(pr.leader), k = legacyRig.jointIndex(pr.leader);
+      kind[j] = lc.kind[k]!; cone[j] = lc.cone[k]!; halfN[j] = lc.halfN[k]!; halfP[j] = lc.halfP[k]!;
+      for (let i = 0; i < 3; i++) { axis[3 * j + i] = lc.axis[3 * k + i]!; s1[3 * j + i] = lc.s1[3 * k + i]!; s2[3 * j + i] = lc.s2[3 * k + i]!; anchor[3 * j + i] = lc.anchor[3 * k + i]!; }
+      for (let i = 0; i < 4; i++) { cs1[4 * j + i] = lc.cs1[4 * k + i]!; cs2[4 * j + i] = lc.cs2[4 * k + i]!; }
+      for (let i = 0; i < 6; i++) lim[6 * j + i] = lc.lim[6 * k + i]!;
+      defs[j] = lc.defs[k]!;
     }
   }
 

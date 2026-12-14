@@ -46,7 +46,7 @@ describe('world', () => {
     const box = w.addProp({ name: 'box', shape: { kind: 'box', halfExtents: [0.2, 0.2, 0.2] }, mass: 5, position: [3, 0.2, 0] });
     expect(w.bodiesVersion).toBeGreaterThan(v0);
     const views = w.bodyViews;
-    expect(views.length).toBe(19 + 2);
+    expect(views.length).toBe(c.rig.partCount + 2); // 19 parts today (21 with SINEW_SPINE=4)
     expect(views[0]!.role).toBe('character');
     expect(views[0]!.character).toBe(c.id);
     expect(views.some((v) => v.body === box && v.role === 'prop' && v.mass === 5)).toBe(true);
@@ -64,7 +64,7 @@ describe('world', () => {
     expect(w.time).toBeCloseTo(1 / 60, 9);
     expect(w.stepCount).toBe(1);
     w.removeBody(box);
-    expect(w.bodyViews.length).toBe(20);
+    expect(w.bodyViews.length).toBe(c.rig.partCount + 1);
     expect(() => w.removeBody(c.bodies[0]!)).toThrow(/character/);
     w.dispose();
   });

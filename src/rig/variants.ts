@@ -72,11 +72,44 @@ export interface SpineSplit {
   readonly noCollide: readonly (readonly [string, string])[];
 }
 
-const SPLIT = new WeakMap<RigDefinition, SpineSplit>();
+const SPLIT = new WeakMap<RigDefinition, SpineSplit | null>();
+const PAIRS: readonly SpinePair[] = [
+  { leader: 'lumbar', follower: 'lumbar_upper', oldPart: 'spine_lower', parts: ['spine_lumbar', 'spine_lower'] },
+  { leader: 'thoracic', follower: 'thoracic_upper', oldPart: 'spine_upper', parts: ['spine_thoracic', 'spine_upper'] },
+];
 
-/** Split-spine description of a rig definition made by createHumanoid, or undefined (today's rig). */
+/**
+ * Split-spine description of a rig definition, or undefined (today's rig). Read from the definition's structure (the
+ * follower joints `lumbar_upper` / `thoracic_upper` on the variant's bodies), so a copy of the variant (reordered parts,
+ * another name) is recognised too. Cached per definition.
+ */
 export function spineSplitOf(def: RigDefinition): SpineSplit | undefined {
-  return SPLIT.get(def);
+  let v = SPLIT.get(def);
+  if (v === undefined) {
+    const has = (part: string, joint: string): boolean => def.parts.some((p) => p.name === part && p.joint?.name === joint);
+    const pairs = PAIRS.filter((pr) => has(pr.parts[0], pr.leader) && has(pr.parts[1], pr.follower));
+    v = pairs.length === 0 ? null : describeSplit(def, pairs);
+    SPLIT.set(def, v);
+  }
+  return v ?? undefined;
+}
+
+function describeSplit(def: RigDefinition, pairs: readonly SpinePair[]): SpineSplit {
+  // damping: c_new_j = 2 c_old(pair) -> multiplier sqrt(2 I_old / I_new) on c = 2 ζ sqrt(k_new I_new), k_new = 2 k_old
+  const oldInfo = createRigInfo(HUMANOID);
+  const newInfo = createRigInfo(def);
+  const dampingScale: Record<string, number> = {};
+  for (const pr of pairs) {
+    const iOld = oldInfo.jointChainInertia[oldInfo.jointIndex(pr.leader)]!;
+    for (const jn of [pr.leader, pr.follower]) {
+      const iNew = newInfo.jointChainInertia[newInfo.jointIndex(jn)]!;
+      dampingScale[jn] = Math.sqrt((2 * iOld) / iNew);
+    }
+  }
+  // pairs that are one rigid body or a jointed (non-colliding) pair today; pelvis vs the thorax collides today and still does
+  const all: (readonly [string, string])[] = [['pelvis', 'spine_lower'], ['spine_lumbar', 'spine_thoracic'], ['spine_lumbar', 'spine_upper'], ['spine_lower', 'spine_upper']];
+  const names = new Set(def.parts.map((p) => p.name));
+  return { pairs, dampingScale, noCollide: all.filter(([a, b]) => names.has(a) && names.has(b) && (names.has('spine_lumbar') || a !== 'pelvis')) };
 }
 
 /**
@@ -156,23 +189,7 @@ export function createHumanoid(opts: HumanoidOptions = {}): RigDefinition {
     } else parts.push(p);
   }
   const def: RigDefinition = { ...HUMANOID, name: 'humanoid-spine4', parts };
-  // damping: c_new_j = 2 c_old(pair) -> multiplier sqrt(2 I_old / I_new) on c = 2 ζ sqrt(k_new I_new), k_new = 2 k_old
-  const oldInfo = createRigInfo(HUMANOID);
-  const newInfo = createRigInfo(def);
-  const dampingScale: Record<string, number> = {};
-  for (const pr of pairs) {
-    const iOld = oldInfo.jointChainInertia[oldInfo.jointIndex(pr.leader)]!;
-    for (const jn of [pr.leader, pr.follower]) {
-      const iNew = newInfo.jointChainInertia[newInfo.jointIndex(jn)]!;
-      dampingScale[jn] = Math.sqrt((2 * iOld) / iNew);
-    }
-  }
-  SPLIT.set(def, {
-    pairs,
-    dampingScale,
-    // pairs that are one rigid body or a jointed (non-colliding) pair today; pelvis vs the thorax collides today and still does
-    noCollide: [['pelvis', 'spine_lower'], ['spine_lumbar', 'spine_thoracic'], ['spine_lumbar', 'spine_upper'], ['spine_lower', 'spine_upper']],
-  });
+  if (spineSplitOf(def)?.pairs.length !== 2 || pairs.length !== 2) throw new Error('createHumanoid: spine split not recognised');
   spine4 = def;
   return def;
 }

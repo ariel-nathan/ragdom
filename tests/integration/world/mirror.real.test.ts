@@ -21,16 +21,17 @@ import { describe, expect, it } from 'vitest';
 import { STATE_STRIDE } from '../../../src/core/types.js';
 import { createWorld } from '../../../src/world/index.js';
 import { createJoltBackend } from '../../../src/backend/jolt/index.js';
-import { HUMANOID } from '../../../src/rig/humanoid.js';
+import { defaultHumanoid } from '../../../src/rig/variants.js';
 import { mirrorPartName } from '../../../src/rig/mirrorAudit.js';
 import type { RigDefinition } from '../../../src/rig/types.js';
 import type { Character, World } from '../../../src/world/types.js';
 
 /** The humanoid with every right part created before its left twin (bodies and joints). */
+const BASE = defaultHumanoid(); // today's humanoid (the spine4 variant with SINEW_SPINE=4)
 const SWAPPED: RigDefinition = {
-  ...HUMANOID,
+  ...BASE,
   parts: (() => {
-    const parts = [...HUMANOID.parts];
+    const parts = [...BASE.parts];
     for (let i = 0; i + 1 < parts.length; i++) {
       if (parts[i]!.name.endsWith('_l') && parts[i + 1]!.name === mirrorPartName(parts[i]!.name)) {
         [parts[i], parts[i + 1]] = [parts[i + 1]!, parts[i]!];
