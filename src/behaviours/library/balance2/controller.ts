@@ -84,7 +84,10 @@ const HEADING_SPAN = Math.PI / 4;
  * down the 25 deg ankle dorsiflexion range bounds the squat at about 0.8 m pelvis height with the hips over the ankles; deeper needs
  * the hips behind the ankles and a large trunk lean, which the standing law did not hold (the COM fell backward and the body stepped).
  */
-const SINK_RATE = 0.5, SINK_KNEE = 72 * Math.PI / 180, SINK_LEAN = 0.3, SINK_DROP = 0.6, SINK_GIVE = 0.6, SINK_STEP = 2;
+// (SINK_RATE 0.5 -> 1/3 and the reference moved forward by sinkFwd: at 0.5/s the knees fold late and fast, the hips go back
+// 0.1 m in 0.5 s and the sunk stance stepped backward, about 0.25 m/s, strength 0.5 to maxSteps; measured 0 steps over 10 seeds at
+// strength 1 and 0.5 with both changes)
+const SINK_RATE = 1 / 3, SINK_KNEE = 72 * Math.PI / 180, SINK_LEAN = 0.3, SINK_DROP = 0.6, SINK_GIVE = 0.6, SINK_STEP = 2;
 /** favourLeft / favourRight: load share moved off a fully spared leg in double stance (0.5 → 0.25 at favour 1). */
 const FAVOUR_SHIFT = 0.25;
 /** favourLeft / favourRight in recovery steps: score penalty (m) for lifting the good leg, and the share of the way to the shortest swing time its swing is shortened, per unit of favour. */
@@ -259,6 +262,8 @@ export const BALANCE_B_TUNING = {
   // (measured, 14 stagger scenarios x 10 seeds at 0.1-0.25/step: 1 makes the legs give (pelvisLow), 2 ends staggers by maxSteps /
   // notCapturable, 4 alone barely acts; fatPow 2 (strength lost = fatigue^2) keeps short staggers as they were)
   fatMode: 1, fatPow: 2, fatTime: 0,
+  // sinkFwd: the capture-point reference moves this far forward (m) at sink 1 (the sunk stance holds the COM over the mid-foot)
+  sinkFwd: 0.1,
   // dev knobs (decide --tune, or a host such as the injury director run with B2TUNE): used in place of the params staggerFatigue,
   // hipsLow, maxRecoverySteps, maxRecoveryTime while those are 0
   devFatigue: 0, devHipsLow: 0, devBudgetSteps: 0, devBudgetTime: 0,
@@ -911,13 +916,13 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       x += planted[3 * k]! - footFwd[2 * k]! * ankleBack; z += planted[3 * k + 2]! - footFwd[2 * k + 1]! * ankleBack; n++;
     }
     if (n === 0) { xiRef[0] = com[0]!; xiRef[1] = com[2]!; return; }
-    xiRef[0] = x / n + hfx() * params.comForward;
-    xiRef[1] = z / n + hfz() * params.comForward;
+    xiRef[0] = x / n + hfx() * (params.comForward + BALANCE_B_TUNING.sinkFwd * sinkA);
+    xiRef[1] = z / n + hfz() * (params.comForward + BALANCE_B_TUNING.sinkFwd * sinkA);
     // favourLeft / favourRight: in double stance the reference sits at the load share 0.5 − FAVOUR_SHIFT·(f_k − f_other) of each ankle
     if (n === 2 && (favL > 0 || favR > 0)) {
       const wl = 0.5 - FAVOUR_SHIFT * (favL - favR), wr = 1 - wl;
-      xiRef[0] = wl * (planted[0]! - footFwd[0]! * ankleBack) + wr * (planted[3]! - footFwd[2]! * ankleBack) + hfx() * params.comForward;
-      xiRef[1] = wl * (planted[2]! - footFwd[1]! * ankleBack) + wr * (planted[5]! - footFwd[3]! * ankleBack) + hfz() * params.comForward;
+      xiRef[0] = wl * (planted[0]! - footFwd[0]! * ankleBack) + wr * (planted[3]! - footFwd[2]! * ankleBack) + hfx() * (params.comForward + BALANCE_B_TUNING.sinkFwd * sinkA);
+      xiRef[1] = wl * (planted[2]! - footFwd[1]! * ankleBack) + wr * (planted[5]! - footFwd[3]! * ankleBack) + hfz() * (params.comForward + BALANCE_B_TUNING.sinkFwd * sinkA);
     }
     // after a recovery landing the reference stays on the new foot until the closing step (step-and-close)
     if (v.refHold) {
