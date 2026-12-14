@@ -83,6 +83,21 @@ function withJointCapability(character: Character, h: LayerHandle): FallLayerHan
   return fh;
 }
 
+/**
+ * Descent route preset (descendPreset 'auto'; default 'none' until it is 10/10 on the judged sink descent): a descent at strength >= descendSideSitStrength (default 1) with no route or
+ * feedback chosen by the caller goes down by the braked side-sit (staged, balance feedback, sit route, onto descendSide or,
+ * for 'none', the side the body leans toward: 'auto'); weaker descents keep the open-loop descent (it passes the judge there,
+ * the side-sit does not: strength 0.9 8/10, 0.8 4/10, 0.7 and below 0/10 on collapse-descend). Explicit params win.
+ */
+function descentPreset(params: Partial<FallParams>): Partial<FallParams> {
+  if (params.start !== 'descend' || (params.descendPreset ?? FALL_PARAMS.descendPreset.default) !== 'auto') return params;
+  if (params.descendRoute !== undefined || params.descendFeedback !== undefined) return params;
+  const minStr = params.descendSideSitStrength ?? (FALL_PARAMS.descendSideSitStrength.default as number);
+  if ((params.strength ?? 1) < minStr) return params;
+  const side = params.descendSide === 'left' || params.descendSide === 'right' ? params.descendSide : 'auto';
+  return { descendLead: 0, descendTolerance: 0.1, ...params, descendFeedback: 1, descendRoute: 'sit', descendSide: side };
+}
+
 export function startFall(character: Character, params: Partial<FallParams> = {}): FallLayerHandle {
   const impaired = impairs(params);
   for (const l of character.behaviours.layers) {
@@ -92,6 +107,7 @@ export function startFall(character: Character, params: Partial<FallParams> = {}
     if (impaired) l.completeFadeIn?.();
     return withJointCapability(character, l);
   }
+  params = descentPreset(params);
   // the body-owning layers below are stopped when the fall takes the body: at once, or for a staged descent at the end of
   // its wait (the balance keeps the body until it is at rest over both feet; the hook is set on the instance by a per-call
   // def with bodyFall's id and params).

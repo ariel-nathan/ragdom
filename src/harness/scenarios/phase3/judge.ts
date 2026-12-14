@@ -251,6 +251,11 @@ export function fallChecks(_rec: Recording, a: FallAnalysis): Check[] {
     expectAtMost('sanity: max part speed', a.maxPartSpeed, FALL.maxPartSpeed, 'm/s'),
     expectAtLeast('sanity: lowest body origin above local surface', a.lowestAboveSurface, FALL.floorY, 'm'),
   ];
+  if (!a.fell && a.stagedDescent) {
+    // a staged (voluntary) descent that never reaches the ground has stalled; it is not a recovered balance
+    out.push(expectTrue('staged descent reached the ground', false));
+    return out;
+  }
   if (!a.fell) {
     out.push({ name: 'outcome: no fall (balance recovered) - not judged as a fall', pass: true, value: 0, limit: 0, unit: '', op: '==' });
     return out;
