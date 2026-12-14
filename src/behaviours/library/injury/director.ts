@@ -27,7 +27,7 @@ import { armReach } from '../armReach.js';
 import { limp } from '../limp.js';
 import { bodyBalanceB, SINK_RATE } from '../balance2/index.js';
 import { startDescent, startFall } from '../falls/index.js';
-import { createHitReactionDef, createInjuryConditionDef, InjuryBodyState, S_ARM_IN_L, S_CONSC, S_GUARD_F, S_GUARD_L, S_NECK, S_STRENGTH, S_STUN, S_TRUNK, S_BUCKLE_L, S_LEG_LOOSE } from './layers.js';
+import { createHitReactionDef, createInjuryConditionDef, InjuryBodyState, S_ARM_IN_L, S_CONSC, S_GUARD_F, S_GUARD_L, S_NECK, S_STRENGTH, S_STUN, S_TRUNK, S_BUCKLE_L, S_LEG_LOOSE, S_LIFT_L, S_LIFT_R, S_LIFT_LOOSE } from './layers.js';
 import { InjuryModel, STAGE_DEAD, STAGE_SINKING, STAGE_UNCONSCIOUS, type InjuryConfig, type InjuryEvent, type InjuryStage, type Wound } from './model.js';
 import { JOINT_SLOT_RIG, KIND_SPECS, LIMB_ARM_L, LIMB_ARM_R, zoneOf, ZONE_SPECS, type DamageType, type HitKind, type Zone } from './zones.js';
 
@@ -54,6 +54,8 @@ const SINK_WEAK = 0.5;
 const SINK_SETTLE = 0.5;
 /** bodyBalanceB applies `sink` at most this fast (1/s): balance2's exported SINK_RATE. */
 const BAL_SINK_RATE = SINK_RATE;
+/** bodyBalanceB has the single-support stance (`liftLeg`: 0 none, 1 left, 2 right; balance 955fce7). */
+const HAS_LIFT_LEG = 'liftLeg' in (bodyBalanceB.params as Record<string, unknown>);
 const HAS_STAGGER_FATIGUE = 'staggerFatigue' in (bodyBalanceB.params as Record<string, unknown>);
 const HAS_HIPS_LOW = 'hipsLow' in (bodyBalanceB.params as Record<string, unknown>);
 
@@ -130,6 +132,17 @@ export interface InjuryDirectorOptions {
   readonly legGoneCap?: number;
   readonly legGoneDelayMin?: number;
   readonly legGoneDelayMax?: number;
+  /** legGone stands on the good leg with the dead foot lifted (bodyBalanceB `liftLeg`, when the balance has it) for a
+   *  seeded legGoneLiftDelayMin..legGoneLiftDelayMax s (default 1.6..2.2) instead of legGoneDelayMin..Max (after a hit
+   *  the foot leaves the ground ≈ 1.0-1.1 s after the command), then sets the foot down and descends over the good leg.
+   *  When single support fails the balance gives up (balanceLost 'singleSupport') and the fall starts there. Default false:
+   *  a 12-15 N·s hit fails single support before the foot is up (phase 3 woundedDir 59 -> 49/60, p4-leggone 20 -> 0/20). */
+  readonly legGoneLift?: boolean;
+  readonly legGoneLiftDelayMin?: number;
+  readonly legGoneLiftDelayMax?: number;
+  /** Share of a lifted foot's ankle looseness once the foot is off the ground (0 held .. 1 fully loose; default 1). While
+   *  the foot is still down the ankle is held: loose there, the body rolls onto that side and the weight shift fails. */
+  readonly legGoneLiftLoose?: number;
   /** An ankle with a structural loss (nerve / bone: a broken shin) is loose while standing (default true; hip and knee
    *  keep the limb-wide weakness); once any bodyFall runs, bodyFall holds it through its per-joint capability. */
   readonly looseLegs?: boolean;
@@ -178,6 +191,8 @@ export class InjuryDirector {
   private reachLayer: LayerHandle | null = null;
   private reachWound = -1;
   private reachHand = '';
+  /** The two-hand hold is stacked (armReach stack). */
+  private reachStack = false;
   private readonly unreachable = new Set<number>();
   /** Wound id → model time of the next try after every usable hand failed, and the round count (back-off). */
   private readonly retryAt = new Map<number, number>();
@@ -239,6 +254,9 @@ export class InjuryDirector {
   private legGoneDelay = 0;
   /** The gone leg of the last legGone descent (limb index), and the side the last descent went down to. */
   private legGoneSide = -1;
+  /** liftLeg last sent to the balance (0 none) and that layer's id. */
+  private liftCmd = 0;
+  private liftLayer = -1;
   private fallSide: 'none' | 'left' | 'right' = 'none';
   private readonly opts: Required<Omit<InjuryDirectorOptions, 'config' | 'onEvent' | 'reachParams' | 'reactionParams' | 'conditionParams' | 'locomotion'>>;
   private readonly V = new Float64Array(12);
@@ -251,7 +269,7 @@ export class InjuryDirector {
       reachTimeout: options.reachTimeout ?? 3, reachLostGrace: options.reachLostGrace ?? 1, reachRetry: options.reachRetry ?? 2, timeOrigin: options.timeOrigin ?? 0, twoHands: options.twoHands ?? true, reachVariation: options.reachVariation ?? 0,
       legGone: options.legGone ?? true, woundedBalance: options.woundedBalance ?? true, woundedStaggerFatigue: options.woundedStaggerFatigue ?? 0.15,
       woundedHipsLow: options.woundedHipsLow ?? 0.8, woundedFatigue: options.woundedFatigue ?? 'scaled', healthyStaggerFatigue: options.healthyStaggerFatigue ?? 0,
-      healthyHipsLow: options.healthyHipsLow ?? 0, legGoneCap: options.legGoneCap ?? 0.15, legGoneDelayMin: options.legGoneDelayMin ?? 0.5, legGoneDelayMax: options.legGoneDelayMax ?? 1, looseLegs: options.looseLegs ?? true,
+      healthyHipsLow: options.healthyHipsLow ?? 0, legGoneCap: options.legGoneCap ?? 0.15, legGoneDelayMin: options.legGoneDelayMin ?? 0.5, legGoneDelayMax: options.legGoneDelayMax ?? 1, legGoneLift: options.legGoneLift ?? false, legGoneLiftDelayMin: options.legGoneLiftDelayMin ?? 1.6, legGoneLiftDelayMax: options.legGoneLiftDelayMax ?? 2.2, legGoneLiftLoose: options.legGoneLiftLoose ?? 1, looseLegs: options.looseLegs ?? true,
       clutchGain: options.clutchGain ?? 16, clutchMin: options.clutchMin ?? 3, clutchMax: options.clutchMax ?? 20, guard: options.guard ?? true,
       legFavour: options.legFavour ?? true, favourMax: options.favourMax ?? 0.6, favourGain: options.favourGain ?? 1.5,
       collapse: options.collapse ?? (options.limpWhenUnconscious === false ? 'none' : 'falls'),
@@ -287,6 +305,8 @@ export class InjuryDirector {
   setReachDelay(seconds: number): void { (this.opts as { reachDelay: number }).reachDelay = Math.min(2, Math.max(0, seconds)); }
   get reachDelaySeconds(): number { return this.opts.reachDelay; }
   get heldHand(): string { return this.reachLayer ? this.reachHand : ''; }
+  /** The two-hand hold ('both') is stacked: one hand on the wound, the other on its back. */
+  get heldStacked(): boolean { return !!this.reachLayer && this.reachHand === 'both' && this.reachStack; }
 
   /** World position of a wound's surface point now (out). */
   woundWorldPoint(w: Wound, out: Float64Array): Float64Array {
@@ -369,6 +389,7 @@ export class InjuryDirector {
   /** Remove the director's layers (the model stays readable). */
   dispose(): void {
     for (const l of [this.condition, this.reaction, this.reachLayer, this.r2Layer, this.limpLayer]) l?.stop(0.2);
+    this.setLift(0); // a lifted foot goes back down
     this.reachLayer = null; this.r2Layer = null; this.limpLayer = null; this.fallLayer = null;
   }
 
@@ -410,6 +431,7 @@ export class InjuryDirector {
     S[S_STUN] = m.stun;
     this.state.limb.set(m.limb);
     this.state.loose.set(m.jointLoose);
+    this.state.joint.set(m.joint);
     this.state.S[S_LEG_LOOSE] = this.legLooseGate();
     // sustained guarding targets from the open wounds (no allocation): hunch over the trunk wounds, lean toward their side,
     // an arm too weak to use held in against the body. Gone when unconscious (the collapse owns the body).
@@ -609,7 +631,8 @@ export class InjuryDirector {
       if (keep !== 0) {
         const h = keep & 1 ? 'left' : 'right';
         if (this.reachHand === h) return;
-        this.reachLayer.setParams?.({ hand: h } as never);
+        this.reachLayer.setParams?.({ hand: h, stack: false } as never);
+        this.reachStack = false;
         this.reachHand = h; this.reachedMask = keep; this.reachResolved = h;
         this.model.setPressure(best.id, true, 1);
         return;
@@ -626,7 +649,10 @@ export class InjuryDirector {
     // seeded variation per wound (character seed × wound id): identical hits do not give identical holds
     const hostPress = (this.options.reachParams as { press?: number } | undefined)?.press;
     const press = hostPress ?? 0.6 + this.opts.reachVariation * (this.vary(best.id) - 0.5);
-    const p = { target: 'part', part: best.part, x: best.local[0], y: best.local[1], z: best.local[2], hand, press };
+    // two hands on the chest or belly: stacked (one on the wound, the other palm on its back, pressing through it); on the
+    // neck side by side (armReach stack on the throat goes 7-17 mm into the neck: its owner's, not ready)
+    const stack = hand === 'both' && (z === 'chest' || z === 'abdomen');
+    const p = { target: 'part', part: best.part, x: best.local[0], y: best.local[1], z: best.local[2], hand, press, stack };
     if (this.reachLayer && this.reachLayer.status === 'running' && this.reachLayer.setParams) {
       this.model.setPressure(this.reachWound, false);
       this.reachLayer.setParams(p as never);
@@ -635,6 +661,7 @@ export class InjuryDirector {
     }
     this.reachWound = best.id;
     this.reachHand = hand;
+    this.reachStack = stack;
     this.reachStart = m.time;
     this.reachReached = false;
     this.reachedMask = 0;
@@ -855,6 +882,7 @@ export class InjuryDirector {
     if (this.legGoneLimb >= 0 && (limb < 0 || other || m.stage >= STAGE_UNCONSCIOUS)) {
       this.events.push({ type: 'legGone', time: m.time, limb: this.legGoneLimb === 2 ? 'legL' : 'legR', phase: 'cancelled', delay: this.legGoneDelay });
       this.legGoneLimb = -1;
+      this.setLift(0);
       return false;
     }
     if (limb < 0 || other || m.stage >= STAGE_UNCONSCIOUS) return false;
@@ -867,9 +895,11 @@ export class InjuryDirector {
       // seeded by the worst wound on that leg
       let wid = 0, worst = -1;
       for (let i = 0; i < m.wounds.length; i++) { const w = m.wounds[i]!; if (w.limb === limb && w.severity > worst) { worst = w.severity; wid = w.id; } }
-      const o = this.opts;
+      const o = this.opts, lift = o.legGoneLift && HAS_LIFT_LEG;
       this.legGoneLimb = limb;
-      this.legGoneDelay = o.legGoneDelayMin + (o.legGoneDelayMax - o.legGoneDelayMin) * this.vary(wid + 7919);
+      const d0 = lift ? o.legGoneLiftDelayMin : o.legGoneDelayMin, d1 = lift ? o.legGoneLiftDelayMax : o.legGoneDelayMax;
+      this.legGoneDelay = d0 + (d1 - d0) * this.vary(wid + 7919);
+      if (lift) this.setLift(limb === 2 ? 1 : 2);
       this.legGoneEnd = m.time + this.legGoneDelay;
       this.events.push({ type: 'legGone', time: m.time, limb: limb === 2 ? 'legL' : 'legR', phase: 'stagger', delay: this.legGoneDelay });
       return false;
@@ -878,7 +908,21 @@ export class InjuryDirector {
     this.events.push({ type: 'legGone', time: m.time, limb: this.legGoneLimb === 2 ? 'legL' : 'legR', phase: 'descent', delay: this.legGoneDelay });
     this.legGoneSide = this.legGoneLimb;
     this.legGoneLimb = -1;
+    this.setLift(0); // the foot goes down before the descent (the staged descent waits for the body at rest over both feet)
     return true;
+  }
+
+  /** bodyBalanceB liftLeg (0 none, 1 left, 2 right): on change, or again on a new balance layer while lifted. */
+  private setLift(v: number): void {
+    if (!HAS_LIFT_LEG || (v === 0 && this.liftCmd === 0)) return;
+    const ls = this.character.behaviours.layers;
+    let bal: LayerHandle | null = null;
+    for (let i = 0; i < ls.length; i++) if (ls[i]!.behaviour === this.opts.balanceId && ls[i]!.status === 'running') { bal = ls[i]!; break; }
+    if (!bal?.setParams) { this.liftCmd = 0; this.state.S[S_LIFT_L] = 0; this.state.S[S_LIFT_R] = 0; return; }
+    if (v === this.liftCmd && bal.id === this.liftLayer) return;
+    bal.setParams({ liftLeg: v } as never);
+    this.liftCmd = v; this.liftLayer = bal.id;
+    this.state.S[S_LIFT_L] = v === 1 ? 1 : 0; this.state.S[S_LIFT_R] = v === 2 ? 1 : 0; this.state.S[S_LIFT_LOOSE] = this.opts.legGoneLiftLoose;
   }
 
   /** Sink has had time to reach 1 (the balance applies it at ≤ BAL_SINK_RATE / s), or the balance has no sink. */
