@@ -122,7 +122,7 @@ export const BALANCE_B_TUNING = {
   // reachModel: cap steps to the planner's measured reach (planner.ts REACH_TABLE); tdModel 2: during a swing predict
   // touchdown tdLead s before its commanded end (1: also before lift-off, 0: tdFrac); crossMax > 0 allows crossover
   // footholds (off: the swing path does not route around the stance leg yet)
-  overLat: 0.07, replanTolLon: 0.04, replanTolLat: 0.02, tdFrac: 0.88, reachModel: 1, tdModel: 2, tdLead: 0.05, reachScale: 1, reachBack: 1, reachTable: 0, crossMax: 0, loadPenalty: 0.15, evalFeet: 1,
+  overLat: 0.07, replanTolLon: 0.04, replanTolLat: 0.02, tdFrac: 0.88, reachModel: 1, tdModel: 2, tdLead: 0.05, reachScale: 1, reachTable: 0, crossMax: 0, loadPenalty: 0.15, evalFeet: 1,
   settle: 1, settleMargin: 0.04, settleGlide: 0.03, closeLon: 0.28, closeLatMin: 0.12, closeLatMax: 0.4, seqMargin: 0, seqLag: 0.08,
   reachDown: 0.15, reachRate: 0.6, nrmFilter: 0.08, nrmSnap: 0.05, nrmMaxTilt: 0.27, unplT: 0.03, unplClr: 0.01, unplActive: 9, unplLate: 9, downQuiet: 3, fallFrac: 0.66,
   lightLoad: 0.2,
@@ -300,7 +300,11 @@ export const BALANCE_B_TUNING = {
   // capMargin (m): notCapturable only beyond this residual (push 60-75 recoveries miss by <= 1.1 m in the model, falls at
   // push 75-100 by >= 1.8 m: the residual grows exponentially once the sequence falls behind)
   // capBack: the capturability simulation's later steps land at most capBack m behind the previous foot (0 = off)
-  capSteps: 3, capMargin: 1.4, capBack: 0,
+  // capHull: 1 = a simulated step also catches the capture point inside the hull of the landed sole and the one it stepped from
+  // (double support; measured: the real CoP goes there, 0.10-0.13 m across from the new sole on the 2nd and 4th steps)
+  // capDS (s): simulated double support after each simulated touchdown, CoP in the hull of both soles (measured lift-off delay 0.05-0.08 s)
+  // capCmp (m): the simulated later steps' CoP may go this far beyond the sole margins (measured effective CoP 0.05 m beyond the edge)
+  capSteps: 3, capMargin: 1.4, capBack: 0, capHull: 0, capDS: 0, capCmp: 0,
   // friction governor on the swing clock (swingRate): on/off, usable friction, swing leg mass (kg), slowest rate, rate slew per frame
   fricGov: 0, fricMu: 0.7, fricMass: 6, fricRateMin: 0.5, fricSlew: 0.15,
   // physics substeps / solver velocity iterations requested for the step after each update
@@ -810,7 +814,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     // tdModel 1: touchdown model before and during the swing, 2: only during the swing
     const TD = RM && (BALANCE_B_TUNING.tdModel === 1 || (BALANCE_B_TUNING.tdModel === 2 && inSwing));
     const Tsw = inSwing ? v.swingDur : T;
-    planIn.Tswing = RM ? Tsw : 0; planIn.reachScale = BALANCE_B_TUNING.reachScale; planIn.reachBack = BALANCE_B_TUNING.reachBack; planIn.capBack = BALANCE_B_TUNING.capBack; planIn.backLim = 0; planIn.reachTable = BALANCE_B_TUNING.reachTable; planIn.crossMax = inSwing && v.cross === 0 ? 0 : BALANCE_B_TUNING.crossMax;
+    planIn.Tswing = RM ? Tsw : 0; planIn.reachScale = BALANCE_B_TUNING.reachScale; planIn.capBack = BALANCE_B_TUNING.capBack; planIn.backLim = 0; planIn.reachTable = BALANCE_B_TUNING.reachTable; planIn.crossMax = inSwing && v.cross === 0 ? 0 : BALANCE_B_TUNING.crossMax;
     if (inSwing) { planIn.wx = swingStart[0]!; planIn.wz = swingStart[2]!; } else { planIn.wx = footPos[3 * sw]!; planIn.wz = footPos[3 * sw + 2]!; }
     // touchdown lead: the foot meets level ground about tdLead before the commanded end; ground falling away under the
     // target (downhill, a step down) meets it later: tdDropK s per m of drop below the stance foot's ground
@@ -844,7 +848,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         planIn.exHold = T.efKeep;
       }
     }
-    planIn.capSteps = BALANCE_B_TUNING.capSteps; planIn.capT = params.minStepDuration; planIn.capMargin = BALANCE_B_TUNING.capMargin;
+    planIn.capSteps = BALANCE_B_TUNING.capSteps; planIn.capT = params.minStepDuration; planIn.capMargin = BALANCE_B_TUNING.capMargin; planIn.capHull = BALANCE_B_TUNING.capHull; planIn.capDS = BALANCE_B_TUNING.capDS; planIn.capCmp = BALANCE_B_TUNING.capCmp;
     planFoothold(planIn, plan);
     if (plan.notCapturable === 1 && BALANCE_B_TUNING.ncAcc > 0 && planIn.Tswing > 0) {
       // not capturable: the one step that lands where it is announced (the accurate swing's reach), not the longest
