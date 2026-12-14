@@ -170,7 +170,8 @@ export const BALANCE_B_TUNING = {
   // covers about 0.27 m by then, measured at lateral push 75); the plan then expects the stagger that follows (0 = off)
   // (round 17: firstDur 0.18, firstLat 1.5: lateral push 75 recovered 0 -> 20 of 20, pass unchanged; firstReach < 1 or firstDur >= 0.2
   // lose it again: 0 of 20)
-  firstDur: 0, firstDurV: 0.9, firstReach: 1, firstLat: 1,
+  // (round 19 default: firstDur 0.18, firstLat 1.5; a stopgap until the swing foot is chosen by load, crossPick)
+  firstDur: 0.18, firstDurV: 0.9, firstReach: 1, firstLat: 1.5,
   // swing foot by load (crossPick 1): in a fast sideways fall (same test as firstDur: |lateral| >= crossPickLat x |forward-backward| COM
   // velocity, speed >= crossPickV m/s, decided at the first plan) the body rotates about the OUTER foot's edge and the inner foot unloads
   // within a frame (measured at lateral push 75: 0.45 then 0.00 m·g); the first recovery step is then taken by the inner foot, crossing in
