@@ -62,6 +62,17 @@ export interface ControlFrame {
    * > 0, sanitised; the world steps with max(backend base, largest request).
    */
   minVelocityIterations?: number;
+  /**
+   * Per PART (rig.partCount = jointCount + 1 floats, part order): multiplier on the friction coefficient of
+   * that part's contacts, default 1 (e.g. the feet at 0.4 during a controlled descent so they can slide back).
+   * Blends like toneScale: scale = scale_below · lerp(1, scale_layer, layerWeight); sanitised to >= 0 (NaN →
+   * no influence); parts outside a layer's region mask get 1. So it is restored as the layer that set it fades
+   * out or stops. The muscle system sets the part's body friction to rigFriction · scale², which with the
+   * physics engine's geometric-mean combine (Jolt: sqrt(f1·f2)) scales the contact coefficient against any
+   * unscaled surface by exactly `scale`. Nothing is sent while every value stays 1. Frames made by the framework
+   * always carry it; optional only so that older hand-made frames still type-check.
+   */
+  readonly frictionScale?: Float32Array;
 }
 
 /**
