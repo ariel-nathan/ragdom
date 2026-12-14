@@ -8,6 +8,7 @@ export { flinch } from './flinch.js';
 export { armsCounterbalance } from './armsCounterbalance.js';
 export { breathe } from './breathe.js';
 export { bodyBalanceB } from './balance2/index.js';
+export * from './injury/index.js';
 
 import type { BehaviourDef } from '../types.js';
 import { holdPose as _holdPose } from './holdPose.js';

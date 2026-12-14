@@ -14,7 +14,8 @@
     "scenarios": "tsx scripts/run-scenarios.ts",
     "phase2:report": "tsx scripts/phase2-report.ts",
     "phase2:compare": "tsx scripts/phase2-compare.ts",
-    "phase2:decide": "tsx scripts/phase2-decide.ts"
+    "phase2:decide": "tsx scripts/phase2-decide.ts",
+    "phase4:report": "tsx scripts/phase4-report.ts"
   },
   "dependencies": {
     "jolt-physics": "1.1.2"

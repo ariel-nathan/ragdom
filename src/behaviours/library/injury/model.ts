@@ -1,0 +1,391 @@
+/**
+ * Injury model: engine-agnostic, deterministic, serialisable physiology of one character. No physics, no
+ * behaviours: wounds, blood volume, pain, stun, consciousness, per-limb capability and the bleed-out stage.
+ * The InjuryDirector (director.ts) feeds it hits and advances it every step; hosts may also use it alone.
+ *
+ * Stage machine (INJURY_STAGES, numeric order = severity):
+ *   healthy → wounded → weakening → sinking → downed → unconscious → dead
+ * The stage is a function of the state, so stages are skipped when the state jumps (an instant kill goes
+ * healthy → dead; a knockout goes to unconscious and comes back), and it goes back down when the host heals,
+ * bandages or a knockout wears off. Each change emits ONE `stageChanged {from, to}`.
+ *   wounded      any open wound
+ *   weakening    blood loss ≥ weakLoss   (ATLS class II, 15 %: anxious, weaker)
+ *   sinking      blood loss ≥ sinkLoss   (class II–III: a controlled, tired descent)
+ *   downed       blood loss ≥ downedLoss (class III, ~30 %: can no longer stand)
+ *   unconscious  consciousness ≤ unconsciousAt (knockout, or class IV blood loss ~40 %)
+ *   dead         blood loss ≥ deathLoss, or an instant kill
+ *
+ * Every number is a parameter (INJURY_DEFAULTS). Times scale with `timeScale` (bleed rates multiply by it).
+ */
+import { HIT_KINDS, KIND_SPECS, LIMB_ARM_L, LIMB_LEG_L, limbOf, ZONE_SPECS, ZONES, type HitKind, type Zone } from './zones.js';
+
+export const INJURY_STAGES = ['healthy', 'wounded', 'weakening', 'sinking', 'downed', 'unconscious', 'dead'] as const;
+export type InjuryStage = (typeof INJURY_STAGES)[number];
+export const STAGE_HEALTHY = 0, STAGE_WOUNDED = 1, STAGE_WEAKENING = 2, STAGE_SINKING = 3, STAGE_DOWNED = 4, STAGE_UNCONSCIOUS = 5, STAGE_DEAD = 6;
+
+export interface InjuryConfig {
+  /** Circulating blood volume (L). 75 kg adult ≈ 70 ml/kg. */
+  bloodVolume: number;
+  /** Multiplier on every bleed rate (games: 5–20 for minute-scale bleed-outs; 1 = physiological order). */
+  timeScale: number;
+  /** Blood-loss fractions of the stages. */
+  weakLoss: number;
+  sinkLoss: number;
+  downedLoss: number;
+  deathLoss: number;
+  /** Consciousness is 1 up to hypoFull blood loss and falls linearly to 0 at hypoZero. */
+  hypoFull: number;
+  hypoZero: number;
+  /** Consciousness at or below which the character is unconscious. */
+  unconsciousAt: number;
+  /** Fraction by which a hand pressing on a wound reduces its bleed. */
+  pressureFactor: number;
+  /** Fraction by which a bandage reduces a bleed. */
+  bandageFactor: number;
+  /** Pain decay time constant (s) and the floor (fraction of the wound's pain) it decays to. */
+  painTau: number;
+  painFloor: number;
+  /** Stun recovery time constant (s). */
+  stunTau: number;
+  /** Knockout duration (s, before the stun starts to wear off). */
+  knockoutTime: number;
+  /** Allow instant kills (zone `lethal` thresholds). */
+  instantKill: boolean;
+  /** Bleed rate (L/s) under which a wound counts as stopped (`bleedStop`). */
+  bleedStopRate: number;
+}
+
+export const INJURY_DEFAULTS: Readonly<InjuryConfig> = Object.freeze({
+  bloodVolume: 5.0,
+  timeScale: 1,
+  weakLoss: 0.15,
+  sinkLoss: 0.25,
+  downedLoss: 0.32,
+  deathLoss: 0.5,
+  hypoFull: 0.25,
+  hypoZero: 0.42,
+  unconsciousAt: 0.1,
+  pressureFactor: 0.6,
+  bandageFactor: 0.9,
+  painTau: 30,
+  painFloor: 0.4,
+  stunTau: 3,
+  knockoutTime: 8,
+  instantKill: true,
+  bleedStopRate: 0.0002,
+});
+
+/** A resolved hit (the director fills part / local / normal from the physics; hosts using the model alone pass them). */
+export interface ResolvedHit {
+  readonly part: string;
+  readonly partIndex: number;
+  /** Surface point in the part's rest axes from its centre of mass (m). */
+  readonly local: readonly [number, number, number];
+  /** Outward surface normal there (part rest axes). */
+  readonly normal: readonly [number, number, number];
+  /** World point and unit travel direction of the hit. */
+  readonly point: readonly [number, number, number];
+  readonly direction: readonly [number, number, number];
+  /** Physical impulse (N·s). */
+  readonly impulse: number;
+  readonly kind: HitKind;
+  /** Severity 0..1 (overrides the impulse-derived one). */
+  readonly damage?: number;
+  /** Force an instant kill / forbid one, regardless of the zone. */
+  readonly lethal?: boolean;
+}
+
+export interface Wound {
+  readonly id: number;
+  readonly time: number;
+  readonly part: string;
+  readonly partIndex: number;
+  readonly zone: Zone;
+  /** +1 left, -1 right, 0 midline. */
+  readonly side: number;
+  readonly kind: HitKind;
+  readonly local: readonly [number, number, number];
+  readonly normal: readonly [number, number, number];
+  readonly impulse: number;
+  readonly severity: number;
+  /** Initial bleed rate (L/s, timeScale included). */
+  readonly bleedRate0: number;
+  /** Current bleed rate (L/s). */
+  bleedRate: number;
+  bloodLost: number;
+  pressure: boolean;
+  bandaged: boolean;
+  /** Limb impaired (LIMB_* or -1; -2 both legs) and the capability lost (0..1). */
+  readonly limb: number;
+  readonly impair: number;
+  bleeding: boolean;
+}
+
+export type InjuryEvent =
+  | { type: 'hit'; time: number; woundId: number; part: string; zone: Zone; side: number; kind: HitKind; impulse: number; severity: number; point: readonly number[]; direction: readonly number[] }
+  | { type: 'wound'; time: number; wound: Readonly<Wound> }
+  | { type: 'limbImpaired'; time: number; limb: 'armL' | 'armR' | 'legL' | 'legR'; capability: number; woundId: number }
+  | { type: 'bleedStart'; time: number; woundId: number; part: string; zone: Zone; rate: number }
+  | { type: 'bleedStop'; time: number; woundId: number; reason: 'clotted' | 'bandaged' | 'healed' }
+  | { type: 'pressure'; time: number; woundId: number; on: boolean }
+  | { type: 'stun'; time: number; level: number; woundId: number }
+  | { type: 'knockout'; time: number; duration: number; woundId: number }
+  | { type: 'stageChanged'; time: number; from: InjuryStage; to: InjuryStage; bloodLoss: number }
+  | { type: 'unconscious'; time: number; cause: 'knockout' | 'bloodLoss' }
+  | { type: 'conscious'; time: number }
+  | { type: 'dead'; time: number; cause: 'instant' | 'bloodLoss'; woundId: number };
+
+export const LIMB_NAMES = ['armL', 'armR', 'legL', 'legR'] as const;
+
+export interface InjurySnapshot {
+  readonly version: 1;
+  readonly config: InjuryConfig;
+  readonly time: number;
+  readonly nextId: number;
+  readonly wounds: readonly Wound[];
+  readonly bloodLost: number;
+  readonly pain: number;
+  readonly painFloorLevel: number;
+  readonly stun: number;
+  readonly knockoutLeft: number;
+  readonly dead: boolean;
+  readonly deathCause: string;
+  readonly stage: number;
+  readonly frozen: boolean;
+}
+
+const clamp01 = (x: number): number => (x < 0 ? 0 : x > 1 ? 1 : x);
+const smooth = (a: number, b: number, x: number): number => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+
+export class InjuryModel {
+  readonly config: InjuryConfig;
+  /** Open wounds, in order of infliction. */
+  readonly wounds: Wound[] = [];
+  /** Events since the last `drain()`. */
+  readonly pending: InjuryEvent[] = [];
+  time = 0;
+  bloodLost = 0;
+  pain = 0;
+  /** Pain level the pain decays to (sum of wound floors). */
+  painFloorLevel = 0;
+  stun = 0;
+  knockoutLeft = 0;
+  dead = false;
+  deathCause = '';
+  stage = STAGE_HEALTHY;
+  /** Host pause: no bleeding, no decay (e.g. a scripted moment). */
+  frozen = false;
+  /** Derived each advance: consciousness 0..1, motor strength 0..1, per-limb capability 0..1 (LIMB_*). */
+  consciousness = 1;
+  strength = 1;
+  readonly limb = new Float64Array(4).fill(1);
+  private nextId = 1;
+  private wasUnconscious = false;
+
+  constructor(config: Partial<InjuryConfig> = {}) {
+    for (const k of Object.keys(config)) if (!(k in INJURY_DEFAULTS)) throw new Error(`InjuryModel: unknown config key '${k}'`);
+    this.config = { ...INJURY_DEFAULTS, ...config };
+  }
+
+  get bloodLoss(): number { return this.bloodLost / this.config.bloodVolume; }
+  get stageName(): InjuryStage { return INJURY_STAGES[this.stage]!; }
+  /** Total current bleed rate (L/s). */
+  get bleedRate(): number { let r = 0; for (const w of this.wounds) r += w.bleedRate; return r; }
+
+  /** Severity 0..1 of a hit (host damage, else impulse / kind reference). */
+  static severityOf(hit: Pick<ResolvedHit, 'impulse' | 'kind' | 'damage'>): number {
+    if (hit.damage !== undefined) return clamp01(hit.damage);
+    return clamp01(hit.impulse / KIND_SPECS[hit.kind].refImpulse);
+  }
+
+  /** Inflict a wound. Returns it; events go to `pending`. A dead character still records wounds (the host draws them) but nothing else changes. */
+  applyHit(hit: ResolvedHit, zone: Zone, side: number): Wound {
+    if (!HIT_KINDS.includes(hit.kind)) throw new Error(`InjuryModel: unknown hit kind '${hit.kind}'`);
+    if (!ZONES.includes(zone)) throw new Error(`InjuryModel: unknown zone '${zone}'`);
+    const c = this.config, z = ZONE_SPECS[zone], k = KIND_SPECS[hit.kind];
+    const sev = InjuryModel.severityOf(hit);
+    const limb = limbOf(zone, side);
+    const rate0 = z.bleed * k.bleed * sev * c.timeScale;
+    const w: Wound = {
+      id: this.nextId++, time: this.time, part: hit.part, partIndex: hit.partIndex, zone, side, kind: hit.kind,
+      local: [hit.local[0], hit.local[1], hit.local[2]], normal: [hit.normal[0], hit.normal[1], hit.normal[2]],
+      impulse: hit.impulse, severity: sev, bleedRate0: rate0, bleedRate: this.dead ? 0 : rate0, bloodLost: 0,
+      pressure: false, bandaged: false, limb, impair: clamp01(z.impair * sev), bleeding: false,
+    };
+    this.wounds.push(w);
+    const t = this.time;
+    this.pending.push({ type: 'hit', time: t, woundId: w.id, part: w.part, zone, side, kind: w.kind, impulse: w.impulse, severity: sev, point: [...hit.point], direction: [...hit.direction] });
+    this.pending.push({ type: 'wound', time: t, wound: { ...w } });
+    if (this.dead) return w;
+    // limb capability
+    if (w.impair > 0 && limb !== -1) {
+      const before = Float64Array.from(this.limb);
+      this.updateLimbs();
+      for (let i = 0; i < 4; i++) if (this.limb[i]! < before[i]! - 1e-9) this.pending.push({ type: 'limbImpaired', time: t, limb: LIMB_NAMES[i]!, capability: this.limb[i]!, woundId: w.id });
+    }
+    if (rate0 > c.bleedStopRate) {
+      w.bleeding = true;
+      this.pending.push({ type: 'bleedStart', time: t, woundId: w.id, part: w.part, zone, rate: rate0 });
+    }
+    // pain
+    this.pain = clamp01(this.pain + z.pain * sev);
+    this.painFloorLevel = clamp01(this.painFloorLevel + z.pain * sev * c.painFloor);
+    // stun / knockout
+    const stunAdd = z.stun * k.stun * sev;
+    if (stunAdd > 0.02) {
+      this.stun = clamp01(this.stun + stunAdd);
+      this.pending.push({ type: 'stun', time: t, level: this.stun, woundId: w.id });
+    }
+    if (sev * k.stun >= z.knockout) {
+      this.knockoutLeft = Math.max(this.knockoutLeft, c.knockoutTime * Math.min(2, sev * k.stun / z.knockout));
+      this.stun = 1;
+      this.pending.push({ type: 'knockout', time: t, duration: this.knockoutLeft, woundId: w.id });
+    }
+    // instant kill
+    const lethal = hit.lethal ?? (c.instantKill && k.penetrating && sev >= z.lethal);
+    if (lethal) this.kill('instant', w.id);
+    this.refresh();
+    return w;
+  }
+
+  /** Advance the physiology by dt seconds. */
+  advance(dt: number): void {
+    this.time += dt;
+    if (this.frozen || this.dead) { this.refresh(); return; }
+    const c = this.config;
+    for (let i = 0; i < this.wounds.length; i++) {
+      const w = this.wounds[i]!;
+      const z = ZONE_SPECS[w.zone];
+      const age = this.time - w.time;
+      let r = w.bleedRate0 * (Number.isFinite(z.clotTau) ? Math.exp(-age / z.clotTau) : 1);
+      if (w.pressure) r *= 1 - c.pressureFactor;
+      if (w.bandaged) r *= 1 - c.bandageFactor;
+      w.bleedRate = r;
+      w.bloodLost += r * dt;
+      this.bloodLost += r * dt;
+      if (w.bleeding && r < c.bleedStopRate) {
+        w.bleeding = false;
+        this.pending.push({ type: 'bleedStop', time: this.time, woundId: w.id, reason: w.bandaged ? 'bandaged' : 'clotted' });
+      } else if (!w.bleeding && r >= c.bleedStopRate * 1.5 && !w.bandaged) {
+        w.bleeding = true;
+        this.pending.push({ type: 'bleedStart', time: this.time, woundId: w.id, part: w.part, zone: w.zone, rate: r });
+      }
+    }
+    // pain decays toward its floor, stun recovers after the knockout time
+    this.pain = this.painFloorLevel + (this.pain - this.painFloorLevel) * Math.exp(-dt / c.painTau);
+    if (this.knockoutLeft > 0) this.knockoutLeft = Math.max(0, this.knockoutLeft - dt);
+    else this.stun *= Math.exp(-dt / c.stunTau);
+    if (this.bloodLoss >= c.deathLoss) this.kill('bloodLoss', -1);
+    this.refresh();
+  }
+
+  /** Hand pressure on a wound (the director sets it from the reach). */
+  setPressure(woundId: number, on: boolean): void {
+    const w = this.wounds.find((x) => x.id === woundId);
+    if (!w || w.pressure === on) return;
+    w.pressure = on;
+    this.pending.push({ type: 'pressure', time: this.time, woundId, on });
+  }
+
+  /** Bandage a wound (bleed × (1 − bandageFactor)); all open wounds when no id is given. */
+  bandage(woundId?: number): void {
+    for (const w of this.wounds) if (woundId === undefined || w.id === woundId) w.bandaged = true;
+  }
+
+  /**
+   * Host heal: remove `blood` litres of loss (transfusion / regeneration), and with `closeWounds` close every
+   * wound (bleeding stops, limbs recover). The stage goes back down accordingly. Does nothing for the dead
+   * unless `revive` is set.
+   */
+  heal(options: { blood?: number; closeWounds?: boolean; revive?: boolean; pain?: boolean } = {}): void {
+    if (this.dead && !options.revive) return;
+    if (options.revive) { this.dead = false; this.deathCause = ''; this.stun = 0; this.knockoutLeft = 0; }
+    if (options.blood) this.bloodLost = Math.max(0, this.bloodLost - options.blood);
+    if (options.closeWounds) {
+      for (const w of this.wounds) if (w.bleeding) this.pending.push({ type: 'bleedStop', time: this.time, woundId: w.id, reason: 'healed' });
+      this.wounds.length = 0;
+      this.painFloorLevel = 0;
+    }
+    if (options.pain) { this.pain = 0; this.painFloorLevel = 0; }
+    this.refresh();
+  }
+
+  /** Events since the last call (the array is reused: copy what you keep). */
+  drain(out: InjuryEvent[]): void {
+    for (const e of this.pending) out.push(e);
+    this.pending.length = 0;
+  }
+
+  snapshot(): InjurySnapshot {
+    return {
+      version: 1, config: { ...this.config }, time: this.time, nextId: this.nextId, wounds: this.wounds.map((w) => ({ ...w })),
+      bloodLost: this.bloodLost, pain: this.pain, painFloorLevel: this.painFloorLevel, stun: this.stun, knockoutLeft: this.knockoutLeft,
+      dead: this.dead, deathCause: this.deathCause, stage: this.stage, frozen: this.frozen,
+    };
+  }
+
+  static restore(s: InjurySnapshot): InjuryModel {
+    if (s.version !== 1) throw new Error(`InjuryModel.restore: unsupported version ${String(s.version)}`);
+    const m = new InjuryModel(s.config);
+    m.time = s.time; m.nextId = s.nextId; m.bloodLost = s.bloodLost; m.pain = s.pain; m.painFloorLevel = s.painFloorLevel;
+    m.stun = s.stun; m.knockoutLeft = s.knockoutLeft; m.dead = s.dead; m.deathCause = s.deathCause; m.stage = s.stage; m.frozen = s.frozen;
+    for (const w of s.wounds) m.wounds.push({ ...w });
+    m.wasUnconscious = m.stage >= STAGE_UNCONSCIOUS;
+    m.updateLimbs();
+    m.derive();
+    return m;
+  }
+
+  // ---- internals ----
+
+  private kill(cause: 'instant' | 'bloodLoss', woundId: number): void {
+    if (this.dead) return;
+    this.dead = true;
+    this.deathCause = cause;
+    for (const w of this.wounds) w.bleedRate = 0;
+    this.pending.push({ type: 'dead', time: this.time, cause, woundId });
+  }
+
+  private updateLimbs(): void {
+    this.limb.fill(1);
+    for (const w of this.wounds) {
+      if (w.limb === -1 || w.impair <= 0) continue;
+      if (w.limb === -2) { this.limb[LIMB_LEG_L] = Math.max(0, this.limb[LIMB_LEG_L]! - 0.5 * w.impair); this.limb[LIMB_LEG_L + 1] = Math.max(0, this.limb[LIMB_LEG_L + 1]! - 0.5 * w.impair); }
+      else this.limb[w.limb] = Math.max(0, this.limb[w.limb]! - w.impair);
+    }
+    void LIMB_ARM_L;
+  }
+
+  private derive(): void {
+    const c = this.config, loss = this.bloodLoss;
+    const hypo = 1 - clamp01((loss - c.hypoFull) / (c.hypoZero - c.hypoFull));
+    this.consciousness = this.dead ? 0 : clamp01(hypo * (1 - this.stun));
+    const weak = smooth(c.weakLoss * 0.5, c.downedLoss, loss);
+    this.strength = this.dead ? 0 : clamp01(Math.sqrt(this.consciousness) * (1 - 0.6 * weak) * (1 - 0.25 * this.pain));
+  }
+
+  private targetStage(): number {
+    const c = this.config, loss = this.bloodLoss;
+    if (this.dead) return STAGE_DEAD;
+    if (this.consciousness <= c.unconsciousAt) return STAGE_UNCONSCIOUS;
+    if (loss >= c.downedLoss) return STAGE_DOWNED;
+    if (loss >= c.sinkLoss) return STAGE_SINKING;
+    if (loss >= c.weakLoss) return STAGE_WEAKENING;
+    return this.wounds.length > 0 ? STAGE_WOUNDED : STAGE_HEALTHY;
+  }
+
+  private refresh(): void {
+    this.derive();
+    const s = this.targetStage();
+    const unc = s >= STAGE_UNCONSCIOUS;
+    if (unc && !this.wasUnconscious && s === STAGE_UNCONSCIOUS) this.pending.push({ type: 'unconscious', time: this.time, cause: this.knockoutLeft > 0 || this.stun > 0.5 ? 'knockout' : 'bloodLoss' });
+    if (!unc && this.wasUnconscious) this.pending.push({ type: 'conscious', time: this.time });
+    this.wasUnconscious = unc;
+    if (s !== this.stage) {
+      const from = INJURY_STAGES[this.stage]!, to = INJURY_STAGES[s]!;
+      // 'dead' is announced before its stage change, the others after (unconscious above)
+      this.pending.push({ type: 'stageChanged', time: this.time, from, to, bloodLoss: this.bloodLoss });
+      this.stage = s;
+    }
+  }
+}

@@ -1,0 +1,70 @@
+/**
+ * InjuryDirector on the real world (Jolt), standing on bodyBalanceB: an unwounded character with a director is
+ * bit-identical to one without; a hit produces the events in order and the hand reaches the wound. The full
+ * part × direction × impulse × kind matrix is `npm run phase4:report`.
+ */
+import { describe, expect, it } from 'vitest';
+import { createWorld } from '../../../src/world/index.js';
+import type { Character, World } from '../../../src/world/types.js';
+import { bodyBalanceB } from '../../../src/behaviours/library/balance2/index.js';
+import { InjuryDirector, type InjuryEvent } from '../../../src/behaviours/library/injury/index.js';
+import { flatTerrain } from '../../../src/harness/scenarios/terrain.js';
+import { holdSpawnPose, spawnOnTerrain } from '../../../src/harness/scenarios/terrainSpawn.js';
+
+async function standing(seed: number): Promise<{ world: World; c: Character }> {
+  const world = await createWorld({ seed });
+  const terrain = flatTerrain(world);
+  const c = spawnOnTerrain(world, terrain, { heading: 0 });
+  c.behaviours.start(bodyBalanceB);
+  holdSpawnPose(c);
+  return { world, c };
+}
+function hashStates(c: Character, h: number): number {
+  const s = c.sensors.states;
+  const u = new Uint32Array(s.buffer, s.byteOffset, s.length);
+  for (let i = 0; i < u.length; i++) h = Math.imul(h ^ u[i]!, 0x01000193) >>> 0;
+  return h;
+}
+
+describe('InjuryDirector (real world)', () => {
+  it('an unwounded character with a director moves exactly as one without', async () => {
+    const run = async (withDirector: boolean): Promise<number> => {
+      const { world, c } = await standing(4);
+      const d = withDirector ? new InjuryDirector(c) : null;
+      let h = 2166136261;
+      for (let k = 0; k < 180; k++) { world.step(); d?.update(); h = hashStates(c, h); }
+      d?.dispose();
+      return h;
+    };
+    expect(await run(true)).toBe(await run(false));
+  }, 60_000);
+
+  it('a chest shot: events in order, the hand goes to the wound and holds it', async () => {
+    const { world, c } = await standing(2);
+    const d = new InjuryDirector(c);
+    for (let k = 0; k < 60; k++) { world.step(); d.update(); }
+    const w = d.applyHit({ part: 'spine_upper', direction: [0, 0, -1], impulse: 10, kind: 'bullet' });
+    expect(w.zone).toBe('chest');
+    const types: string[] = d.events.map((e: InjuryEvent) => e.type);
+    let reachedAt = -1;
+    let minDist = Infinity;
+    const wp = new Float64Array(3);
+    for (let k = 0; k < 180; k++) {
+      world.step(); d.update();
+      for (const e of d.events) types.push(e.type);
+      if (d.heldWound === w.id && reachedAt < 0) reachedAt = k;
+      const p = d.woundWorldPoint(w, wp);
+      const st = c.sensors.states;
+      if (k > 120) for (const hand of ['hand_l', 'hand_r']) { // hand centre to the wound point, in the last second
+        const hi = 13 * c.rig.partIndex(hand);
+        minDist = Math.min(minDist, Math.hypot(st[hi]! - p[0]!, st[hi + 1]! - p[1]!, st[hi + 2]! - p[2]!));
+      }
+    }
+    expect(types.slice(0, 5), types.join(',')).toEqual(['hit', 'wound', 'bleedStart', 'stun', 'stageChanged']);
+    expect(types).toContain('pressure');
+    expect(reachedAt).toBeGreaterThan(0);
+    expect(minDist).toBeLessThan(0.15);
+    expect(d.stage).toBe('wounded');
+    d.dispose();
+  }, 60_000);
+});

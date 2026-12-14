@@ -1,0 +1,258 @@
+/**
+ * Phase 4 scenarios (tag `phase4`): hit reactions, hand to wound, leg wounds, bleed-out stages, knockout,
+ * instant kill, flesh wound. Each run: flat ground, bodyBalanceB with defaults, an InjuryDirector; the hits are
+ * scripted; per-step tracks (joint angles measured from the part states, foot loads, hand-to-wound distance,
+ * injury state, descent speeds, effective tone) and the director's events (marked `inj:<type>`) are recorded and
+ * judged by judge.ts against targets.ts.
+ */
+import { FIXED_DT, STATE_STRIDE } from '../../../core/types.js';
+import type { Vec3 } from '../../../core/types.js';
+import { partPointToWorld, worldDirToPartRest } from '../../../behaviours/bodyFrame.js';
+import { projectToSurface } from '../../../behaviours/bodySurface.js';
+import { handContactPoint } from '../../../behaviours/ik/arm.js';
+import { bodyBalanceB } from '../../../behaviours/library/balance2/index.js';
+import { InjuryDirector, type InjuryConfig, type InjuryEvent } from '../../../behaviours/library/injury/index.js';
+import type { HitKind } from '../../../behaviours/library/injury/zones.js';
+import type { RigInfo } from '../../../rig/types.js';
+import type { Character, World } from '../../../world/types.js';
+import type { AfterStepScenario } from '../../runner.js';
+import type { Recording, ScenarioContext } from '../../types.js';
+import { metaAt0, setMeta } from '../kit.js';
+import { flatTerrain } from '../terrain.js';
+import { holdSpawnPose, spawnOnTerrain } from '../terrainSpawn.js';
+import { BLEED, FLESH, FROM, HIT_TIME, INSTANT, KNOCKOUT, REACT, REACT_IMPULSES, REACT_PARTS, TORSO_OFFSET, travelOf, type From } from './targets.js';
+import { judge } from './judge.js';
+
+export interface HitSpec {
+  readonly t: number;
+  readonly part: string;
+  readonly from: From;
+  readonly impulse: number;
+  readonly kind: HitKind;
+  readonly damage?: number;
+  /** Lateral offset (m) of the entry point from the line of fire through the part centre (toward the character's left of that line). */
+  readonly offset?: number;
+}
+
+export type Phase4Kind = 'react' | 'bleed' | 'knockout' | 'instant' | 'flesh' | 'repeat';
+
+export interface Phase4Spec {
+  readonly name: string;
+  readonly kind: Phase4Kind;
+  readonly description: string;
+  readonly duration: number;
+  readonly hits: readonly HitSpec[];
+  readonly config?: Partial<InjuryConfig>;
+  readonly label?: string;
+}
+
+/** Tracks recorded every step (after the physics step), in this order. */
+export const JOINT_TRACKS = [
+  'lumF', 'lumL', 'lumR', 'thoF', 'thoL', 'thoR', 'neckF', 'neckL', 'kneeL', 'kneeR', 'hipFL', 'hipFR', 'shFL', 'shFR', 'shAL', 'shAR',
+] as const;
+
+const directors = new WeakMap<World, InjuryDirector>();
+/** The director of a world built by a phase 4 scenario (tests, viewers). */
+export function directorOf(world: World): InjuryDirector | undefined { return directors.get(world); }
+
+// ---- measurement helpers --------------------------------------------------------------------------------
+
+const Q = new Float64Array(16);
+/** Rotation vector (rad, rest/anatomical axes) of joint j: conj(A_parent)·A_child, A = q·conj(R0). Into out[0..2]. */
+export function jointRotVec(rig: RigInfo, st: ArrayLike<number>, j: number, out: Float64Array): void {
+  const c = rig.jointChild[j]!, p = rig.partParent[c]!, r0 = rig.partRestRotation;
+  const A = (part: number, o: number): void => {
+    const s = STATE_STRIDE * part, qx = st[s + 3]!, qy = st[s + 4]!, qz = st[s + 5]!, qw = st[s + 6]!;
+    const bx = -r0[4 * part]!, by = -r0[4 * part + 1]!, bz = -r0[4 * part + 2]!, bw = r0[4 * part + 3]!;
+    Q[o] = qw * bx + qx * bw + qy * bz - qz * by; Q[o + 1] = qw * by - qx * bz + qy * bw + qz * bx;
+    Q[o + 2] = qw * bz + qx * by - qy * bx + qz * bw; Q[o + 3] = qw * bw - qx * bx - qy * by - qz * bz;
+  };
+  A(p, 0); A(c, 4);
+  const ax = -Q[0]!, ay = -Q[1]!, az = -Q[2]!, aw = Q[3]!, bx = Q[4]!, by = Q[5]!, bz = Q[6]!, bw = Q[7]!;
+  let x = aw * bx + ax * bw + ay * bz - az * by, y = aw * by - ax * bz + ay * bw + az * bx, z = aw * bz + ax * by - ay * bx + az * bw, w = aw * bw - ax * bx - ay * by - az * bz;
+  if (w < 0) { x = -x; y = -y; z = -z; w = -w; }
+  const s = Math.sqrt(x * x + y * y + z * z);
+  const k = s > 1e-9 ? (2 * Math.atan2(s, w)) / s : 2;
+  out[0] = x * k; out[1] = y * k; out[2] = z * k;
+}
+
+const DEG = 180 / Math.PI;
+const RV = new Float64Array(3);
+function trackJoints(ctx: ScenarioContext): void {
+  const c = ctx.character, rig = c.rig, st = c.sensors.states;
+  const j = (n: string): number => rig.jointIndex(n);
+  jointRotVec(rig, st, j('lumbar'), RV); ctx.track('lumF', RV[0]! * DEG); ctx.track('lumL', -RV[2]! * DEG); ctx.track('lumR', RV[1]! * DEG);
+  jointRotVec(rig, st, j('thoracic'), RV); ctx.track('thoF', RV[0]! * DEG); ctx.track('thoL', -RV[2]! * DEG); ctx.track('thoR', RV[1]! * DEG);
+  jointRotVec(rig, st, j('neck'), RV); ctx.track('neckF', RV[0]! * DEG); ctx.track('neckL', -RV[2]! * DEG);
+  jointRotVec(rig, st, j('knee_l'), RV); ctx.track('kneeL', RV[0]! * DEG);
+  jointRotVec(rig, st, j('knee_r'), RV); ctx.track('kneeR', RV[0]! * DEG);
+  jointRotVec(rig, st, j('hip_l'), RV); ctx.track('hipFL', -RV[0]! * DEG);
+  jointRotVec(rig, st, j('hip_r'), RV); ctx.track('hipFR', -RV[0]! * DEG);
+  jointRotVec(rig, st, j('shoulder_l'), RV); ctx.track('shFL', -RV[0]! * DEG); ctx.track('shAL', RV[2]! * DEG);
+  jointRotVec(rig, st, j('shoulder_r'), RV); ctx.track('shFR', -RV[0]! * DEG); ctx.track('shAR', -RV[2]! * DEG);
+}
+
+function partSpeed(st: ArrayLike<number>, p: number): number {
+  const s = STATE_STRIDE * p;
+  return Math.hypot(st[s + 7]!, st[s + 8]!, st[s + 9]!);
+}
+
+/** Flat payload of an injury event for the recording. */
+function flat(e: InjuryEvent): Record<string, number | string | boolean> {
+  const out: Record<string, number | string | boolean> = {};
+  for (const [k, v] of Object.entries(e)) {
+    if (k === 'type') continue;
+    if (typeof v === 'number' || typeof v === 'string' || typeof v === 'boolean') out[k] = v;
+    else if (Array.isArray(v)) v.forEach((x, i) => { if (typeof x === 'number') out[`${k}${i}`] = x; });
+    else if (v && typeof v === 'object') for (const [k2, v2] of Object.entries(v)) if (typeof v2 === 'number' || typeof v2 === 'string' || typeof v2 === 'boolean') out[`${k}.${k2}`] = v2;
+  }
+  return out;
+}
+
+/** World entry point of a scripted hit: the surface point facing the hit, shifted `offset` across the line of fire. */
+function entryPoint(c: Character, part: number, d: Vec3, offset: number): Vec3 {
+  const rig = c.rig, st = c.sensors.states;
+  // front / back shots: shifted toward the character's left (+X); side shots: toward its front (+Z)
+  const side = Math.abs(d[0]) > 0.5;
+  const lx = side ? 0 : 1, lz = side ? 1 : 0;
+  const wd = new Float64Array([-d[0] + (offset / 0.12) * lx, 0, -d[2] + (offset / 0.12) * lz]);
+  const loc = new Float64Array(3), sp = new Float64Array(3), n = new Float64Array(3), w = new Float64Array(3);
+  worldDirToPartRest(rig, st, part, wd, loc);
+  projectToSurface(rig, part, loc, sp, n);
+  partPointToWorld(rig, st, part, sp, w);
+  return [w[0]!, w[1]!, w[2]!];
+}
+
+// ---- scenario factory -----------------------------------------------------------------------------------
+
+export function makePhase4(spec: Phase4Spec): AfterStepScenario {
+  const hitSteps = spec.hits.map((h) => Math.round(h.t / FIXED_DT));
+  const HW = new Float64Array(3), HP = new Float64Array(3);
+  const meta = {
+    p4kind: spec.kind, label: spec.label ?? '', hits: JSON.stringify(spec.hits), config: JSON.stringify(spec.config ?? {}),
+  };
+  return {
+    name: spec.name,
+    description: spec.description,
+    tags: ['phase4', spec.kind],
+    duration: spec.duration,
+    setup(world) {
+      const terrain = flatTerrain(world);
+      const c = spawnOnTerrain(world, terrain, { heading: 0 });
+      c.behaviours.start(bodyBalanceB);
+      holdSpawnPose(c);
+      directors.set(world, new InjuryDirector(c, { config: spec.config ?? {} }));
+    },
+    onStep(ctx) {
+      if (ctx.step === 0) metaAt0(meta)(ctx);
+      const dir = directors.get(ctx.world)!;
+      for (let i = 0; i < spec.hits.length; i++) {
+        if (ctx.step !== hitSteps[i]) continue;
+        const h = spec.hits[i]!, c = ctx.character, part = c.rig.partIndex(h.part);
+        const d = travelOf(h.from);
+        const point = entryPoint(c, part, d, h.offset ?? 0);
+        const w = dir.applyHit({ part: h.part, point, direction: d, impulse: h.impulse, kind: h.kind, ...(h.damage !== undefined ? { damage: h.damage } : {}) });
+        ctx.mark('p4hit', { index: i, part: h.part, from: h.from, impulse: h.impulse, kind: h.kind, zone: w.zone, side: w.side, x: point[0], y: point[1], z: point[2], dx: d[0], dz: d[2] });
+        if (i === 0) setMeta(ctx, { hitStep: ctx.step, zone: w.zone, side: w.side });
+        // the hit's own events are drained by the next update: mark them then
+      }
+    },
+    onAfterStep(ctx) {
+      const dir = directors.get(ctx.world)!;
+      dir.update(FIXED_DT);
+      for (const e of dir.events) ctx.mark(`inj:${e.type}`, flat(e));
+      const c = ctx.character, rig = c.rig, st = c.sensors.states;
+      trackJoints(ctx);
+      ctx.track('loadL', c.sensors.footL.load); ctx.track('loadR', c.sensors.footR.load);
+      ctx.track('contactL', c.sensors.footL.contact ? 1 : 0); ctx.track('contactR', c.sensors.footR.contact ? 1 : 0);
+      const held = dir.heldWound;
+      const w = held >= 0 ? dir.wounds.find((x) => x.id === held) : undefined;
+      if (w && dir.heldHand !== '') {
+        dir.woundWorldPoint(w, HW);
+        const side = dir.heldHand === 'right' ? 'right' : dir.heldHand === 'left' ? 'left' : null;
+        if (side) {
+          handContactPoint(rig, side, st, 0, HP);
+          ctx.track('handWound', Math.hypot(HP[0]! - HW[0]!, HP[1]! - HW[1]!, HP[2]! - HW[2]!));
+        } else {
+          // 'auto': the nearer hand
+          handContactPoint(rig, 'left', st, 0, HP);
+          const a = Math.hypot(HP[0]! - HW[0]!, HP[1]! - HW[1]!, HP[2]! - HW[2]!);
+          handContactPoint(rig, 'right', st, 0, HP);
+          ctx.track('handWound', Math.min(a, Math.hypot(HP[0]! - HW[0]!, HP[1]! - HW[1]!, HP[2]! - HW[2]!)));
+        }
+      } else ctx.track('handWound', Number.NaN);
+      const m = dir.model;
+      ctx.track('stage', m.stage); ctx.track('consc', m.consciousness); ctx.track('loss', m.bloodLoss); ctx.track('strength', m.strength);
+      ctx.track('pelvisY', st[STATE_STRIDE * rig.pelvis + 1]!); ctx.track('headY', st[STATE_STRIDE * rig.head + 1]!);
+      ctx.track('pelvisSpd', partSpeed(st, rig.pelvis)); ctx.track('headSpd', partSpeed(st, rig.head));
+      ctx.track('comX', c.sensors.com[0]!); ctx.track('comZ', c.sensors.com[2]!);
+      const sp = STATE_STRIDE * rig.partIndex(spec.hits[0]!.part);
+      ctx.track('struckX', st[sp]!); ctx.track('struckZ', st[sp + 2]!);
+      let tone = 0;
+      const cf = c.control;
+      for (let j = 0; j < rig.jointCount; j++) { const t = cf.tone[j]! * cf.toneScale[j]!; if (t > tone) tone = t; }
+      ctx.track('maxTone', tone);
+      let ms = 0;
+      for (let p = 0; p < rig.partCount; p++) { const v = partSpeed(st, p); if (v > ms) ms = v; }
+      ctx.track('bodySpeed', ms);
+    },
+    evaluate(rec: Recording) {
+      return judge(rec, spec);
+    },
+  };
+}
+
+// ---- the suite ------------------------------------------------------------------------------------------
+
+export function buildPhase4Specs(): Phase4Spec[] {
+  const out: Phase4Spec[] = [];
+  for (const p of REACT_PARTS) for (const from of FROM) for (const J of REACT_IMPULSES) {
+    const torso = p.part.startsWith('spine');
+    out.push({
+      name: `p4-react-${p.label}-${from}-${J}`, kind: 'react', label: p.label,
+      description: `${J} N·s ${p.kind} on ${p.part} from the ${from}${torso ? ` (${TORSO_OFFSET * 100} cm off centre)` : ''} at ${HIT_TIME} s: reaction direction and signature, hand to wound, leg load, events.`,
+      duration: HIT_TIME + REACT.after,
+      hits: [{ t: HIT_TIME, part: p.part, from, impulse: J, kind: p.kind, ...(torso ? { offset: TORSO_OFFSET } : {}) }],
+    });
+  }
+  for (const kind of ['blunt', 'blade', 'blast'] as const) {
+    out.push({
+      name: `p4-react-chest-front-25-${kind}`, kind: 'react', label: 'chest',
+      description: `25 N·s ${kind} on the chest from the front, damage 0.5: the kind scales the reaction.`,
+      duration: HIT_TIME + REACT.after, hits: [{ t: HIT_TIME, part: 'spine_upper', from: 'front', impulse: 25, kind, damage: 0.5, offset: TORSO_OFFSET }],
+    });
+  }
+  out.push({
+    name: 'p4-repeat-chest', kind: 'repeat', label: 'chest',
+    description: 'Three 10 N·s bullets on the chest 0.25 s apart: the reaction accumulates (no reset).',
+    duration: HIT_TIME + REACT.after,
+    hits: [0, 0.25, 0.5].map((dt) => ({ t: HIT_TIME + dt, part: 'spine_upper', from: 'front' as const, impulse: 10, kind: 'bullet' as const, offset: TORSO_OFFSET })),
+  });
+  out.push({
+    name: 'p4-bleed-thigh', kind: 'bleed', label: 'thigh',
+    description: `Femoral-type thigh wound (damage ${BLEED.damage}, timeScale ${BLEED.timeScale}, pressure off): stages on the analytic timeline, slow descent, passive at the end.`,
+    duration: HIT_TIME + BLEED.after,
+    config: { timeScale: BLEED.timeScale, pressureFactor: 0 },
+    hits: [{ t: HIT_TIME, part: BLEED.part, from: 'front', impulse: BLEED.impulse, kind: 'bullet', damage: BLEED.damage }],
+  });
+  out.push({
+    name: 'p4-knockout-head', kind: 'knockout', label: 'head',
+    description: `${KNOCKOUT.impulse} N·s blunt on the head from the front: unconscious from the hit step, neck yields, goes passive.`,
+    duration: HIT_TIME + KNOCKOUT.after, hits: [{ t: HIT_TIME, part: 'head', from: 'front', impulse: KNOCKOUT.impulse, kind: 'blunt' }],
+  });
+  out.push({
+    name: 'p4-instant-head', kind: 'instant', label: 'head',
+    description: `${INSTANT.impulse} N·s bullet to the head: dead at once, passive.`,
+    duration: HIT_TIME + INSTANT.after, hits: [{ t: HIT_TIME, part: 'head', from: 'front', impulse: INSTANT.impulse, kind: 'bullet' }],
+  });
+  out.push({
+    name: 'p4-flesh-hand', kind: 'flesh', label: 'hand',
+    description: `${FLESH.impulse} N·s bullet through the left hand (timeScale ${FLESH.timeScale}): never past 'wounded'.`,
+    duration: HIT_TIME + FLESH.after, config: { timeScale: FLESH.timeScale },
+    hits: [{ t: HIT_TIME, part: FLESH.part, from: 'front', impulse: FLESH.impulse, kind: 'bullet' }],
+  });
+  return out;
+}
+
+export const PHASE4_SPECS: readonly Phase4Spec[] = buildPhase4Specs();
+export const PHASE4_SCENARIOS: readonly AfterStepScenario[] = PHASE4_SPECS.map(makePhase4);
