@@ -25,6 +25,13 @@ const MARKER_LIFETIME_MS = 1200;
 /** Static boxes with a horizontal half-extent above this are drawn as a ground plane. */
 const GROUND_PLANE_THRESHOLD = 20;
 
+/** An extra drawing layer fed the same body list and frames as the View (e.g. sandbox/src/skin). */
+export interface ViewLayer {
+  setBodies(bodies: readonly ViewBody[]): void;
+  update(frame: Float32Array): void;
+  dispose(): void;
+}
+
 export interface PickResult {
   bodyId: number;
   point: THREE.Vector3;
@@ -128,6 +135,8 @@ export class View {
   private readonly staticItems: THREE.Object3D[] = [];
   private readonly markers: Marker[] = [];
   private readonly sun = new THREE.DirectionalLight(0xffffff, 2.2);
+  private readonly layers: ViewLayer[] = [];
+  private characterShapesVisible = true;
 
   private readonly raycaster = new THREE.Raycaster();
   private readonly ndc = new THREE.Vector2();
@@ -191,6 +200,18 @@ export class View {
     cam.updateProjectionMatrix();
     this.sun.target.position.set(0.8 * maxChar, 0, 0);
     this.sun.position.set(0.8 * maxChar + 4, 8, 5);
+    for (const l of this.layers) l.setBodies(bodies);
+  }
+
+  /** Add a drawing layer (fed every setBodies/update; disposed with the View). */
+  addLayer(layer: ViewLayer): void {
+    this.layers.push(layer);
+  }
+
+  /** Show or hide the character shape meshes (they still move and stay pickable). */
+  setCharacterShapesVisible(on: boolean): void {
+    this.characterShapesVisible = on;
+    for (const m of this.meshes) if (m && m.userData.role === 'character') m.visible = on;
   }
 
   private buildMesh(body: ViewBody): THREE.Mesh {
@@ -223,6 +244,8 @@ export class View {
     mesh.receiveShadow = true;
     mesh.matrixAutoUpdate = true;
     mesh.userData.bodyId = body.id;
+    mesh.userData.role = body.role;
+    if (body.role === 'character') mesh.visible = this.characterShapesVisible;
     return mesh;
   }
 
@@ -249,6 +272,7 @@ export class View {
       mesh.position.set(x, frame[o + 1]!, frame[o + 2]!);
       mesh.quaternion.set(frame[o + 3]!, frame[o + 4]!, frame[o + 5]!, frame[o + 6]!);
     }
+    for (const l of this.layers) l.update(frame);
     this.expireMarkers(performance.now());
   }
 
@@ -356,6 +380,8 @@ export class View {
     window.removeEventListener('resize', this.resizeHandler);
     for (const m of this.markers) this.disposeMarker(m);
     this.markers.length = 0;
+    for (const l of this.layers) l.dispose();
+    this.layers.length = 0;
     this.clearBodies();
     for (const item of this.staticItems) {
       this.scene.remove(item);

@@ -67,16 +67,22 @@ export const SPIN: FallPoseSpec = SYM({
  * down (counterweight, then toward the floor). The COM-over-feet feedback adds to the hip flexion and ankle dorsiflexion.
  */
 export const DESCEND_CROUCH: FallPoseSpec = SYM({
-  lumbar: [20], thoracic: [15], neck: [-15], head: [-5],
-  clavicle_: [0, 10], shoulder_: [80, 10, 0], elbow_: [20], wrist_: [0],
-  hip_: [95, 5], knee_: [100], ankle_: [22],
+  lumbar: [30], thoracic: [25], neck: [-35], head: [-10],
+  clavicle_: [0, 10], shoulder_: [90, 10, 0], elbow_: [5], wrist_: [0],
+  hip_: [100, 5], knee_: [35], ankle_: [8],
 });
 
 /** Voluntary descent, stage 2: hands and knees (the hands go to the floor ahead of the feet, the knees down behind them). */
+/** Voluntary descent, stage 2a: deep squat, trunk forward, arms down to the floor ahead of the feet (heels down). */
+export const DESCEND_REACH: FallPoseSpec = SYM({
+  lumbar: [30], thoracic: [25], neck: [-35], head: [-10],
+  clavicle_: [0, 10], shoulder_: [90, 10, 0], elbow_: [5], wrist_: [0],
+  hip_: [120, 5], knee_: [125], ankle_: [25],
+});
 export const DESCEND_QUAD: FallPoseSpec = SYM({
-  lumbar: [5], thoracic: [5], neck: [-30], head: [-10],
-  clavicle_: [0, 10], shoulder_: [85, 10, 0], elbow_: [10], wrist_: [0],
-  hip_: [85, 5], knee_: [95], ankle_: [-30],
+  lumbar: [20], thoracic: [20], neck: [-30], head: [-10],
+  clavicle_: [0, 10], shoulder_: [90, 10, 0], elbow_: [5], wrist_: [0],
+  hip_: [95, 5], knee_: [100], ankle_: [-30],
 });
 
 /** Lying face down: arms bent beside the head, legs nearly straight, feet relaxed into plantarflexion. */

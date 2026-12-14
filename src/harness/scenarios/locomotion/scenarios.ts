@@ -127,6 +127,11 @@ export interface LocoRun {
    *  touchdown (m, m/s); swHipSat: fraction of the swing with the swing hip drive saturated; latMargin: capture point
    *  inward of the stance foot centre at the lift-off that started this swing (m, + toward the swing side); reach:
    *  maxStepLength minus the planned step's fore-aft length at that lift-off (m). */
+  /** Peak torque (N·m, from 3 s until 0.5 s before a fall or the end) per joint kind (hip / knee / ankle, either side):
+   *  ffReq = the locomotion feed-forward as requested before its clamp; applied = the PD drive torque read back. */
+  readonly peakTorque: { ffReq: { hip: number; knee: number; ankle: number }; applied: { hip: number; knee: number; ankle: number } };
+  /** Torque limits used (N·m) per joint kind (the rig's unless overridden for a measurement). */
+  readonly torqueLimits: { hip: number; knee: number; ankle: number };
   readonly footsteps: { t: number; foot: 'l' | 'r'; x: number; z: number; predErr: number; tdVh: number; tdVy: number;
     sw80p: number; sw80v: number; sw90p: number; sw90v: number; sw100p: number; sw100v: number; swHipSat: number; latMargin: number; reach: number }[];
   readonly modes: { t: number; mode: string }[];
@@ -134,7 +139,7 @@ export interface LocoRun {
   readonly hash: string;
   readonly msPerStep: number;
 }
-export const COLS = 31;
+export const COLS = 32;
 
 /** Small seed-dependent push at t = 0.5 s so seeds differ (the simulation itself is deterministic). */
 function seedPush(seed: number): Vec3 {
@@ -143,10 +148,23 @@ function seedPush(seed: number): Vec3 {
   return [r() * 6, 0, r() * 6];
 }
 
-export async function runLocomotion(spec: LocoSpec, seed: number, params?: Partial<LocomotionParams>): Promise<LocoRun> {
+/** MEASUREMENT ONLY (never a tuning): per-run override of the rig's torque limits by joint kind (N·m), applied to
+ *  both legs after spawn (the PD drives and the locomotion feed-forward read rig.jointMaxTorque each step; the passive
+ *  friction and end-range stops keep the stock values). Also from env LOCO_TORQUE='{"ankle":150}'. */
+export interface TorqueOverride { readonly hip?: number; readonly knee?: number; readonly ankle?: number }
+
+export async function runLocomotion(spec: LocoSpec, seed: number, params?: Partial<LocomotionParams>, torque?: TorqueOverride): Promise<LocoRun> {
   const world = await createWorld({ seed });
   const terrain = flatTerrain(world);
   const c = spawnOnTerrain(world, terrain, { heading: 0 });
+  const envT = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env.LOCO_TORQUE;
+  const tov: TorqueOverride = torque ?? (envT ? JSON.parse(envT) as TorqueOverride : {});
+  const kinds = ['hip', 'knee', 'ankle'] as const;
+  const kindJ = kinds.map((k) => [c.rig.jointIndex(`${k}_l`), c.rig.jointIndex(`${k}_r`)] as const);
+  for (let q = 0; q < 3; q++) { const v = tov[kinds[q]!]; if (v !== undefined) for (const j of kindJ[q]!) (c.rig.jointMaxTorque as Float32Array)[j] = v; }
+  const torqueLimits = { hip: c.rig.jointMaxTorque[kindJ[0]![0]]!, knee: c.rig.jointMaxTorque[kindJ[1]![0]]!, ankle: c.rig.jointMaxTorque[kindJ[2]![0]]! };
+  const peakFF = [0, 0, 0], peakAp = [0, 0, 0];
+  const peakBuf = new Float64Array(Math.round(spec.duration * 60 + 2) * 7); let pb = 0; // per step: t, (ff, applied)×3 (to cut the last 0.5 s before a fall)
   const merged = { ...(spec.params ?? {}), ...(params ?? {}) };
   // with an arms layer: the viewer's order (the host starts bodyBalanceB and the arms, then the controller adopts the
   // running balance layer); without: the controller starts bodyBalanceB itself
@@ -215,6 +233,19 @@ export async function runLocomotion(spec: LocoSpec, seed: number, params?: Parti
     data[o + 14] = s.footR.position[0]!; data[o + 15] = s.footR.position[2]!;
     data[o + 16] = cc.loco ? 1 : 0; data[o + 17] = cc.state.mode === 'fallen' ? 1 : 0;
     data[o + 18] = cc.loco ? cc.loco.debug.phase : -1;
+    data[o + 31] = cc.state.assist;
+    if (t >= 3) {
+      const d = cc.loco?.debug, have = c.readJointTorques ? c.readJointTorques(jt) : false;
+      peakBuf[pb++] = t;
+      for (let q = 0; q < 3; q++) {
+        let f = 0, a = 0;
+        for (const j of kindJ[q]!) {
+          if (d) f = Math.max(f, d.ffRatio[j]! * c.rig.jointMaxTorque[j]! * 0.85);
+          if (have) a = Math.max(a, Math.hypot(jt[4 * j]!, jt[4 * j + 1]!, jt[4 * j + 2]!));
+        }
+        peakBuf[pb++] = f; peakBuf[pb++] = a;
+      }
+    }
     if (c.readJointTorques && c.readJointTorques(jt)) { data[o + 19] = jt[4 * aL + 3]!; data[o + 20] = jt[4 * aR + 3]!; data[o + 21] = jt[4 * hL + 3]!; data[o + 22] = jt[4 * hR + 3]!; }
     data[o + 23] = s.tilt * (s.tiltDirection[0]! * Math.sin(cc.state.heading) + s.tiltDirection[2]! * Math.cos(cc.state.heading));
     // contact-point slip of each foot: velocity of its lowest sole corner (v + ω × r), horizontal, while supporting
@@ -238,5 +269,12 @@ export async function runLocomotion(spec: LocoSpec, seed: number, params?: Parti
   }
   const msPerStep = (performance.now() - w0) / n;
   world.dispose();
-  return { scenario: spec.name, seed, dt, n, data, footsteps, modes, gaits, hash: h.toString(16).padStart(8, '0'), msPerStep };
+  let fellT = Infinity;
+  for (let i = 0; i < n; i++) if (data[i * COLS + 17]! > 0 || data[i * COLS + 7]! < 0.6) { fellT = data[i * COLS]!; break; }
+  for (let i = 0; i < pb; i += 7) {
+    if (peakBuf[i]! > fellT - 0.5) break;
+    for (let q = 0; q < 3; q++) { peakFF[q] = Math.max(peakFF[q]!, peakBuf[i + 1 + 2 * q]!); peakAp[q] = Math.max(peakAp[q]!, peakBuf[i + 2 + 2 * q]!); }
+  }
+  const peakTorque = { ffReq: { hip: peakFF[0]!, knee: peakFF[1]!, ankle: peakFF[2]! }, applied: { hip: peakAp[0]!, knee: peakAp[1]!, ankle: peakAp[2]! } };
+  return { peakTorque, torqueLimits, scenario: spec.name, seed, dt, n, data, footsteps, modes, gaits, hash: h.toString(16).padStart(8, '0'), msPerStep };
 }
