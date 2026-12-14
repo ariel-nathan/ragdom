@@ -119,6 +119,9 @@ interface WoundSpec {
   readonly again?: readonly number[];
 }
 
+/** Run length (s) of the voluntary-descent scenarios (the staged routes take ~10 s to reach rest). */
+const DESCENT_DURATION = 14;
+
 /** Time (s) of the wounded-leg shot (both feet in stance, quiet standing). */
 export const WOUND_TIME = 1;
 const directors = new WeakMap<World, InjuryDirector>();
@@ -287,12 +290,13 @@ export function fallSpecs(): Spec[] {
     pushes: [{ part: 'spine_upper', impulse: [0, 40, 120] }, { part: 'pelvis', impulse: [0, 40, 80] }] });
   // collapse: legs give way from quiet standing (no push); the fall layer starts directly
   out.push({ family: 'collapse', variant: 'standing', description: 'Collapse from quiet standing (no push): the fall layer starts directly.', direct: true, pushes: [] });
-  // voluntary descent (injury director: sinking -> downed): strength 1 and a weak 0.4, from quiet standing
-  out.push({ family: 'collapse', variant: 'descend', description: 'Voluntary slow descent from standing (startDescent, strength 1).', direct: true, pushes: [], fall: { start: 'descend' } });
+  // voluntary descent (injury director: sinking -> downed). DESCENT_DURATION: long enough for the staged routes (wait,
+  // crouch, hands / sit, hold, lie down, rest) to end inside the run, so the judge sees the end: strength 1 and a weak 0.4, from quiet standing
+  out.push({ family: 'collapse', variant: 'descend', description: 'Voluntary slow descent from standing (startDescent, strength 1).', direct: true, pushes: [], duration: DESCENT_DURATION, fall: { start: 'descend' } });
   // the judged descent: balance sinks to its half squat (sink 1 at 0.5 s, ~2 s ramp), then startDescent takes it down
-  out.push({ family: 'descend', variant: 'sink', description: 'bodyBalanceB sink 1 (from 0.5 s), then startDescent at 3.5 s (strength 1).', direct: true, pushes: [], sinkThen: 3.5, duration: DURATION + 2.5, fall: { start: 'descend' } });
-  out.push({ family: 'descend', variant: 'sink-weak', description: 'bodyBalanceB sink 1 (from 0.5 s), then startDescent at 3.5 s (strength 0.5).', direct: true, pushes: [], sinkThen: 3.5, duration: DURATION + 2.5, fall: { start: 'descend', strength: 0.5 } });
-  out.push({ family: 'collapse', variant: 'descend-weak', description: 'Voluntary slow descent from standing, strength 0.4.', direct: true, pushes: [], fall: { start: 'descend', strength: 0.4 } });
+  out.push({ family: 'descend', variant: 'sink', description: 'bodyBalanceB sink 1 (from 0.5 s), then startDescent at 3.5 s (strength 1).', direct: true, pushes: [], sinkThen: 3.5, duration: DESCENT_DURATION + 3.5, fall: { start: 'descend' } });
+  out.push({ family: 'descend', variant: 'sink-weak', description: 'bodyBalanceB sink 1 (from 0.5 s), then startDescent at 3.5 s (strength 0.5).', direct: true, pushes: [], sinkThen: 3.5, duration: DESCENT_DURATION + 3.5, fall: { start: 'descend', strength: 0.5 } });
+  out.push({ family: 'collapse', variant: 'descend-weak', description: 'Voluntary slow descent from standing, strength 0.4.', direct: true, pushes: [], duration: DESCENT_DURATION, fall: { start: 'descend', strength: 0.4 } });
   for (const side of ['l', 'r'] as const) {
     const L = side === 'l' ? 'left' : 'right';
     out.push({ family: 'wounded', variant: `shin-${side}`, description: `Bullet (12 N·s, front) through the ${L} shin at ${WOUND_TIME} s in stance; the leg buckles, fall at balanceLost with injuredLeg${side.toUpperCase()}.`, pushes: [], wound: { part: `shin_${side}`, local: [0, -0.05, 0.06], impulse: 12, damage: 1 } });

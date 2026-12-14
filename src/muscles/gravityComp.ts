@@ -35,6 +35,9 @@
  *   - clamped to torqueFraction · jointMaxTorque · torqueScale (strength and injury capability come in through
  *     torqueScale); with shareLimit the motor's own limit is lowered by what the feed-forward uses, so spring plus
  *     feed-forward never exceed the joint's peak torque (rig limits unchanged);
+ *   - multiplied by the frame's per-joint gravityScale (ControlFrame.gravityScale, default 1: a layer sets 0 where
+ *     gravity is meant to act, e.g. a controlled descent), and limited to the joints of the `regions` / `joints`
+ *     mask when one is given (e.g. ['arm']);
  *   - skipped where a behaviour already does its own feed-forward: a joint whose child part receives a torque assist
  *     in the frame is left to that behaviour (bodyBalanceB, the old balancer and the walking layer emit their
  *     virtual-force and gravity torques as such pairs; nothing else in the library writes torque assists), so the two
@@ -63,6 +66,12 @@ export interface GravityCompensationOptions {
   readonly supportTau?: number;
   /** Leave joints whose child part gets a behaviour torque assist to that behaviour. Default true. */
   readonly yieldToBehaviours?: boolean;
+  /**
+   * Joint mask: only joints whose rig region starts with one of these (e.g. ['arm']: clavicles, shoulders, elbows,
+   * wrists) or whose name is listed in `joints` are compensated. Both unset: every joint.
+   */
+  readonly regions?: readonly string[];
+  readonly joints?: readonly string[];
 }
 
 export interface GravityCompensation {
@@ -89,6 +98,14 @@ export function createGravityCompensation(backend: PhysicsBackend, rig: RigInfo,
   const tau = Math.max(0, o.supportTau ?? 0.05);
   const yieldB = o.yieldToBehaviours ?? true;
   const M = rig.totalMass, Mg = M * GRAVITY;
+  // joint mask (regions by prefix, joints by name; neither given → all)
+  const mask = new Uint8Array(J);
+  for (let j = 0; j < J; j++) {
+    const none = o.regions === undefined && o.joints === undefined;
+    const byRegion = o.regions !== undefined && o.regions.some((r) => rig.jointRegion[j]!.startsWith(r));
+    const byName = o.joints !== undefined && o.joints.includes(rig.jointNames[j]!);
+    mask[j] = none || byRegion || byName ? 1 : 0;
+  }
 
   // joint anchor and hinge axis in the child's body frame
   const anchorLocal = new Float64Array(J * 3);
@@ -191,18 +208,22 @@ export function createGravityCompensation(backend: PhysicsBackend, rig: RigInfo,
           if (p >= 0 && p < P) claimed[p] = 1;
         }
       }
-      // 6. per joint torque, scaled, projected, clamped; paired onto the parts
+      // 6. per joint torque, scaled (tone, frame.gravityScale), projected, clamped; paired onto the parts
       partT.fill(0);
+      const gsc = frame.gravityScale;
       for (let j = 0; j < J; j++) {
         const c = rig.jointChild[j]!;
         const j3 = 3 * j;
         torque[j3] = 0; torque[j3 + 1] = 0; torque[j3 + 2] = 0; magnitude[j] = 0;
-        if (claimed[c] === 1) continue;
+        if (mask[j] === 0 || claimed[c] === 1) continue;
+        let fs = gsc === undefined ? 1 : gsc[j]!;
+        if (!(fs > 0)) continue; // 0, negative or NaN: off for this joint
         let tone = frame.tone[j]! * frame.toneScale[j]!;
         if (!(tone > 0)) tone = 0;
         if (tone > TONE_MAX) tone = TONE_MAX;
         if (tone < minTone) continue;
-        const g = scale * (tone < toneFull ? tone / toneFull : 1);
+        if (fs > 4) fs = 4;
+        const g = scale * fs * (tone < toneFull ? tone / toneFull : 1);
         // joint centre (world) from the child's pose
         const b = c * S;
         const qx = st[b + 3]!, qy = st[b + 4]!, qz = st[b + 5]!, qw = st[b + 6]!;

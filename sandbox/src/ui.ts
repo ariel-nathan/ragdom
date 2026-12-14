@@ -20,7 +20,7 @@ function el<T extends HTMLElement>(id: string): T {
 }
 
 const STORE_KEY = 'sinew.playground';
-interface Stored { arms?: string; falls?: string; walking?: boolean; dev?: boolean; overlays?: Partial<OverlayFlags & { steps: boolean }>; pushed?: boolean }
+interface Stored { arms?: string; falls?: string; walking?: boolean; tire?: boolean; dev?: boolean; overlays?: Partial<OverlayFlags & { steps: boolean }>; pushed?: boolean }
 function load(): Stored {
   try { return JSON.parse(localStorage.getItem(STORE_KEY) ?? '{}') as Stored; } catch { return {}; }
 }
@@ -55,6 +55,7 @@ export interface UiHandlers {
   onArms(choice: string): void;
   onFalls(choice: string): void;
   onWalking(on: boolean): void;
+  onTire(on: boolean): void;
   onWalk(speed: number): void;
 }
 
@@ -203,6 +204,8 @@ export class Ui {
     arms.addEventListener('change', () => { save({ arms: arms.value }); handlers.onArms(arms.value); arms.blur(); });
     const walkChk = el<HTMLInputElement>('chk-walking');
     walkChk.addEventListener('change', () => { save({ walking: walkChk.checked }); handlers.onWalking(walkChk.checked); walkChk.blur(); });
+    const tireChk = el<HTMLInputElement>('chk-tire');
+    tireChk.addEventListener('change', () => { save({ tire: tireChk.checked }); handlers.onTire(tireChk.checked); tireChk.blur(); });
     this.walkBtns = Array.from(el('walk').querySelectorAll('button'));
     for (const b of this.walkBtns) b.addEventListener('click', () => { const v = Number(b.dataset.walk); if (v > 0) this.walkSpeed = v; handlers.onWalk(v); b.blur(); });
     const falls = el<HTMLSelectElement>('sel-falls');
@@ -240,6 +243,18 @@ export class Ui {
     el<HTMLInputElement>('chk-walking').checked = on;
     el('walk').hidden = !on;
     el('walk-sep').hidden = !on;
+  }
+
+  /** "Tire in long staggers" remembered from the last visit. */
+  get storedTire(): boolean {
+    return load().tire === true;
+  }
+
+  /** Tick the switch; `available` false (balance not B) greys it out. */
+  setTire(on: boolean, available: boolean): void {
+    const c = el<HTMLInputElement>('chk-tire');
+    c.checked = on;
+    c.disabled = !available;
   }
 
   /** Highlight the commanded speed (0 = Stand). */
@@ -344,9 +359,9 @@ export class Ui {
     if (sp) out.push([sp, 'flag']);
     if (f.balance === 'A') out.push(['Old balance controller', 'warn', 'Developer > Balance: the previous implementation (bodyBalance) is running']);
     if (f.balance === '0') out.push(['Balance off', 'warn', 'Developer > Balance is off']);
-    if (f.balance !== '0' && !f.walking && f.arms === 'classic') out.push(['Old arms', 'warn', 'Developer > Arms: held (old), the classic armsCounterbalance']);
-    if (f.balance !== '0' && !f.walking && f.arms === 'off') out.push(['Arms layer off', 'warn', 'Developer > Arms: off (the balance holds the arms)']);
-    if (f.walking) out.push(['Walking (experimental)', 'warn', 'Developer > Walking: W / S walk and stop, straight ahead only; the arms layer is off while it is on']);
+    if (f.balance !== '0' && f.arms === 'classic') out.push(['Old arms', 'warn', 'Developer > Arms: held (old), the classic armsCounterbalance']);
+    if (f.balance !== '0' && f.arms === 'off') out.push(['Arms layer off', 'warn', 'Developer > Arms: off (the balance holds the arms)']);
+    if (f.walking) out.push(['Walking (experimental)', 'warn', 'Developer > Walking: W / S walk and stop, straight ahead only; a wounded walker slows and limps']);
     if (f.falls === 'old') out.push(['Old falls', 'warn', 'Developer > Falls: old (the balance gives up and holds its pose; limp when unconscious)']);
     if (f.tone !== 1) out.push([`Muscle tone ${f.tone.toFixed(2)}`, 'warn']);
     if (f.pinned) out.push(['Pelvis pinned', 'warn']);

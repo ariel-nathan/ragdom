@@ -125,6 +125,7 @@ export function createControlFrame(jointCount: number, maxAssists = 32): Control
     minSubsteps: 0,
     minVelocityIterations: 0,
     frictionScale: new Float32Array(jointCount + 1),
+    gravityScale: new Float32Array(jointCount),
   };
   clearToNeutral(f);
   return f;
@@ -152,6 +153,7 @@ export function clearToNeutral(frame: ControlFrame): void {
   frame.torqueScale.fill(1);
   frame.dampingRatio.fill(1);
   frame.frictionScale?.fill(1);
+  frame.gravityScale?.fill(1);
   frame.assists.clear();
   frame.minSubsteps = 0;
   frame.minVelocityIterations = 0;
@@ -178,6 +180,10 @@ export function copyFrame(src: ControlFrame, dst: ControlFrame): void {
   if (dst.frictionScale) {
     if (src.frictionScale && src.frictionScale.length === dst.frictionScale.length) dst.frictionScale.set(src.frictionScale);
     else dst.frictionScale.fill(1);
+  }
+  if (dst.gravityScale) {
+    if (src.gravityScale && src.gravityScale.length === dst.gravityScale.length) dst.gravityScale.set(src.gravityScale);
+    else dst.gravityScale.fill(1);
   }
   dst.assists.clear();
   appendAssists(src.assists, 1, dst.assists);
@@ -329,6 +335,18 @@ export function blendCore(below: ControlFrame, layer: ControlFrame, out: Control
       let l = lf !== undefined && p < lf.length ? lf[p]! : 1;
       l = l >= 0 ? l : 1;
       of[p] = b * (1 + (l - 1) * lw);
+    }
+  }
+
+  // --- per-joint gravity-compensation scale (multiplicative, layer weight only, like toneScale)
+  const og = out.gravityScale, lg = layer.gravityScale, bg = below.gravityScale;
+  if (og !== undefined) {
+    const n = og.length;
+    for (let j = 0; j < n; j++) {
+      const b = bg !== undefined && j < bg.length ? bg[j]! : 1;
+      let l = lg !== undefined && j < lg.length ? lg[j]! : 1;
+      l = l >= 0 ? l : 1;
+      og[j] = b * (1 + (l - 1) * lw);
     }
   }
 

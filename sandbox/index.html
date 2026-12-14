@@ -117,6 +117,9 @@
             <label class="inline" title="Experimental locomotion: the character walks straight ahead (W / S, speeds in the toolbar); it replaces the standing balance while moving. Changing it resets. Remembered; ?walking=1"><input type="checkbox" id="chk-walking" /> Walking (experimental)</label>
           </div>
           <div class="row">
+            <label class="inline" title="An unhurt character's legs tire on every recovery step of a stagger, so a long stagger ends: it steadies or goes down (bodyBalanceB staggerFatigue 0.15, hipsLow 0.8; current balance only). Live, remembered; ?tire=1"><input type="checkbox" id="chk-tire" /> Tire in long staggers</label>
+          </div>
+          <div class="row">
             <label for="sel-falls">Falls</label>
             <select id="sel-falls" title="Going down: protective = the injury director hands over to bodyFall (collapse falls); old = give-up pose, limp when unconscious (collapse limp). Changing it resets. Remembered; ?falls=protective|old">
               <option value="protective">protective (bodyFall)</option>
@@ -241,7 +244,7 @@
           </div>
         </details>
 
-        <p class="note">URL: <code>?terrain= &amp;balance=A|B|0 &amp;arms=natural|classic|off &amp;falls=protective|old &amp;walking=1 &amp;tone= &amp;pin=1 &amp;seed= &amp;characters= &amp;dev=1 &amp;replay=</code></p>
+        <p class="note">URL: <code>?terrain= &amp;balance=A|B|0 &amp;arms=natural|classic|off &amp;falls=protective|old &amp;walking=1 &amp;tire=1 &amp;tone= &amp;pin=1 &amp;seed= &amp;characters= &amp;dev=1 &amp;replay=</code></p>
       </aside>
     </div>
 

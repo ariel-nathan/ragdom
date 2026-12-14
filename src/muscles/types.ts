@@ -5,8 +5,10 @@
 import type { ControlFrame } from '../behaviours/types.js';
 import type { PartContacts } from '../sensors/types.js';
 import type { GravityCompensationOptions } from './gravityComp.js';
+import type { InertiaGainsOptions } from './inertiaGains.js';
 
 export type { GravityCompensationOptions } from './gravityComp.js';
+export type { InertiaGainsOptions } from './inertiaGains.js';
 
 /**
  * Default passive joint friction (fraction of each joint's peak torque): 0.1 %, i.e. 0.22 N·m at the
@@ -88,6 +90,11 @@ export interface MuscleOptions {
    * default): off, the path is never built and the step is bit-identical to having no such code.
    */
   readonly gravityCompensation?: GravityCompensationOptions;
+  /**
+   * Inertia-scaled gains (src/muscles/inertiaGains.ts): stiffness and damping × I(q) / I_rest per joint, so the
+   * natural frequency and damping ratio hold in every pose. Undefined (the default): off, never built.
+   */
+  readonly inertiaGains?: InertiaGainsOptions;
 }
 
 export interface MuscleSystem {
@@ -110,6 +117,8 @@ export interface MuscleSystem {
   readonly gravityTorque?: Float64Array;
   /** Supported share of the body weight the gravity compensation used in the last `apply` (0 when off). */
   gravitySupport?(): number;
+  /** Per joint, the inertia-gain ratio of the last `apply`; undefined when that option is off. */
+  readonly inertiaRatio?: Float64Array;
   /** Joint targets sent in the last `apply` (4 floats per joint, q = parent⁻¹·child). */
   readonly targets: Float32Array;
   /** Drives sent in the last `apply` (stiffness, damping, maxTorque per joint). */

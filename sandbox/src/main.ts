@@ -24,7 +24,7 @@ import { KIND_WORDS, TOOLS, partWord, severityWord, strengthWord } from './words
 import { WoundMarkers } from './woundMarkers';
 import { setWoundsShown, woundsShown } from './woundsPref';
 import { View } from './view';
-import { installBodySkins } from './skin/index';
+import { installBodySkins, skinLayerOf } from './skin/index';
 import { ReplayApp, installDropTarget, liveUrl, loadRecording } from './replay';
 import type { LoadedRecording, ReplaySource } from './replay';
 
@@ -139,6 +139,7 @@ async function main(): Promise<void> {
       onFalls: (choice) => { const f = parseFalls(choice); if (f && !stopped) { session.setFalls(f); markers.clear(); strip.clear(); } },
       onWalking: (on) => { if (stopped) return; session.setWalking(on); ui.setWalking(session.walking); ui.setWalkCommand(0); markers.clear(); strip.clear(); },
       onWalk: (v) => walkAt(v),
+      onTire: (on) => { if (!stopped) session.setTire(on); },
       onArms: (choice) => { const a = parseArms(choice); if (a && !stopped) session.setArms(a); },
       onRecordToggle: () => toggleRecording(),
       onRecordReplay: () => { if (lastRecording) showReplay(canvas, view, { recording: lastRecording, label: 'live session', approximatedBodies: [] }, stopLive); },
@@ -167,11 +168,13 @@ async function main(): Promise<void> {
     const arms = parseArms(params.get('arms')) ?? parseArms(ui.storedArms) ?? 'natural';
     const falls = parseFalls(params.get('falls')) ?? parseFalls(ui.storedFalls) ?? 'protective';
     const walking = params.has('walking') ? params.get('walking') === '1' : ui.storedWalking;
-    session = await LiveSession.create({ characters: intParam('characters', 1), seed, tone: initialTone, pin: params.get('pin') === '1', terrain, balance, balanceImpl, arms, falls, walking });
+    const tire = params.has('tire') ? params.get('tire') === '1' : ui.storedTire;
+    session = await LiveSession.create({ characters: intParam('characters', 1), seed, tone: initialTone, pin: params.get('pin') === '1', terrain, balance, balanceImpl, arms, falls, walking, tire });
     ui.setArms(arms);
     ui.setFalls(falls);
     ui.setWalking(session.walking);
     ui.setWalkCommand(0);
+    ui.setTire(session.tire, balance && balanceImpl === 'B');
   } catch (err) {
     console.error(err);
     ui.showBanner('Could not create the world', err instanceof Error ? err.message : String(err));
@@ -189,7 +192,7 @@ async function main(): Promise<void> {
   const markers = new FootMarkers(view.scene);
   const strip = new StripChart(document.getElementById('strip') as HTMLCanvasElement, LIVE_SERIES);
   const push = new PushTool(view);
-  const wounds = new WoundMarkers(view.scene);
+  const wounds = new WoundMarkers(view.scene, skinLayerOf(view));
   const restored = ui.overlayChoice;
   Object.assign(overlays.flags, restored.flags);
   markers.visible = restored.steps;
