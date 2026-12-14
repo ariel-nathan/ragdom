@@ -29,6 +29,8 @@ export interface LocoSpec {
   readonly endStill?: boolean;
   /** Path-following scenarios: the reference path position at time t (world x, z), else undefined. */
   readonly path?: (t: number, out: Float64Array) => void;
+  /** Locomotion params of this scenario (merged under the report's --params). */
+  readonly params?: Partial<LocomotionParams>;
 }
 
 const T0 = 1; // command starts after 1 s standing
@@ -63,6 +65,12 @@ export const LOCO_SCENARIOS: readonly LocoSpec[] = [
   // stage 1: straight walking on flat with start / stop
   straight('loco-walk-1.4', 1.4, 10, 1),
   straight('loco-walk-0.8', 0.8, 10, 1),
+  // stage 1 rungs from zero: stepping in place (either foot first), then 0.2 … m/s, 30 s each
+  { name: 'loco-inplace-L', stage: 1, duration: 31, speed: 0, params: { stepInPlace: 1, firstFoot: 0 }, command: (_t, o) => { o.vx = 0; o.vz = 0; o.gait = GAIT_AUTO; }, steady: [] },
+  { name: 'loco-inplace-R', stage: 1, duration: 31, speed: 0, params: { stepInPlace: 1, firstFoot: 1 }, command: (_t, o) => { o.vx = 0; o.vz = 0; o.gait = GAIT_AUTO; }, steady: [] },
+  straight('loco-rung-0.2', 0.2, 30, 1),
+  straight('loco-rung-0.4', 0.4, 30, 1),
+  straight('loco-rung-0.6', 0.6, 30, 1),
   // stage 1 staircase: 30 s at each speed
   straight('loco-stair-0.8', 0.8, 30, 1),
   straight('loco-stair-1.0', 1.0, 30, 1),
@@ -105,13 +113,14 @@ export interface LocoRun {
   readonly n: number;
   /** Per step: t, cmdVx, cmdVz, comX, comZ, vx, vz, pelvisY, pitch, roll, contactL, contactR, footLx, footLz, footRx, footRz, loco active (1/0), fallen (1/0), loco phase (-1 none), ankleSatL, ankleSatR, hipSatL, hipSatR, tilt toward heading (+ forward, rad, signed) */
   readonly data: Float64Array;
-  readonly footsteps: { t: number; foot: 'l' | 'r'; x: number; z: number }[];
+  /** predErr: |actual − predicted (at lift-off)| capture point at this touchdown (m). */
+  readonly footsteps: { t: number; foot: 'l' | 'r'; x: number; z: number; predErr: number }[];
   readonly modes: { t: number; mode: string }[];
   readonly gaits: { t: number; gait: string }[];
   readonly hash: string;
   readonly msPerStep: number;
 }
-export const COLS = 24;
+export const COLS = 25;
 
 /** Small seed-dependent push at t = 0.5 s so seeds differ (the simulation itself is deterministic). */
 function seedPush(seed: number): Vec3 {
@@ -124,7 +133,8 @@ export async function runLocomotion(spec: LocoSpec, seed: number, params?: Parti
   const world = await createWorld({ seed });
   const terrain = flatTerrain(world);
   const c = spawnOnTerrain(world, terrain, { heading: 0 });
-  const cc = new CharacterController(c, params ? { params } : {});
+  const merged = { ...(spec.params ?? {}), ...(params ?? {}) };
+  const cc = new CharacterController(c, { params: merged });
   const dt = 1 / 60;
   const n = Math.round(spec.duration / dt);
   const data = new Float64Array(n * COLS);
@@ -146,7 +156,7 @@ export async function runLocomotion(spec: LocoSpec, seed: number, params?: Parti
     world.step();
     cc.update();
     for (const e of cc.events) {
-      if (e.type === 'footstep') footsteps.push({ t, foot: e.foot, x: e.x, z: e.z });
+      if (e.type === 'footstep') { const d = cc.loco?.debug; footsteps.push({ t, foot: e.foot, x: e.x, z: e.z, predErr: d ? Math.hypot(d.xi[0]! - d.predXi[0]!, d.xi[1]! - d.predXi[1]!) : Number.NaN }); }
       else if (e.type === 'modeChanged') modes.push({ t, mode: e.mode });
       else if (e.type === 'gaitChanged') gaits.push({ t, gait: e.gait });
     }
@@ -163,6 +173,7 @@ export async function runLocomotion(spec: LocoSpec, seed: number, params?: Parti
     data[o + 18] = cc.loco ? cc.loco.debug.phase : -1;
     if (c.readJointTorques && c.readJointTorques(jt)) { data[o + 19] = jt[4 * aL + 3]!; data[o + 20] = jt[4 * aR + 3]!; data[o + 21] = jt[4 * hL + 3]!; data[o + 22] = jt[4 * hR + 3]!; }
     data[o + 23] = s.tilt * (s.tiltDirection[0]! * Math.sin(cc.state.heading) + s.tiltDirection[2]! * Math.cos(cc.state.heading));
+    { const d = cc.loco?.debug; data[o + 24] = d && d.phase === 1 ? Math.hypot(d.xi[0]! - d.xiRef[0]!, d.xi[1]! - d.xiRef[1]!) : Number.NaN; }
     mix(st[p]!); mix(st[p + 1]!); mix(st[p + 2]!);
   }
   const msPerStep = (performance.now() - w0) / n;

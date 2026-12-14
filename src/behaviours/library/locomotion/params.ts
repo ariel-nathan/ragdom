@@ -81,6 +81,18 @@ export const LOCOMOTION_PARAMS = {
     default: 0.55, min: 0.2, max: 2, unit: 'm',
     doc: 'Ask for a hand-over to the balance controller when the capture point runs further than this beyond where the gait can place the next foot.',
   },
+  stanceAnkleTone: {
+    default: 0.15, min: 0.05, max: 1.5,
+    doc: 'Stance ankle tone in single support, as a fraction of the leg tone (lower: the commanded centre of pressure is realised by the feed-forward ankle torque rather than resisted by the pose drive).',
+  },
+  stepInPlace: {
+    default: 0, min: 0, max: 1, step: 1,
+    doc: '1: keep stepping (at the slowest walk cadence) with no velocity commanded instead of settling to stand (gait judging).',
+  },
+  firstFoot: {
+    default: -1, min: -1, max: 1, step: 1,
+    doc: 'First swing foot at gait initiation: -1 auto (the trailing foot along the travel direction, else the left), 0 left, 1 right.',
+  },
   recoverHandOver: {
     default: 1, min: 0, max: 1, step: 1,
     doc: '1: emit recover (the director hands over to bodyBalanceB) when the capture point is out of reach; 0: never (pure walking, for judging the gait alone).',

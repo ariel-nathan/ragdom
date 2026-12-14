@@ -76,6 +76,9 @@ export interface LocomotionDebug {
   ffClamp: number;
   /** Capture point predicted at touchdown when the step was first planned (x, z), and the ω / pendulum height used. */
   readonly predXi: Float64Array;
+  /** Stance capture-point reference (x, z; single support) and the commanded centre of pressure. */
+  readonly xiRef: Float64Array;
+  readonly copCmd: Float64Array;
   omega: number;
   h: number;
 }
@@ -105,8 +108,17 @@ const LAT_MARGIN = 0.03;
  *  foot late and the ankle cannot move the centre of pressure to the sole's outer edge, so a capture point that
  *  overshoots the periodic offset cannot be brought back. */
 const DS_LAT_MARGIN = 0.02;
-/** Largest distance of the measured centre of pressure from the stance sole centre used in the prediction (m). */
-const COP_REACH = 0.2;
+/** Stance capture-point tracking: CoP gain k (1/s) in p = p0 + (1 + k/ω)(ξ − ξ_ref), and the fraction of the
+ *  sole half-extents the commanded CoP may use. */
+const COP_K = 3;
+const SOLE_USE = 0.8;
+/** Step timing: a predicted miss beyond TIME_MISS0 (m) shortens the remaining swing by up to TIME_RATE s per s. */
+const TIME_MISS0 = 0.04;
+const TIME_RATE = 0.6;
+const MIN_SWING = 0.28;
+/** Foothold replanning ends at this swing progress; the foothold moves at most RETARGET_RATE (m/s). */
+const REPLAN_END = 0.85;
+const RETARGET_RATE = 4;
 /** A swing foot touching the ground within this distance of its foothold (m) has landed. */
 const TD_NEAR = 0.12;
 
@@ -134,6 +146,7 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
   // ---- geometry ------------------------------------------------------------------------------------------
   const fshape = rig.def.parts[rig.footL]!.shape;
   const footHZ = fshape.kind === 'box' ? fshape.halfExtents[2] : 0.13;
+  const footHX = fshape.kind === 'box' ? fshape.halfExtents[0] : 0.045;
   const restSoleY = rig.partRestPosition[3 * rig.footL + 1]! - (fshape.kind === 'box' ? fshape.halfExtents[1] : 0);
   const standPelvisH = rig.partRestPosition[3 * pelvis + 1]! - restSoleY;
   const legLen = ik[0]!.thighLength + ik[0]!.shinLength;
@@ -171,15 +184,29 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
   const recEv = { distance: 0 };
   const STANDING = Object.freeze({});
 
+  const dsOff = new Float64Array(2);
+  const nom = new Float64Array(2), xiRef = new Float64Array(2), copCmd = new Float64Array(2), tmp2 = new Float64Array(2);
   const debug: LocomotionDebug = {
     phase: 0, swingSide: -1, swingS: 0, gait: 0, stridePhase: 0, vCmd, heading: 0, turnRate: 0, xi, target, shortfall: 0, standing: false,
-    steps: 0, swingTime: 0, dsTime: 0, ffClamp: 1, predXi: new Float64Array(2), omega: 0, h: 0,
+    steps: 0, swingTime: 0, dsTime: 0, ffClamp: 1, predXi: new Float64Array(2), omega: 0, h: 0, xiRef, copCmd,
   };
 
   // ---- helpers -------------------------------------------------------------------------------------------
   function smooth01(x: number): number { const t = x < 0 ? 0 : x > 1 ? 1 : x; return t * t * (3 - 2 * t); }
   function minJerk(x: number): number { const t = x < 0 ? 0 : x > 1 ? 1 : x; return t * t * t * (10 + t * (-15 + 6 * t)); }
   function wrapPi(a: number): number { return a - 2 * Math.PI * Math.floor((a + Math.PI) / (2 * Math.PI)); }
+
+  /** Commanded stance centre of pressure p = p0 + g·(ξ − ξ_ref), clamped to the sole (heading frame), into out. */
+  function copCmdFor(xx: number, xz: number, rx: number, rz: number, p0x: number, p0z: number, out: Float64Array): void {
+    const g = 1 + COP_K / v.omega;
+    let ox = g * (xx - rx), oz = g * (xz - rz);
+    const fx = Math.sin(v.heading), fz = Math.cos(v.heading);
+    let a = ox * fx + oz * fz, l = ox * fz - oz * fx;
+    const am = footHZ * SOLE_USE, lm = footHX * SOLE_USE;
+    a = a > am ? am : a < -am ? -am : a; l = l > lm ? lm : l < -lm ? -lm : l;
+    ox = a * fx + l * fz; oz = a * fz - l * fx;
+    out[0] = p0x + ox; out[1] = p0z + oz;
+  }
 
   function readState(ctx: BehaviourContext): void {
     const s = ctx.sensors, st = s.states, po = pelvis * S;
@@ -257,36 +284,60 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
   }
 
   /** Foothold for the swing foot from the capture point (see the header). */
+  /**
+   * Stance capture-point reference and foothold (every swing frame).
+   * Nominal foothold p1 = p0 + L·d + side·W·l. Steady DCM offset at touchdown δ = b·d − side·b_y·l
+   * (b = L/(e^{ωT}−1), b_y = W/(1+e^{ωT})), so ξ_end = p1 + δ, and between footholds the reference is the
+   * exponential ξ_ref(τ) = p0 + (ξ_end − p0)·e^{−ωτ} (τ = time to touchdown). The stance centre of pressure tracks
+   * it: p = p0 + g·(ξ − ξ_ref) (g = 1 + k/ω), clamped to the sole (feedForward realises it). What the clamp cuts
+   * off is predicted by integrating the closed loop to touchdown, and the foothold moves by the predicted miss
+   * (continuous replanning with the measured ξ); a large miss also brings the touchdown forward (step timing).
+   */
   function planTarget(ctx: BehaviourContext, first: boolean): void {
     const k = v.sw, st = 1 - k;
     const s = v.t / v.swingDur;
-    if (!first && s > 0.8) return;
     const tau = Math.max(0, v.swingDur - v.t);
-    // the capture point diverges from the centre of pressure: the measured one under the stance foot (the sole
-    // centre is a poor stand-in: a foot placed ahead loads its heel, the ankle and the torso servo move it), kept
-    // within the sole; the stance sole centre stays the frame of the reach limits
     const px = planted[3 * st]!, pz = planted[3 * st + 2]!;
-    const cop = ctx.sensors.cop;
-    let cx = px, cz = pz;
-    if (cop && cop[0] === cop[0] && contact[st] === 1) {
-      const ox = cop[0]! - px, oz = cop[2]! - pz, ol = Math.sqrt(ox * ox + oz * oz), om = COP_REACH;
-      cx = px + (ol > om ? ox * om / ol : ox); cz = pz + (ol > om ? oz * om / ol : oz);
-    }
-    const e = Math.exp(v.omega * tau);
-    const tdx = cx + (xi[0]! - cx) * e, tdz = cz + (xi[1]! - cz) * e;
-    if (first) { debug.predXi[0] = tdx; debug.predXi[1] = tdz; }
     const T = v.swingDur + Math.max(0.05, gp.doubleSupport);
     const sp = Math.sqrt(vCmd[0]! * vCmd[0]! + vCmd[1]! * vCmd[1]!);
-    const eT = Math.exp(v.omega * T);
-    const b = sp * T / (eT - 1);
-    const dx = sp > 1e-3 ? vCmd[0]! / sp : 0, dz = sp > 1e-3 ? vCmd[1]! / sp : 0;
     const fx = Math.sin(v.heading), fz = Math.cos(v.heading), lx = fz, lz = -fx;
-    const W = Math.max(params.minWidth, gp.stepWidth * params.stepWidthScale);
-    // the periodic offset plus a margin: the load reaches the new foot only some 0.1 s after touchdown, while the
-    // capture point keeps moving outward
-    const by = W / (1 + eT) + LAT_MARGIN;
+    const dx = sp > 1e-3 ? vCmd[0]! / sp : fx, dz = sp > 1e-3 ? vCmd[1]! / sp : fz;
+    const W = Math.max(params.minWidth, gp.stepWidth * params.stepWidthScale) + 2 * LAT_MARGIN;
     const side = k === 0 ? 1 : -1;
-    let x = tdx - b * dx + side * by * lx, z = tdz - b * dz + side * by * lz;
+    const L = sp * T;
+    const eT = Math.exp(v.omega * T);
+    const b = L / (eT - 1), by = W / (1 + eT);
+    if (first) {
+      nom[0] = px + L * dx + side * W * lx; nom[1] = pz + L * dz + side * W * lz;
+    } else {
+      // the nominal foothold follows the commanded velocity (it may change during the swing)
+      const ax = px + L * dx + side * W * lx, az = pz + L * dz + side * W * lz;
+      nom[0] = nom[0]! + (ax - nom[0]!) * 0.2; nom[1] = nom[1]! + (az - nom[1]!) * 0.2;
+    }
+    const endX = nom[0]! + b * dx - side * by * lx, endZ = nom[1]! + b * dz - side * by * lz;
+    const ex = Math.exp(-v.omega * tau);
+    xiRef[0] = px + (endX - px) * ex; xiRef[1] = pz + (endZ - pz) * ex;
+    // commanded centre of pressure and its sole clamp
+    copCmdFor(xi[0]!, xi[1]!, xiRef[0]!, xiRef[1]!, px, pz, copCmd);
+    // closed-loop prediction to touchdown (12 sub-steps, the reference advancing with it)
+    let sx = xi[0]!, sz = xi[1]!;
+    const n = 12, h = tau / n;
+    for (let i = 0; i < n; i++) {
+      const tr = tau - i * h, er = Math.exp(-v.omega * tr);
+      copCmdFor(sx, sz, px + (endX - px) * er, pz + (endZ - pz) * er, px, pz, tmp2);
+      const g = Math.exp(v.omega * h);
+      sx = tmp2[0]! + (sx - tmp2[0]!) * g; sz = tmp2[1]! + (sz - tmp2[1]!) * g;
+    }
+    if (first) { debug.predXi[0] = sx; debug.predXi[1] = sz; }
+    const missX = sx - endX, missZ = sz - endZ;
+    let x = nom[0]! + missX, z = nom[1]! + missZ;
+    // step timing: a capture point running ahead of plan (forward, or outward past the stance foot) lands sooner
+    const missF = missX * fx + missZ * fz, missL = (missX * lx + missZ * lz) * side;
+    const urge = Math.max(missF, missL, 0);
+    if (!first && s < 0.85 && urge > TIME_MISS0) {
+      const cut = ctx.dt * Math.min(1, (urge - TIME_MISS0) / 0.1) * TIME_RATE;
+      v.swingDur = Math.max(v.t + 0.1, MIN_SWING, v.swingDur - cut);
+    }
     // reach and no-crossing limits relative to the stance foot (heading frame)
     let rf = (x - px) * fx + (z - pz) * fz, rl = ((x - px) * lx + (z - pz) * lz) * side;
     const wantF = rf, wantL = rl;
@@ -298,12 +349,13 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
     const df = wantF - rf, dlat = wantL - rl;
     v.shortfall = Math.sqrt(df * df + (dlat > 0 ? dlat * dlat : 0));
     x = px + rf * fx + side * rl * lx; z = pz + rf * fz + side * rl * lz;
-    if (first) { target[0] = x; target[2] = z; }
-    else {
-      // rate limit the foothold's motion (m/s)
-      const mx = x - target[0]!, mz = z - target[2]!, ml = Math.sqrt(mx * mx + mz * mz), lim = 3 * ctx.dt;
-      if (ml > lim) { target[0] = target[0]! + mx * lim / ml; target[2] = target[2]! + mz * lim / ml; }
-      else { target[0] = x; target[2] = z; }
+    if (first || s <= REPLAN_END) {
+      if (first) { target[0] = x; target[2] = z; }
+      else {
+        const mx = x - target[0]!, mz = z - target[2]!, ml = Math.sqrt(mx * mx + mz * mz), lim = RETARGET_RATE * ctx.dt;
+        if (ml > lim) { target[0] = target[0]! + mx * lim / ml; target[2] = target[2]! + mz * lim / ml; }
+        else { target[0] = x; target[2] = z; }
+      }
     }
     const gy = probe(ctx, target[0]!, target[2]!, Math.max(P[1]!, footPos[3 * k + 1]! + 0.5));
     if (gy === gy) {
@@ -369,7 +421,7 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
     const dt = ctx.dt;
     v.t += dt;
     const sp = Math.sqrt(vCmd[0]! * vCmd[0]! + vCmd[1]! * vCmd[1]!);
-    const wantMove = sp > 0.05 || Math.sqrt(command[CMD_VX]! ** 2 + command[CMD_VZ]! ** 2) > 0.05;
+    const wantMove = sp > 0.05 || Math.sqrt(command[CMD_VX]! ** 2 + command[CMD_VZ]! ** 2) > 0.05 || params.stepInPlace > 0.5;
     if (v.phase === PHASE_DOUBLE) {
       // standing still: nothing commanded, the body nearly at rest and the capture point inside the feet
       const midX = 0.5 * (planted[0]! + planted[3]!), midZ = 0.5 * (planted[2]! + planted[5]!);
@@ -387,7 +439,8 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
       if (v.firstStep && v.t < 2 * dt) {
         const fx = sp > 0.05 ? vCmd[0]! / sp : Math.sin(v.heading), fz = sp > 0.05 ? vCmd[1]! / sp : Math.cos(v.heading);
         const dl = (planted[0]! - planted[3]!) * fx + (planted[2]! - planted[5]!) * fz;
-        v.sw = dl < -0.03 ? 0 : dl > 0.03 ? 1 : (xi[0]! - midX) * Math.cos(v.heading) - (xi[1]! - midZ) * Math.sin(v.heading) > 0 ? 1 : 0;
+        // deliberate first foot (params.firstFoot 0 left / 1 right), else the trailing foot, else the left
+        v.sw = params.firstFoot >= 0 ? (params.firstFoot > 0.5 ? 1 : 0) : dl < -0.03 ? 0 : dl > 0.03 ? 1 : 0;
       }
       if (v.t >= v.dsDur && (load[v.sw]! < 0.35 || v.t >= v.dsDur + 0.25)) beginSwing(ctx);
       return;
@@ -505,7 +558,8 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
       } else {
         const fav = k === 0 ? params.favourLeft : params.favourRight;
         const tone = Math.min(params.legStiffness * st * (1 - 0.3 * fav), TONE_MAX);
-        out.tone[hip] = tone; out.tone[knee] = tone; out.tone[ankle] = tone * 0.8;
+        // single-support ankle: soft, so the feed-forward ankle torque sets the commanded centre of pressure
+        out.tone[hip] = tone; out.tone[knee] = tone; out.tone[ankle] = tone * (v.phase === PHASE_SWING ? params.stanceAnkleTone : 0.8);
         const pl = contact[k] === 1 ? 1 : 0;
         out.dampingRatio[hip] = 1 + (STANCE_ZETA_HIP - 1) * pl; out.dampingRatio[knee] = 1 + 0.5 * pl; out.dampingRatio[ankle] = 1 + 1.0 * pl;
       }
@@ -564,7 +618,21 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
       if (Math.abs(lb - la) > 0.04) a = Math.min(0.98, Math.max(0.02, (pLat - la) / (lb - la)));
       else a = 0.5;
       wl = 1 - a; wr = a;
-      if (v.standT > 0 || v.standingSent) { wl = 0.5; wr = 0.5; }
+      // fore-aft: the capture point goes to where the next single support's reference starts, (L + b)·e^{−ω·Tss}
+      // ahead of the foot that stays; what the split does not give, a fore-aft shift of the pressure points does
+      const fx = Math.sin(v.heading), fz = Math.cos(v.heading);
+      const sp = Math.sqrt(vCmd[0]! * vCmd[0]! + vCmd[1]! * vCmd[1]!);
+      const Tss = Math.max(MIN_SWING, gp.swingTime), Ts = Tss + Math.max(0.05, gp.doubleSupport);
+      const L = sp * Ts, b = L / (Math.exp(v.omega * Ts) - 1);
+      const f0 = (L + b) * Math.exp(-v.omega * Tss);
+      const fSt = footPos[3 * st]! * fx + footPos[3 * st + 2]! * fz, fXi = xi[0]! * fx + xi[1]! * fz;
+      const pF = fXi + DS_KXI * (fXi - (fSt + f0));
+      const fSplit = (1 - a) * (footPos[0]! * fx + footPos[2]! * fz) + a * (footPos[3]! * fx + footPos[5]! * fz);
+      let eF = pF - fSplit;
+      const em = footHZ * SOLE_USE;
+      eF = eF > em ? em : eF < -em ? -em : eF;
+      dsOff[0] = eF * fx; dsOff[1] = eF * fz;
+      if (v.standT > 0 || v.standingSent) { wl = 0.5; wr = 0.5; dsOff[0] = 0; dsOff[1] = 0; }
     }
     if (contact[0] === 0) wl = 0;
     if (contact[1] === 0) wr = 0;
@@ -588,11 +656,15 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
       let el = ((vCmd[0]! - vel[0]!) * hx + (vCmd[1]! - vel[2]!) * hz) * COP_KV;
       const em = footHZ * 0.6;
       if (el > em) el = em; else if (el < -em) el = -em;
-      const ex = el * hx, ez = el * hz;
+      // moving: the double-support capture-point law's fore-aft shift (computeSplit) replaces the speed term
+      const moving = !(v.standT > 0 || v.standingSent);
+      const ex = moving ? -dsOff[0]! : el * hx, ez = moving ? -dsOff[1]! : el * hz;
       for (let k = 0; k < 2; k++) {
         const w = (k === 0 ? wl : wr) / ws;
         if (w < 1e-3) continue;
-        const px = footPos[3 * k]! - ex, pz = footPos[3 * k + 2]! - ez;
+        // single support: the commanded centre of pressure of the capture-point tracking law (planTarget)
+        const ss = v.phase === PHASE_SWING;
+        const px = ss ? copCmd[0]! : footPos[3 * k]! - ex, pz = ss ? copCmd[1]! : footPos[3 * k + 2]! - ez;
         const fy = w * fyT;
         const fx = fy * (com[0]! - px) / h, fz = fy * (com[2]! - pz) / h;
         tq.arg[0] = px; tq.arg[1] = com[1]! - h; tq.arg[2] = pz; tq.arg[3] = fx; tq.arg[4] = fy; tq.arg[5] = fz;

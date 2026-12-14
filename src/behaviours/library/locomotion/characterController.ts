@@ -153,7 +153,7 @@ export class CharacterController {
   update(): void {
     this.events.length = 0;
     const c = this.character, t = c.sensors.time;
-    const want = Math.hypot(this.cmd[CMD_VX]!, this.cmd[CMD_VZ]!) > 0.05;
+    const want = Math.hypot(this.cmd[CMD_VX]!, this.cmd[CMD_VZ]!) > 0.05 || (this.params.stepInPlace ?? 0) > 0.5;
     // forward the command to the live layer (the same Float64Array slots)
     if (this.loco) this.loco.command.set(this.cmd);
     let lost = '', standing = false, recover = false, recovered = false;

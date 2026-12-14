@@ -127,6 +127,9 @@ export interface StairRow {
   pelvisY: number; chestPitchDeg: number; ankleSatSingle: number; ankleSatDouble: number; hipSat: number;
   /** Fall direction relative to the heading: 'fwd' | 'back' | 'side' | '-' (no fall). */
   fall: string;
+  /** RMS |ξ − ξ_ref| in single support (m) and mean |actual − predicted| ξ at touchdown (m). */
+  xiRms: number;
+  predErr: number;
 }
 
 export function staircaseRow(run: LocoRun, spec: LocoSpec): StairRow {
@@ -136,7 +139,9 @@ export function staircaseRow(run: LocoRun, spec: LocoSpec): StairRow {
   for (let i = 0; i < n; i++) if (col(i, 17) > 0 || col(i, 7) < 0.6) { fellAt = col(i, 0); fallIdx = i; break; }
   let cmdEnd = 0;
   for (let i = 0; i < n; i++) if (Math.hypot(col(i, 1), col(i, 2)) > 0.05) cmdEnd = col(i, 0);
-  const t0 = 3, t1 = Math.min(cmdEnd, fellAt - 0.5);
+  if ((spec.params?.stepInPlace ?? 0) > 0) cmdEnd = spec.duration;
+  const t0 = (spec.params?.stepInPlace ?? 0) > 0 ? 2 : 3, t1 = Math.min(cmdEnd, fellAt - 0.5);
+  let xr = 0, xn = 0;
   let m = 0, v = 0, py = 0, pitch = 0, ds = 0, ssN = 0, ssSat = 0, dsN = 0, dsSat = 0, hip = 0;
   for (let i = 0; i < n; i++) {
     const t = col(i, 0);
@@ -146,6 +151,7 @@ export function staircaseRow(run: LocoRun, spec: LocoSpec): StairRow {
     if (ph === 0) { ds++; dsN++; dsSat += col(i, 19) > 0 || col(i, 20) > 0 ? 1 : 0; }
     else if (ph === 1) { ssN++; const stanceL = col(i, 10) > 0 && col(i, 11) === 0; ssSat += (stanceL ? col(i, 19) : col(i, 20)) > 0 ? 1 : 0; }
     hip += col(i, 21) > 0 || col(i, 22) > 0 ? 1 : 0;
+    const xe = col(i, 24); if (xe === xe) { xr += xe * xe; xn++; }
   }
   const fs = run.footsteps.filter((f) => f.t >= t0 && f.t < t1);
   let len = 0;
@@ -161,10 +167,11 @@ export function staircaseRow(run: LocoRun, spec: LocoSpec): StairRow {
   const dt = run.dt;
   return {
     scenario: run.scenario, seed: run.seed, commanded: spec.speed,
-    survived: Math.min(fellAt, cmdEnd) - 1, steps: run.footsteps.length,
+    survived: Math.min(fellAt, cmdEnd) - ((spec.params?.stepInPlace ?? 0) > 0 ? 0 : 1), steps: run.footsteps.length,
     speed: m ? v / m : NaN, stepLength: fs.length > 1 ? len / (fs.length - 1) : NaN, stepLengthModel: g.stepLength,
     dsTime: fs.length > 1 ? (ds * dt) / (fs.length - 1) : NaN, dsModel: g.doubleSupport,
     pelvisY: m ? py / m : NaN, chestPitchDeg: m ? (pitch / m) * D : NaN,
     ankleSatSingle: ssN ? ssSat / ssN : NaN, ankleSatDouble: dsN ? dsSat / dsN : NaN, hipSat: m ? hip / m : NaN, fall,
+    xiRms: xn ? Math.sqrt(xr / xn) : NaN, predErr: fs.length ? fs.reduce((a, f) => a + (f.predErr === f.predErr ? f.predErr : 0), 0) / fs.length : NaN,
   };
 }

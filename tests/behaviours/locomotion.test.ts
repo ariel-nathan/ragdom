@@ -69,7 +69,7 @@ describe('locomotion judge', () => {
       data[o] = t; data[o + 2] = 1.4; data[o + 4] = 1.4 * t; data[o + 6] = 1.4;
       data[o + 7] = fall && t > 5 ? 0.3 : 0.95; data[o + 10] = 1; data[o + 11] = 1; data[o + 16] = 1;
     }
-    for (let k = 0; k * 0.543 < 10; k++) footsteps.push({ t: k * 0.543, foot: k % 2 ? 'r' : 'l', x: k % 2 ? -0.08 : 0.08, z: 0.76 * k });
+    for (let k = 0; k * 0.543 < 10; k++) footsteps.push({ t: k * 0.543, foot: k % 2 ? 'r' : 'l', x: k % 2 ? -0.08 : 0.08, z: 0.76 * k, predErr: 0 });
     const spec: LocoSpec = { name: 'syn', stage: 1, duration: 10, speed: 1.4, command: () => undefined, steady: [[1, 9]] };
     return { run: { scenario: 'syn', seed: 1, dt, n, data, footsteps, modes: [], gaits: [], hash: '0', msPerStep: 0.5 }, spec };
   }
@@ -98,4 +98,21 @@ describe('locomotion in the world (director + layer)', () => {
     expect(a.footsteps.length).toBeGreaterThanOrEqual(1);
     expect(a.hash).toBe(b.hash);
   }, 30000);
+});
+
+describe('locomotion stepping in place (stage-1 first rung)', () => {
+  for (const firstFoot of [0, 1]) {
+    it(`steps in place for 8 s without falling, ${firstFoot ? 'right' : 'left'} foot first, tracking the capture point`, async () => {
+      const spec: LocoSpec = { name: 'inplace', stage: 1, duration: 8, speed: 0, params: { stepInPlace: 1, firstFoot, recoverHandOver: 0 }, command: (_t, o) => { o.vx = 0; o.vz = 0; o.gait = -1; }, steady: [] };
+      const r = await runLocomotion(spec, 1);
+      expect(r.footsteps[0]?.foot).toBe(firstFoot ? 'r' : 'l');
+      expect(r.footsteps.length).toBeGreaterThanOrEqual(8);
+      let xr = 0, xn = 0;
+      for (let i = 0; i < r.n; i++) {
+        expect(r.data[i * COLS + 7]).toBeGreaterThan(0.8);
+        const e = r.data[i * COLS + 24]!; if (e === e) { xr += e * e; xn++; }
+      }
+      expect(Math.sqrt(xr / xn)).toBeLessThan(0.04);
+    }, 60000);
+  }
 });
