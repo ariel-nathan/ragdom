@@ -1166,9 +1166,11 @@ export const armReach = defineBehaviour({
       // (a named site on the other arm keeps the reach its presentation was solved for, girdle included: with the pull
       // the upper-arm and shoulder sites ended 15-20 cm short)
       // (posture economy is for a body on its feet reaching to its front or side: lying, or behind the back (the
-      // kidneys), the pull held the hand 2 cm off, out of contact)
+      // kidneys), the pull held the hand 2 cm off, out of contact; two hands on one wound: the second, held off its
+      // place beside the first, never came within the tolerance; a leg: the arm hangs down to it from a girdle at
+      // rest anyway, and the pull's different reach changed how a body on a hit thigh went down)
       const on = Math.hypot(offset[0]!, offset[1]!, offset[2]!);
-      const plainBody = ownArm === 0 && (!upright || (part >= 0 && on > 0 && offset[2]! < -0.3 * on));
+      const plainBody = ownArm === 0 && (params.hand === 'both' || !upright || (part >= 0 && (rig.partRegion[part] === 'leg_l' || rig.partRegion[part] === 'leg_r')) || (part >= 0 && on > 0 && offset[2]! < -0.3 * on));
       CFH[h] = plainBody ? 0 : ownArm === 0 ? 1 : armSite ? 0 : COMF_FAR; CEL[h] = plainBody || (ownArm !== 0 && armSite) ? 0 : 1;
       for (let s = 0; s < 10; s++) {
         if (s === 5) {
