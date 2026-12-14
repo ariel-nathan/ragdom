@@ -177,6 +177,8 @@ export const BALANCE_B_TUNING = {
   // within a frame (measured at lateral push 75: 0.45 then 0.00 m·g); the first recovery step is then taken by the inner foot, crossing in
   // front of the loaded outer foot (crossover up to crossPickMax m beyond its line), instead of lifting the only loaded foot (0 = off)
   crossPick: 0, crossPickV: 0.9, crossPickLat: 1.5, crossPickMax: 0.25,
+  // slopeXi: the planning capture point moved slopeXi x h x tan(slope) along the downhill direction of the terrain plane (0 = off)
+  slopeXi: 0,
   durScale: 0.75, durFloor: 0.24, tdGate: 0, accSpeed: 0.8, fastPeak: 0.42, fastOuter: 0.6, closePlain: 1, durSpeedMin: 0,
   // horizontal travel profile exponents (see buildTravel; 2/2 = minimum jerk)
   travP: 2, travQ: 2,
@@ -697,6 +699,10 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     }
     // planning capture point (kept separate from ξ: the place for model terms such as angular momentum)
     xiP[0] = xi[0]!; xiP[1] = xi[1]!;
+    if (BALANCE_B_TUNING.slopeXi !== 0 && planeOk && gPlane[1]! > 0.5) {
+      const k = BALANCE_B_TUNING.slopeXi * h / gPlane[1]!;
+      xiP[0] += k * gPlane[0]!; xiP[1] += k * gPlane[2]!;
+    }
   }
 
   /**
