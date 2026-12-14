@@ -150,7 +150,7 @@ export const BALANCE_B_TUNING = {
   // before mid-swing (the leg was thrown back by a hit on it, then the drive pulls it forward and the hip lags: 0.08 separates the
   // struck thigh, 0.105, from pushes, 0.04-0.076); hipLeadShort: and not when the planner shortened the step for reach at lift-off
   // (shortfall above it: the foot then reaches past the shortened announcement, double-push-180-same).
-  hipLeadBack: 0, hipLeadThrow: 0.08, hipLeadShort: 0.05,
+  hipLeadBack: 0.04, hipLeadThrow: 0.08, hipLeadShort: 0.05, // (0.04 on: 1472 -> 1480 / 1008, hit 60 131 -> 140; round 29)
   // reachModel: cap steps to the planner's measured reach (planner.ts REACH_TABLE); tdModel 2: during a swing predict
   // touchdown tdLead s before its commanded end (1: also before lift-off, 0: tdFrac); crossMax > 0 allows crossover
   // footholds (off: the swing path does not route around the stance leg yet)
