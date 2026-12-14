@@ -20,12 +20,14 @@
  *  4 REST     after the blend, once the sensors report restDwell s at rest: `atRest` is emitted (once) with the
  *             `describeRest` description; the layer keeps holding the relaxed pose and runs until stopped (a get-up takes over).
  * Consciousness c: every tone is passive + c·(active − passive) and the pose weight is scaled by c. Injured limbs: passive
- * tone and pose weight 0.
+ * tone and pose weight 0. koRelease (off by default): at consciousness 0 the layer lets go entirely, a plain ragdoll from that
+ * step (any staged descent abandoned, its wait included; passive tone; a constant command so a body at rest can sleep; no extra
+ * substeps). Measured on the knockout family: the same settle as stopping every layer and starting the library `limp` at that instant.
  * Events: 'fallStart' {start, direction, speed, timeToImpact}, 'fallDirection' {direction} (dominant class changed before
  * impact), 'impact' {part, speed, approach, direction} (speed: contact approach speed, or the part's speed when it was already
  * touching), 'settling' {posture} (the relax blend starts: the body may still be propped on hands / knees), 'lowered'
  * {posture} (once: the trunk is on the ground: "down" for a host), 'atRest' {...RestDescription}; start=descend also
- * 'descentStage' {stage}, 'descentAbandoned' {error} and, with descendAssist > 0, 'descentAssist' {share, maxN} (once).
+ * 'descentStage' {stage}, 'descentAbandoned' {error} (or {reason: 'unconscious'} with koRelease) and, with descendAssist > 0, 'descentAssist' {share, maxN} (once).
  * 'rollDone' {posture, after} (once): after the first impact every part stayed below rollDoneSpeed for rollDoneTime (the roll
  * has finished: a trigger for a get-up).
  */
@@ -53,7 +55,7 @@ const REST_CLASSES = ['prone', 'supine', 'side_l', 'side_r'] as const;
 export const PHASE_PROTECT = 0, PHASE_IMPACT = 1, PHASE_ROLL = 2, PHASE_SETTLE = 3, PHASE_REST = 4;
 
 export interface FallParams {
-  consciousness: number; passiveTone: number; start: 'balanceLost' | 'direct' | 'descend'; reactTime: number;
+  consciousness: number; passiveTone: number; koRelease: boolean; start: 'balanceLost' | 'direct' | 'descend'; reactTime: number;
   strength: number; descendTime: number; descendTone: number; descendFallDistance: number;
   descendFeedback: number; descendAnkleGain: number; descendHipGain: number; descendLateralGain: number; descendLead: number;
   descendTolerance: number; descendKneelTime: number; descendLoadN: number; descendHold: number; descendHandLead: number; descendWait: number; descendBeginTolerance: number; descendBeginSpeed: number; descendBeginTime: number; descendIntegral: number; descendHandShare: number; descendToeLead: number; descendHandTouchN: number; descendLeanTime: number; descendHandWeightN: number; descendRoute: 'kneel' | 'sit'; descendSitLetGoY: number; descendSitHandBack: number; descendLieTime: number; descendSitSideReach: number; descendSinkSpeed: number; descendSitSideBack: number; descendSitTouchY: number; descendForearm: number; descendForearmY: number; descendForearmTime: number; descendHeadSpeed: number; descendForearmShare: number; descendForearmYield: number; descendArmYield: number; descendArmYieldTone: number; descendArmYieldDamping: number; descendArmYieldSet: number; descendFootFriction: number; descendAssist: number; descendSide: 'none' | 'left' | 'right' | 'auto'; descendPreset: 'auto' | 'none'; descendSideSitStrength: number; descendSideShift: number; descendSideAbd: number; rollDoneSpeed: number; rollDoneTime: number;
@@ -118,6 +120,9 @@ export class BodyFall {
   private readonly spU: number;
   /** Measured pose captured at the REST hold (4 floats per joint). */
   private readonly hold: Float32Array;
+  /** koRelease: 1 while knocked out (consciousness 0), and the pose held as the constant target from the knockout on. */
+  private ko = 0;
+  private readonly koPose: Float32Array;
   /** start=descend: the measured pose at the start, blended toward the descent pose (4 floats per joint). */
   private readonly startPose: Float32Array;
   private readonly feet: Int32Array;
@@ -200,6 +205,7 @@ export class BodyFall {
     const J = rig.jointCount;
     this.J = J;
     this.hold = new Float32Array(J * 4);
+    this.koPose = new Float32Array(J * 4);
     this.startPose = new Float32Array(J * 4);
     this.jointCapOverride = new Float32Array(J).fill(-1);
     this.capB = new Float64Array(J);
@@ -272,6 +278,7 @@ export class BodyFall {
     this.fbHip = 0; this.fbAnk = 0; this.fbAbd = 0; this.fbIF = 0; this.fbIL = 0; this.dcS3 = 0; this.dcLean = 0; this.dcFa = 0; this.lieA = 0; this.autoSide = 0; this.sitTip = 0; this.hAf = 0; this.sitBrake = 0; this.armMask[0] = 1; this.armMask[1] = 1;
     this.dropK = 0;
     this.yieldF.fill(0); this.armYield = 0; this.yieldArm = -1;
+    this.ko = 0;
     this.lowered = 0; this.rollLow = 0; this.rollDone = 0; this.assistOn = 0;
     this.stallT = 0;
     this.stallAt = -1;
@@ -447,6 +454,12 @@ export class BodyFall {
     if (p.descendFootFriction !== 1 && this.dc >= 2 && p.descendRoute === 'kneel' && this.debug.phase < PHASE_SETTLE && ctx.out.frictionScale) {
       ctx.out.frictionScale[this.feet[0]!] = p.descendFootFriction; ctx.out.frictionScale[this.feet[1]!] = p.descendFootFriction;
     }
+    // knockout release (koRelease): at consciousness 0 a staged descent is abandoned at once (wait included: the body-owning
+    // layers below are released), so no stage logic, hand IK or hip assist acts on an unconscious body
+    if (p.koRelease && !(p.consciousness > 0)) {
+      if (this.dcWait === 1) { this.dcWait = 0; measurePose(this.rig, s.states, this.startPose); this.release(); }
+      if (this.dc > 0) { this.dc = 0; this.armK = 0; ctx.emit('descentAbandoned', { reason: 'unconscious' }); }
+    } else this.ko = 0;
     if (this.dcWait === 1 && this.descentWait(ctx)) return 'running';
     S[0] = ctx.elapsed;
     const t = ctx.elapsed;
@@ -560,7 +573,9 @@ export class BodyFall {
     else if (this.dc > 0 && phase < PHASE_REST && this.armK > 0) this.descentReach(ctx);
     if (p.descendArmYield > 0) this.armYieldUpdate(ctx, phase);
     this.write(ctx, phase);
-    ctx.out.minSubsteps = phase < PHASE_SETTLE ? p.fallSubsteps : 0;
+    // knocked out (koRelease): no extra substeps either, the body is a plain ragdoll (measured: with the fall's substeps a
+    // seated knockout left a hand creeping on the floor in 1/10 seeds and settled up to 5.3 s; without, 3.0 s like the ragdoll)
+    ctx.out.minSubsteps = phase < PHASE_SETTLE && this.ko === 0 ? p.fallSubsteps : 0;
     return 'running';
   }
 
@@ -1141,6 +1156,36 @@ export class BodyFall {
         const l = Math.sqrt(x * x + y * y + z * z + w4 * w4) || 1;
         x /= l; y /= l; z /= l; w4 /= l;
         out.pose[o] = x; out.pose[o + 1] = y; out.pose[o + 2] = z; out.pose[o + 3] = w4;
+      }
+    }
+    if (p.koRelease && !(c > 0)) this.writeKnockout(ctx);
+  }
+
+  /**
+   * koRelease at consciousness 0: every joint at passiveTone; at passiveTone 0 (motors off) also a constant command: the pose
+   * measured at the knockout as the target and a fixed damping ratio. The target followed the measured pose before (no spring
+   * error), which changes every step: each change re-activates the joint constraints, so the limp body never fell asleep and
+   * its light parts (feet, hands) kept chattering on the ground. With the motors off the target exerts nothing. With passive
+   * tone left on, the target is the measured pose of every joint (no drive in any direction).
+   */
+  private writeKnockout(ctx: BehaviourContext): void {
+    const out = ctx.out, p = this.params, J = this.J;
+    if (this.ko === 0) { this.ko = 1; measurePose(this.rig, ctx.sensors.states, this.koPose); }
+    const still = p.passiveTone <= 0;
+    for (let j = 0; j < J; j++) {
+      out.tone[j] = p.passiveTone;
+      out.toneWeight[j] = 1;
+      out.poseWeight[j] = 1;
+      if (still) {
+        const o = 4 * j, K = this.koPose;
+        out.pose[o] = K[o]!; out.pose[o + 1] = K[o + 1]!; out.pose[o + 2] = K[o + 2]!; out.pose[o + 3] = K[o + 3]!;
+        out.dampingRatio[j] = 1;
+      } else {
+        // passive tone left on: no spring error anywhere (the hand IK and the arm-yield set wrote after the consciousness pull)
+        const M = this.cur;
+        measureJoint(this.rig, ctx.sensors.states, j, M, 0);
+        const o = 4 * j;
+        out.pose[o] = M[0]!; out.pose[o + 1] = M[1]!; out.pose[o + 2] = M[2]!; out.pose[o + 3] = M[3]!;
       }
     }
   }

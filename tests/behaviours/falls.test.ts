@@ -46,6 +46,24 @@ describe('bodyFall', () => {
     for (let j = 0; j < rig.jointCount; j++) expect(r.frame.tone[j]).toBeCloseTo(0, 9);
   });
 
+  it('koRelease at consciousness 0: passive tone and a constant command while the body moves (the pose at the knockout)', () => {
+    // the shin swings a little every step: without koRelease the target follows the measured pose, with it the command is frozen
+    const swing = (s: SensorFrame, k: number): void => {
+      const o = rig.partNames.indexOf('shin_l') * 13 + 3, h = (-(10 + k) * Math.PI) / 360;
+      const st = s.states as Float32Array;
+      st[o] = Math.sin(h); st[o + 1] = 0; st[o + 2] = 0; st[o + 3] = Math.cos(h);
+    };
+    const knee = J('knee_l');
+    const a = run(20, { consciousness: 0, koRelease: true }, swing, 0), b = run(21, { consciousness: 0, koRelease: true }, swing, 0);
+    for (let j = 0; j < rig.jointCount; j++) {
+      expect(a.frame.tone[j]).toBe(0);
+      expect(a.frame.dampingRatio[j]).toBe(b.frame.dampingRatio[j]);
+      for (let k = 0; k < 4; k++) expect(a.frame.pose[4 * j + k]).toBe(b.frame.pose[4 * j + k]);
+    }
+    const c = run(20, { consciousness: 0 }, swing, 0), d = run(21, { consciousness: 0 }, swing, 0);
+    expect(c.frame.pose[4 * knee]).not.toBe(d.frame.pose[4 * knee]);
+  });
+
   it('an injured arm gets only the impaired viscosity tone while the other arm braces', () => {
     const r = run(20, { injuredArmL: true });
     expect(r.frame.tone[J('elbow_l')]).toBeCloseTo(FALL_PARAMS.impairedTone.default, 6);
