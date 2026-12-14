@@ -25,7 +25,7 @@ import { InjuryDirector } from '../../../behaviours/library/injury/index.js';
 import { LIMB_LEG_L, LIMB_LEG_R } from '../../../behaviours/library/injury/zones.js';
 import { partPointToWorld } from '../../../behaviours/bodyFrame.js';
 import { measureJoint } from '../../../behaviours/library/falls/fall.js';
-import { analyseFall, fallChecks, woundChecks } from './judge.js';
+import { analyseFall, fallChecks, koChecks, woundChecks } from './judge.js';
 import { DURATION, FALL_MODES, PUSH_DIRECTIONS, PUSH_IMPULSES, PUSH_TIME, type FallMode } from './targets.js';
 
 /** World direction for an angle in the character's frame (0 = forward, 90 = toward its left). */
@@ -106,6 +106,11 @@ interface Spec {
    * marks fallStart when the director's bodyFall layer appears. Protective mode only. Without it the scenario owns the
    * fall (director collapse 'none', startFall at balanceLost with the director's caps). */
   readonly directorFall?: boolean;
+  /** Knockout: consciousness drops to 0 (startFall(c, { consciousness: 0 }), the injury director's live update) at this point
+   * of the fall, + delay (s): 'start' (with the fall start), a time (s) after the fall start, a descent stage (the layer's
+   * descentStage event: 'crouch', 'hands', 'seated') or 'rest' (its atRest event). Judged by the knockout checks only.
+   * Protective mode only. */
+  readonly ko?: { readonly at: 'start' | 'crouch' | 'hands' | 'seated' | 'rest' | number; readonly delay?: number };
 }
 
 interface WoundSpec {
@@ -153,6 +158,19 @@ function woundProbe(ctx: ScenarioContext, side: 'l' | 'r'): void {
   }
   ctx.track('jointRelSpeed', ms);
   ctx.track('jointRelSpeedJoint', mj);
+}
+
+/** Knockout tracks: the largest commanded tone (tone x toneScale of the final control frame, any joint), the assist count,
+ * the largest part angular speed (rad/s) and the chest height (m). */
+function koProbe(ctx: ScenarioContext): void {
+  const c = ctx.character, cf = c.control, st = c.sensors.states, P = c.rig.partCount;
+  let mt = 0, mw = 0;
+  for (let j = 0; j < c.rig.jointCount; j++) mt = Math.max(mt, cf.tone[j]! * cf.toneScale[j]!);
+  for (let p = 0; p < P; p++) { const o = p * 13 + 10; mw = Math.max(mw, Math.hypot(st[o]!, st[o + 1]!, st[o + 2]!)); }
+  ctx.track('koTone', mt);
+  ctx.track('koAssists', cf.assists.count);
+  ctx.track('koAngSpeed', mw);
+  ctx.track('koChestY', st[c.rig.partIndex('spine_upper') * 13 + 1]!);
 }
 
 /** Time (s) at which the sink-first scenarios set the balance's sink to 1. */
@@ -210,6 +228,32 @@ function make(spec: Spec, mode: FallMode): AfterStepScenario {
     const wd = directors.get(ctx.world)!.applyHit({ part: w.part, point: [p[0]!, p[1]!, p[2]!], direction: [0, 0, -1], impulse: w.impulse, kind: 'bullet', ...(w.damage !== undefined ? { damage: w.damage } : {}) });
     ctx.mark('wound', { part: w.part, zone: wd.zone, side: wd.side, impulse: w.impulse });
   })) : [];
+  const koState = new WeakMap<World, { s0: number; trig: number; done: boolean }>();
+  const knockout: StepAction = (ctx: ScenarioContext) => {
+    const ko = spec.ko;
+    if (!ko) return;
+    let k = koState.get(ctx.world);
+    if (!k) { k = { s0: -1, trig: -1, done: false }; koState.set(ctx.world, k); }
+    if (k.done) return;
+    const c = ctx.character;
+    if (k.s0 < 0) {
+      if (!c.behaviours.layers.some((l) => l.behaviour === 'bodyFall' && l.status === 'running')) return;
+      k.s0 = ctx.step;
+    }
+    if (k.trig < 0) {
+      const at = ko.at;
+      // events of the last stack update (this step's onStep runs before the next update)
+      const hit = at === 'start' ? true : typeof at === 'number' ? (ctx.step - k.s0) * FIXED_DT >= at
+        : at === 'rest' ? c.behaviours.events.some((e) => e.type === 'atRest')
+          : c.behaviours.events.some((e) => e.type === 'descentStage' && (e.data as { stage?: string } | undefined)?.stage === at);
+      if (!hit) return;
+      k.trig = ctx.step;
+    }
+    if ((ctx.step - k.trig) * FIXED_DT + 1e-9 < (ko.delay ?? 0)) return;
+    k.done = true;
+    startFall(c, { consciousness: 0 });
+    ctx.mark('knockout', { at: String(ko.at), delay: ko.delay ?? 0 });
+  };
   const pushes = spec.pushes.map((p) => at(PUSH_TIME, (ctx) => {
     ctx.character.applyImpulse(p.part, p.impulse);
     ctx.mark('push', { part: p.part, magnitude: Math.hypot(...p.impulse), x: p.impulse[0], y: p.impulse[1], z: p.impulse[2] });
@@ -228,13 +272,14 @@ function make(spec: Spec, mode: FallMode): AfterStepScenario {
       if (spec.wound) directors.set(world, new InjuryDirector(c, { collapse: spec.directorFall ? 'falls' : 'none' }));
     },
     // pushes first, then the hand-over check (a direct start happens on the push step, after the impulse)
-    onStep: stepScript(metaAt0(meta), at(0, markRigRoles), ...shot, ...pushes, handover),
+    onStep: stepScript(metaAt0(meta), at(0, markRigRoles), ...shot, ...pushes, handover, knockout),
     onAfterStep: spec.wound ? (ctx) => {
       directors.get(ctx.world)?.update(FIXED_DT);
       phase3Probe(ctx);
       woundProbe(ctx, spec.wound!.part.endsWith('_l') ? 'l' : 'r');
-    } : phase3Probe,
+    } : spec.ko ? (ctx) => { phase3Probe(ctx); koProbe(ctx); } : phase3Probe,
     evaluate(rec: Recording): readonly Check[] {
+      if (spec.ko) return koChecks(rec);
       const heightAt = terrainFn(STUB_WORLD).heightAt;
       const checks = fallChecks(rec, analyseFall(rec, heightAt));
       return spec.wound ? [...checks, ...woundChecks(rec)] : checks;
@@ -303,6 +348,22 @@ export function fallSpecs(): Spec[] {
     out.push({ family: 'wounded', variant: `knee-${side}`, description: `Bullet (12 N·s, front) into the ${L} knee (top of the shin) at ${WOUND_TIME} s; fall at balanceLost with injuredLeg${side.toUpperCase()}.`, pushes: [], wound: { part: `shin_${side}`, local: [0, 0.17, 0.06], impulse: 12 } });
     out.push({ family: 'wounded', variant: `thigh-${side}`, description: `Three bullets (12 N·s, front) through the ${L} thigh at ${WOUND_TIME}, 1.5 and 2 s (one does not bring it down); fall at balanceLost with injuredLeg${side.toUpperCase()}.`, pushes: [], wound: { part: `thigh_${side}`, local: [0, 0, 0.08], impulse: 12, damage: 1, again: [1.5, 2] } });
   }
+  // knockouts: consciousness to 0 standing, falling, lying, and at each point of the staged side-sit descent (the injury
+  // director's live update). Durations: the knockout point + about 7 s (KO.restWithin and the quiet window inside the run)
+  const sit = { start: 'descend' as const, descendPreset: 'auto' as const };
+  const kos: { variant: string; description: string; base: Partial<Spec>; ko: NonNullable<Spec['ko']>; duration: number }[] = [
+    { variant: 'standing', description: 'Knocked out in quiet standing (fall started directly at consciousness 0).', base: { direct: true }, ko: { at: 'start' }, duration: 8 },
+    { variant: 'falling', description: 'Pushed forward (150 N·s), knocked out 0.3 s after balanceLost, mid-fall.', base: { pushes: [{ part: 'spine_upper', impulse: [0, 0, 150] }] }, ko: { at: 0.3 }, duration: 9 },
+    { variant: 'lying', description: 'Pushed backward (150 N·s), knocked out 0.5 s after the fall is at rest.', base: { pushes: [{ part: 'spine_upper', impulse: [0, 0, -150] }] }, ko: { at: 'rest', delay: 0.5 }, duration: 11 },
+    { variant: 'descent-open', description: 'Voluntary descent at the defaults, knocked out 1 s in.', base: { direct: true, fall: { start: 'descend' } }, ko: { at: 1 }, duration: 9 },
+    { variant: 'descent-wait', description: 'Staged side-sit descent after the balance sink, knocked out 0.2 s after the call (still in its wait: the balance holds the body).', base: { direct: true, sinkThen: 3.5, fall: sit }, ko: { at: 0.2 }, duration: 3.5 + 8 },
+    { variant: 'descent-crouch', description: 'Staged side-sit descent, knocked out 1 s into the crouch.', base: { direct: true, sinkThen: 3.5, fall: sit }, ko: { at: 'crouch', delay: 1 }, duration: 3.5 + 10 },
+    { variant: 'descent-hands', description: 'Staged side-sit descent, knocked out 0.3 s after the hands stage began.', base: { direct: true, sinkThen: 3.5, fall: sit }, ko: { at: 'hands', delay: 0.3 }, duration: 3.5 + 12 },
+    { variant: 'descent-seated', description: 'Staged side-sit descent, knocked out 0.5 s after sitting down (propped on the planted arm).', base: { direct: true, sinkThen: 3.5, fall: sit }, ko: { at: 'seated', delay: 0.5 }, duration: 3.5 + 14 },
+    { variant: 'descent-propped', description: 'Staged side-sit descent, knocked out 2 s after sitting down (leaning on the planted arm or lowering).', base: { direct: true, sinkThen: 3.5, fall: sit }, ko: { at: 'seated', delay: 2 }, duration: 3.5 + 16 },
+    { variant: 'descent-lying', description: 'Staged side-sit descent, knocked out 0.5 s after it is at rest lying down.', base: { direct: true, sinkThen: 3.5, fall: sit }, ko: { at: 'rest', delay: 0.5 }, duration: 3.5 + 20 },
+  ];
+  for (const k of kos) out.push({ pushes: [], ...k.base, family: 'ko', variant: k.variant, description: `${k.description} Knockout checks only.`, ko: k.ko, duration: k.duration });
   // the same wounds with the director owning the fall (the viewer's path): what the user sees
   for (const w of out.filter((o) => o.family === 'wounded')) {
     out.push({ ...w, family: 'woundedDir', description: `${w.description} Director path: the InjuryDirector starts the fall itself (collapse 'falls').`, directorFall: true });
@@ -316,7 +377,7 @@ function scale(v: Vec3, k: number): Vec3 {
 
 export function buildPhase3Scenarios(modes: readonly FallMode[] = FALL_MODES): AfterStepScenario[] {
   const out: AfterStepScenario[] = [];
-  for (const spec of fallSpecs()) for (const m of modes) if (!spec.directorFall || m === 'protective') out.push(make(spec, m));
+  for (const spec of fallSpecs()) for (const m of modes) if ((!spec.directorFall && !spec.ko) || m === 'protective') out.push(make(spec, m));
   return out;
 }
 

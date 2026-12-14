@@ -37,7 +37,8 @@ Director options (defaults): `reach` true, `reachDelay` 0.3 s, `reachMinSeverity
 true, `legFavour` true (`favourMax` 0.6, `favourGain` 1.5), `collapse` 'falls' (or 'limp', 'none'), `sinkCrouch` true
 (`baseKneeBend` 8°, `sinkKneeBend` 30° for a balance without `sink`), `reachParams`,
 `reactionParams`, `conditionParams`, `onEvent`, `twoHands` true, `reachVariation` 0, `legGone` true (`legGoneCap` 0.15,
-`legGoneDelayMin` 0.5 s, `legGoneDelayMax` 1 s).
+`legGoneDelayMin` 0.5 s, `legGoneDelayMax` 1 s, `legGoneLift` false, `legGoneLiftDelayMin` 1.6 s, `legGoneLiftDelayMax` 2.2 s,
+`legGoneLiftLoose` 1), `looseLegs` true.
 
 ## Wound record
 
@@ -209,6 +210,10 @@ wound that no longer bleeds fades on the same clock.
   and capable (≥ 0.7) and no other wound bleeds enough for a hand (an arterial one gets both regardless). Two hands
   press harder: the bleed × (1 − `pressureFactor2` 0.8) instead of × (1 − `pressureFactor` 0.6). The `pressure` event
   carries `hands` (1 or 2); `wound.pressureHands` reads it.
+- Chest and abdomen: stacked (armReach `stack: true`: one hand on the wound, the other palm on its back, pressing
+  through it; measured seed 1: hands 0.1–0.3 cm apart across, 7 cm along the normal). The neck stays side by side (the
+  stack on the throat is not ready: 7–17 mm into the neck). A stacked hold that loses a hand goes on with the other,
+  unstacked.
 - Only on the front (the entry within 45° of straight ahead: local z > 0 and z ≥ |x|). A flank, side-of-neck or back
   wound gets one hand: two hands side by side there drift off the wound.
 - A thigh (or other limb) wound gets one hand while standing (a second costs balance). The second hand would join
@@ -316,6 +321,18 @@ restarted balance layer (e.g. the walking controller handing back) gets them aga
   leg weakening, `staggerFatigue`, when the host turns it on); the director only times it, so the two compose: if the
   balance gives out first, `balanceLost` → `startFall` as always and the legGone event is `cancelled`. It is also
   cancelled if the leg comes back above the cap (a bruise fading), or the body goes down another way first.
+- With the balance's single-support stance (bodyBalanceB `liftLeg`, balance 955fce7) and `legGoneLift` (default false)
+  the stagger stands on the good leg with the dead foot lifted: `liftLeg` at the stagger, the seeded delay from
+  `legGoneLiftDelayMin`..`Max` (1.6–2.2 s; after a hit the foot is off the ground ≈ 1.0–1.1 s after the command), then
+  `liftLeg` 0 (the foot goes down) and the descent over the good leg. While the foot is still down the ankle is held (a
+  loose ankle there lets the body roll onto that side and the weight shift fails); once it is up it keeps
+  `legGoneLiftLoose` (default 1) of its looseness and dangles. Measured (3 N·s shin bullet, damage 0.7, bone, seeds 1-3):
+  foot up 0.77 s of the 1.93 s stagger, clearance up to 5.8 cm, ankle dropped 22° against 5° standing, then the
+  descent. A heavy hit (12–15 N·s) leaves the body too disturbed to shift in time: the balance gives up with
+  `balanceLost` 'singleSupport' ≈ 1.07 s after the command and the fall starts there (phase 3 woundedDir shin and thigh:
+  all of them). Off by default for that reason: on, phase 3 woundedDir went 59 -> 49/60 (thigh-l 10 runs and shin-l
+  seed 9: "no snap at the take-over" after the singleSupport give-up) and p4-leggone-shin-l/r 10 -> 0/10 (balanceLost
+  before the descent).
 - Descents go down over the good leg: `startDescent(..., { descendSide })` with the other leg's side for a legGone
   descent, and for a bleed-out descent the clearly stronger leg's side (capability difference ≥ 0.1), else 'none'.
   `injury.descentSide` reads the last one.

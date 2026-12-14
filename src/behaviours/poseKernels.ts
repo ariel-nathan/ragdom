@@ -2,7 +2,7 @@
  * Internal pose kernels shared by pose.ts and anatomy.ts (allocation-free; module
  * scratch, single-threaded). Not part of the public API.
  */
-import { clamp, mulInto, normalizeAt, wrapAngle } from './quat.js';
+import { mulInto, normalizeAt, wrapAngle } from './quat.js';
 import { KIND_HINGE, type RigCache } from './rigCache.js';
 
 const q0 = new Float64Array(4);
@@ -183,8 +183,14 @@ export function clampSTInto(c: RigCache, j: number, q: Float32Array | Float64Arr
   if (sw < 0) { sx = -sx; sy = -sy; sz = -sz; sw = -sw; tx = -tx; tw = -tw; }
   let changed = false;
   // twist
-  const ta = wrapAngle(2 * Math.atan2(tx, tw));
-  const tc = clamp(ta, c.lim[6 * j + 4]!, c.lim[6 * j + 5]!);
+  // wrapAngle and clamp written out (same arithmetic; a double returned from a call V8 does not inline is boxed)
+  let ta = 2 * Math.atan2(tx, tw);
+  if (ta > Math.PI || ta <= -Math.PI) {
+    ta = ta - 2 * Math.PI * Math.floor((ta + Math.PI) / (2 * Math.PI));
+    if (ta <= -Math.PI) ta += 2 * Math.PI;
+  }
+  const tlo = c.lim[6 * j + 4]!, thi = c.lim[6 * j + 5]!;
+  const tc = ta < tlo ? tlo : ta > thi ? thi : ta;
   if (Math.abs(tc - ta) > LIMIT_TOL) {
     tx = Math.sin(tc / 2);
     tw = Math.cos(tc / 2);
@@ -194,9 +200,13 @@ export function clampSTInto(c: RigCache, j: number, q: Float32Array | Float64Arr
   const hP = c.halfP[j]!, hN = c.halfN[j]!;
   if (c.cone[j] === 1) {
     const ky = Math.sin(hP / 2), kz = Math.sin(hN / 2);
-    const e = (ky > 1e-12 ? (sy / ky) ** 2 : sy !== 0 ? Infinity : 0) + (kz > 1e-12 ? (sz / kz) ** 2 : sz !== 0 ? Infinity : 0);
-    if (e > 1 + LIMIT_TOL) {
-      if (e === Infinity) {
+    // a swing component on a zero-range axis makes the ellipse value infinite; flagged instead of merging the Infinity
+    // constant into the double (which boxes it). Same branches: an infinite e was > 1 + LIMIT_TOL and === Infinity.
+    // (Infinity + NaN is NaN: an infinite part with a NaN other part was no clamp, hence `e === e`.)
+    const e = (ky > 1e-12 ? (sy / ky) ** 2 : 0) + (kz > 1e-12 ? (sz / kz) ** 2 : 0);
+    const inf = ((!(ky > 1e-12) && sy !== 0) || (!(kz > 1e-12) && sz !== 0)) && e === e;
+    if (inf || e > 1 + LIMIT_TOL) {
+      if (inf || e === Infinity) {
         if (!(ky > 1e-12)) sy = 0;
         if (!(kz > 1e-12)) sz = 0;
         const e2 = (ky > 1e-12 ? (sy / ky) ** 2 : 0) + (kz > 1e-12 ? (sz / kz) ** 2 : 0);
@@ -265,10 +275,20 @@ export function clampJointInto(c: RigCache, pose: Float32Array | Float64Array, j
   if (c.kind[joint] === KIND_HINGE) {
     normalizeAt(pose, o);
     savedQ[0] = pose[o]!; savedQ[1] = pose[o + 1]!; savedQ[2] = pose[o + 2]!; savedQ[3] = pose[o + 3]!;
-    const a = twistAngleAbout(pose, o, c.axis, 3 * joint);
+    // twistAngleAbout, wrapAngle and writeAxisAngle written out (same arithmetic): a double passed to or returned from a
+    // call V8 does not inline is boxed, which allocated on every clamped hinge
+    const axis = c.axis, ai = 3 * joint;
+    const p = pose[o]! * axis[ai]! + pose[o + 1]! * axis[ai + 1]! + pose[o + 2]! * axis[ai + 2]!;
+    let a = 2 * Math.atan2(p, pose[o + 3]!);
+    if (a > Math.PI || a <= -Math.PI) {
+      a = a - 2 * Math.PI * Math.floor((a + Math.PI) / (2 * Math.PI));
+      if (a <= -Math.PI) a += 2 * Math.PI;
+    }
     const lo = c.lim[6 * joint]!, hi = c.lim[6 * joint + 1]!;
     // always rewritten as a pure rotation about the hinge axis (drops off-axis parts)
-    writeAxisAngle(pose, o, c.axis, 3 * joint, a < lo ? lo : a > hi ? hi : a);
+    const angle = a < lo ? lo : a > hi ? hi : a;
+    const s = Math.sin(angle / 2);
+    pose[o] = axis[ai]! * s; pose[o + 1] = axis[ai + 1]! * s; pose[o + 2] = axis[ai + 2]! * s; pose[o + 3] = Math.cos(angle / 2);
     storeCorrection(pose, o);
     return;
   }

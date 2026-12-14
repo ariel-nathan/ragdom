@@ -101,4 +101,44 @@ describe('bodyFall entry points (real world)', () => {
     expect(react.status).not.toBe('stopped');
     w.dispose();
   });
+
+  it('koRelease: knocked out standing, every motor off and the body falls asleep (all part speeds exactly 0) within 6 s', async () => {
+    const w = await createWorld({ seed: 3 });
+    const c = spawnOnTerrain(w, flatTerrain(w), {});
+    c.behaviours.start(bodyBalanceB);
+    holdSpawnPose(c);
+    for (let i = 0; i < 30; i++) w.step();
+    startFall(c, { start: 'direct', consciousness: 0, koRelease: true });
+    let maxTone = 0;
+    for (let i = 0; i < 360; i++) {
+      w.step();
+      if (i >= 6) for (let j = 0; j < c.rig.jointCount; j++) maxTone = Math.max(maxTone, c.control.tone[j]! * c.control.toneScale[j]!);
+    }
+    expect(maxTone).toBe(0);
+    let v = 0;
+    for (let p = 0; p < c.rig.partCount; p++) for (let k = 7; k < 13; k++) v = Math.max(v, Math.abs(c.sensors.states[p * 13 + k]!));
+    expect(v).toBe(0);
+    w.dispose();
+  });
+
+  it('koRelease: a knockout during the staged descent wait releases the balance at once and abandons the descent', async () => {
+    const w = await createWorld({ seed: 1 });
+    const c = spawnOnTerrain(w, flatTerrain(w), {});
+    c.behaviours.start(bodyBalanceB);
+    holdSpawnPose(c);
+    for (let i = 0; i < 60; i++) w.step();
+    startDescent(c, { descendFeedback: 1, descendRoute: 'sit', descendWait: 5, descendBeginTime: 5, koRelease: true });
+    for (let i = 0; i < 10; i++) w.step();
+    // still waiting: the balance holds the body
+    expect(c.behaviours.layers.some((l) => l.behaviour === 'bodyBalanceB' && l.status === 'running')).toBe(true);
+    startFall(c, { consciousness: 0 });
+    const types: string[] = [];
+    for (let i = 0; i < 3; i++) { w.step(); for (const e of c.behaviours.events) types.push(e.type + ':' + String((e.data as { reason?: string } | undefined)?.reason ?? '')); }
+    expect(c.behaviours.layers.some((l) => l.behaviour === 'bodyBalanceB' && l.status === 'running')).toBe(false);
+    expect(types).toContain('descentAbandoned:unconscious');
+    for (let i = 0; i < 12; i++) w.step();
+    expect(c.control.assists.count).toBe(0);
+    for (let j = 0; j < c.rig.jointCount; j++) expect(c.control.tone[j]! * c.control.toneScale[j]!).toBe(0);
+    w.dispose();
+  });
 });

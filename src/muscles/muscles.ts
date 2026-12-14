@@ -9,6 +9,7 @@ import { createEndRange } from './endRange.js';
 import { createGravityCompensation } from './gravityComp.js';
 import { createInertiaGains } from './inertiaGains.js';
 import { GRAVITY, STATE_STRIDE } from '../core/types.js';
+import { hypot3, hypot4 } from '../core/math.js';
 
 /**
  * Create the muscle system of one character.
@@ -24,6 +25,11 @@ export function createMuscleSystem(
   const J = rig.jointCount;
   const passive = options.passiveFriction ?? DEFAULT_PASSIVE_FRICTION;
   const minTone = options.minTone ?? 1e-3;
+  // Scalar constants of the joint loop, read from a typed array: a captured or imported number is a
+  // tagged value, and merging it into a double (tone = toneMax) allocated a HeapNumber per joint once
+  // TurboFan could not fold it (imported bindings under the tsx / vite transforms; any captured
+  // constant once a second world has created a second closure of apply)
+  const K = Float64Array.of(minTone, TONE_MAX);
   // Per joint: Rp0⁻¹ (conjugate of the parent's rest rotation) and Rc0.
   const rp0inv = new Float64Array(J * 4);
   const rc0 = new Float64Array(J * 4);
@@ -121,7 +127,7 @@ export function createMuscleSystem(
         const k4 = j * 4;
         // D_j (normalised defensively)
         let dx = pose[k4]!, dy = pose[k4 + 1]!, dz = pose[k4 + 2]!, dw = pose[k4 + 3]!;
-        const l = Math.hypot(dx, dy, dz, dw);
+        const l = hypot4(dx, dy, dz, dw);
         if (l > 1e-9) {
           dx /= l; dy /= l; dz /= l; dw /= l;
         } else {
@@ -149,9 +155,10 @@ export function createMuscleSystem(
 
         let tone = frame.tone[j]! * frame.toneScale[j]!;
         if (!(tone > 0)) tone = 0;
-        if (tone > TONE_MAX) tone = TONE_MAX;
+        const toneMax = K[1]!;
+        if (tone > toneMax) tone = toneMax;
         const k3 = j * 3;
-        if (tone < minTone) {
+        if (tone < K[0]!) {
           drives[k3] = 0;
           drives[k3 + 1] = 0;
           drives[k3 + 2] = 0;
@@ -186,7 +193,7 @@ export function createMuscleSystem(
         vec[0] = a.vector[i * 3]!;
         vec[1] = a.vector[i * 3 + 1]!;
         vec[2] = a.vector[i * 3 + 2]!;
-        const mag = Math.hypot(vec[0], vec[1], vec[2]);
+        const mag = hypot3(vec[0], vec[1], vec[2]);
         if (!(mag > 0)) continue;
         if (a.kind[i] === 1) {
           backend.addTorque(bodies[part]!, vec);
@@ -247,7 +254,7 @@ export function passiveDampingCoefficients(rig: RigInfo, ratio: number): Float64
       const pm = rig.partMass[i]!, p = parts[i]!.position;
       m += pm; x += pm * p[0]; y += pm * p[1]; z += pm * p[2];
     }
-    const d = m > 0 ? Math.hypot(x / m - a[0], y / m - a[1], z / m - a[2]) : 0;
+    const d = m > 0 ? hypot3(x / m - a[0], y / m - a[1], z / m - a[2]) : 0;
     out[j] = 2 * ratio * Math.sqrt(m * GRAVITY * d * rig.jointChainInertia[j]!);
   }
   return out;
