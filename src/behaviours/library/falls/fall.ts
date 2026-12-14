@@ -55,7 +55,7 @@ export interface FallParams {
   consciousness: number; passiveTone: number; start: 'balanceLost' | 'direct' | 'descend'; reactTime: number;
   strength: number; descendTime: number; descendTone: number; descendFallDistance: number;
   descendFeedback: number; descendAnkleGain: number; descendHipGain: number; descendLateralGain: number; descendLead: number;
-  descendTolerance: number; descendKneelTime: number; descendLoadN: number; descendHold: number; descendHandLead: number; descendWait: number; descendBeginTolerance: number; descendBeginSpeed: number; descendBeginTime: number; descendIntegral: number; descendHandShare: number; descendToeLead: number; descendHandTouchN: number; descendLeanTime: number; descendHandWeightN: number; descendRoute: 'kneel' | 'sit'; descendSitLetGoY: number; descendSitHandBack: number; descendLieTime: number; descendSitSideReach: number; descendSinkSpeed: number; descendSitSideBack: number; descendSitTouchY: number; descendForearm: number; descendForearmY: number; descendForearmTime: number; descendHeadSpeed: number; descendForearmShare: number; descendForearmYield: number; descendFootFriction: number; descendAssist: number; descendSide: 'none' | 'left' | 'right'; descendSideShift: number; descendSideAbd: number; rollDoneSpeed: number; rollDoneTime: number;
+  descendTolerance: number; descendKneelTime: number; descendLoadN: number; descendHold: number; descendHandLead: number; descendWait: number; descendBeginTolerance: number; descendBeginSpeed: number; descendBeginTime: number; descendIntegral: number; descendHandShare: number; descendToeLead: number; descendHandTouchN: number; descendLeanTime: number; descendHandWeightN: number; descendRoute: 'kneel' | 'sit'; descendSitLetGoY: number; descendSitHandBack: number; descendLieTime: number; descendSitSideReach: number; descendSinkSpeed: number; descendSitSideBack: number; descendSitTouchY: number; descendForearm: number; descendForearmY: number; descendForearmTime: number; descendHeadSpeed: number; descendForearmShare: number; descendForearmYield: number; descendFootFriction: number; descendAssist: number; descendSide: 'none' | 'left' | 'right' | 'auto'; descendPreset: 'auto' | 'none'; descendSideSitStrength: number; descendSideShift: number; descendSideAbd: number; rollDoneSpeed: number; rollDoneTime: number;
   braceTone: number; headTone: number; trunkTone: number; legTone: number;
   yieldTone: number; yieldDamping: number; trunkYieldTone: number; yieldTime: number;
   settleDelay: number; settleSpeed: number; settleTimeout: number; relaxTime: number;
@@ -269,7 +269,7 @@ export class BodyFall {
     this.dcS1 = 0; this.dcS2 = 0; this.dcHold = 0; this.armK = 0; this.dcSupported = 0;
     this.dcWait = this.dc > 0 ? 1 : 0; this.dcWaitT = 0; this.dcQuiet = 0; this.announced = 0;
     if (this.dcWait === 0) this.release();
-    this.fbHip = 0; this.fbAnk = 0; this.fbAbd = 0; this.fbIF = 0; this.fbIL = 0; this.dcS3 = 0; this.dcLean = 0; this.dcFa = 0; this.lieA = 0; this.sitTip = 0; this.hAf = 0; this.sitBrake = 0; this.armMask[0] = 1; this.armMask[1] = 1;
+    this.fbHip = 0; this.fbAnk = 0; this.fbAbd = 0; this.fbIF = 0; this.fbIL = 0; this.dcS3 = 0; this.dcLean = 0; this.dcFa = 0; this.lieA = 0; this.autoSide = 0; this.sitTip = 0; this.hAf = 0; this.sitBrake = 0; this.armMask[0] = 1; this.armMask[1] = 1;
     this.dropK = 0;
     this.lowered = 0; this.rollLow = 0; this.rollDone = 0; this.assistOn = 0;
     this.stallT = 0;
@@ -429,6 +429,8 @@ export class BodyFall {
     this.dcWait = 0;
     measurePose(this.rig, st, this.startPose);
     this.release();
+    // descendSide auto: toward the foot that carries more weight as the descent begins (left on a tie)
+    if (p.descendSide === 'auto') this.autoSide = f && f[this.feet[1]!]! > f[this.feet[0]!]! ? -1 : 1;
     ctx.emit('descentStage', { stage: fall ? 'fall' : 'crouch', waited: this.dcWaitT, error: err });
     if (fall) { this.dc = 0; this.armK = 0; ctx.emit('descentAbandoned', { error: err }); }
     return false;
@@ -518,8 +520,11 @@ export class BodyFall {
       // knees, elbows) it runs at 1/lowerTime, so the arms let it down slowly instead of dropping the face onto the ground.
       // The neck's own blend (S[11]) waits for the trunk: the head stays held until the chest is down.
       const trunkDown = s.partContact[this.spL] === 1 || s.partContact[this.spU] === 1;
-      S[3] = Math.min(1, S[3]! + dt / (trunkDown ? p.relaxTime : p.lowerTime));
-      if (trunkDown) S[11] = Math.min(1, S[11]! + dt / p.relaxTime);
+      // forearm lowering (staged descent, descendForearm): the settle blends progress only while the head sinks slower than
+      // descendHeadSpeed (the head is lowered onto the arm by neck and shoulder, not released); 1 otherwise
+      const hOk = this.dc > 0 && p.descendForearm > 0 ? Math.max(0.02, Math.min(1, (p.descendHeadSpeed + s.states[this.headPart * STRIDE + 8]!) / p.descendHeadSpeed)) : 1;
+      S[3] = Math.min(1, S[3]! + hOk * dt / (trunkDown ? p.relaxTime : p.lowerTime));
+      if (trunkDown) S[11] = Math.min(1, S[11]! + hOk * dt / p.relaxTime);
       // 'lowered' (once): the trunk is on the ground (settling can start while still propped on hands and knees)
       if (trunkDown && this.lowered === 0) { this.lowered = 1; ctx.emit('lowered', { posture: REST_CLASSES[S[6]!] ?? 'other' }); }
       // follow a change of lying class once it has held 0.3 s
@@ -625,7 +630,7 @@ export class BodyFall {
     }
     if (this.dc === 1) {
       this.dcS1 = Math.min(1, this.dcS1 + gate * dt / p.descendTime);
-      if (this.dcS1 >= 1) { this.dc = 2; this.setHandTargets(ctx); ctx.emit('descentStage', { stage: 'hands' }); }
+      if (this.dcS1 >= 1) { this.dc = 2; if (p.descendSide === 'auto' && this.autoSide === 0) this.autoSide = eL >= 0 ? 1 : -1; this.setHandTargets(ctx); ctx.emit('descentStage', { stage: 'hands' }); }
     } else {
       if (this.dcLean === 0) this.dcS2 = Math.min(1, this.dcS2 + gate * dt / p.descendKneelTime);
       this.armK = Math.min(1, this.dcS2 * 2);
@@ -719,7 +724,8 @@ export class BodyFall {
       }
       // the squat stops deepening from the touch until the hand carries its load (leaning onto it, not sitting back)
       const sink = -st[this.pelvisPart * STRIDE + 8]!;
-      const brake = Math.max(0, Math.min(1, (p.descendSinkSpeed - sink) / p.descendSinkSpeed)) * (this.hAf >= 0.5 * p.descendHandWeightN ? 1 : 0) * headOk;
+      // the hand share scales the rate (a step at half load stalled sink seeds with the hand at 60-80 N, body still)
+      const brake = Math.max(0, Math.min(1, (p.descendSinkSpeed - sink) / p.descendSinkSpeed)) * Math.min(1, this.hAf / (0.5 * p.descendHandWeightN)) * headOk;
       const gate = this.dcSupported === 1 ? 1 : this.sitBrake === 1 ? brake : this.dcLean > 0 ? 0 : Math.max(0, 1 - err / p.descendTolerance);
       this.dcS2 = Math.min(1, this.dcS2 + gate * dt / p.descendKneelTime);
       this.armK = Math.min(1, this.armK + dt / 0.4);
@@ -847,7 +853,9 @@ export class BodyFall {
   }
 
   /** descendSide as a sign along the character's left (+1 left, −1 right, 0 none). */
-  private sideSign(): number { const d = this.params.descendSide; return d === 'left' ? 1 : d === 'right' ? -1 : 0; }
+  private sideSign(): number { const d = this.params.descendSide; return d === 'left' ? 1 : d === 'right' ? -1 : d === 'auto' ? this.autoSide : 0; }
+  /** descendSide auto: resolved at the hands stage (+1 left, −1 right; 0 before) */
+  private autoSide = 0;
   private readonly fbPose: Float32Array;
   private readonly fb3 = new Float64Array(3);
   /** pose[j] = pose[j] * F, F the hip (flexion, ab/adduction) or ankle (dorsiflexion) feedback rotation. Allocation-free. */
