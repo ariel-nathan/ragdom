@@ -30,6 +30,8 @@ interface SkinSource {
   readonly parts: readonly { geometry: THREE.BufferGeometry; material: THREE.Material | THREE.Material[] }[];
   readonly makeFit: () => SkeletonFit;
   readonly boneCount: number;
+  /** The same model fitted and baked to another rig (a loaded glTF model: the spine4 variant's characters). */
+  readonly forRig?: (rig: RigDefinition) => SkinSource;
   dispose(): void;
 }
 
@@ -100,6 +102,7 @@ export async function loadModelSource(url: string, rig: RigDefinition): Promise<
   const inv = new Float64Array(16);
   skel.boneInverses.forEach((m, i) => { m4Invert(m.elements, 0, inv, 0); bindWorld.set(inv, i * 16); });
   const bind = { names, parents, bindWorld };
+  const build = (rig: RigDefinition): SkinSource & { report: string } => {
   const fit0 = new SkeletonFit(rig, bind);
   const parts: { geometry: THREE.BufferGeometry; material: THREE.Material | THREE.Material[] }[] = [];
   let tris = 0;
@@ -131,8 +134,11 @@ export async function loadModelSource(url: string, rig: RigDefinition): Promise<
   return {
     parts, boneCount: names.length, report,
     makeFit: () => new SkeletonFit(rig, bind),
+    forRig: (r) => build(r),
     dispose: () => { for (const p of parts) p.geometry.dispose(); },
   };
+  };
+  return build(rig);
 }
 
 export class SkinLayer implements ViewLayer {
@@ -148,6 +154,8 @@ export class SkinLayer implements ViewLayer {
   /** The rig the current body list is drawn with: `rig`, or the spine4 variant when the bodies have its extra trunk bodies. */
   private active: RigDefinition;
   private model?: SkinSource;
+  /** The model fitted to the other rigs shown (the spine4 variant), built on first use. */
+  private readonly modelFor = new Map<RigDefinition, SkinSource>();
   private readonly identity = new THREE.Matrix4();
   /** Last frame seen (the recording player only sends frames on seek): re-applied after a rebuild. */
   private lastFrame: Float32Array | undefined;
@@ -177,6 +185,8 @@ export class SkinLayer implements ViewLayer {
 
   setModel(source: SkinSource | undefined): void {
     this.model?.dispose();
+    for (const m of this.modelFor.values()) m.dispose();
+    this.modelFor.clear();
     this.model = source;
     if (this.style === 'model') this.rebuild();
   }
@@ -196,8 +206,13 @@ export class SkinLayer implements ViewLayer {
 
   private source(): SkinSource | undefined {
     if (this.style === 'shapes') return undefined;
-    // the model is fitted to `rig` (today's body): not drawn on a spine4-variant character
-    if (this.style === 'model') return this.active === this.rig ? this.model : undefined;
+    // the model is fitted to `rig` (today's body); a spine4-variant character gets it fitted to its own rig
+    if (this.style === 'model') {
+      if (this.active === this.rig || !this.model?.forRig) return this.active === this.rig ? this.model : undefined;
+      let m = this.modelFor.get(this.active);
+      if (!m) { m = this.model.forRig(this.active); this.modelFor.set(this.active, m); }
+      return m;
+    }
     let m = this.mannequins.get(this.active);
     if (!m) { m = mannequinSource(this.active); this.mannequins.set(this.active, m); }
     return m[this.style];
@@ -357,6 +372,7 @@ export class SkinLayer implements ViewLayer {
     this.warmFill.removeFromParent();
     for (const m of this.mannequins.values()) { m.ivory.dispose(); m.tint.dispose(); }
     this.mannequins.clear();
+    for (const m of this.modelFor.values()) m.dispose();
     this.model?.dispose();
   }
 }
