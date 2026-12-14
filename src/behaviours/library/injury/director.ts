@@ -71,7 +71,9 @@ export interface InjuryDirectorOptions {
   readonly config?: Partial<InjuryConfig>;
   /** Hand to the wound (default true). */
   readonly reach?: boolean;
-  /** Seconds after a hit before the hand goes to it (the reaction comes first). */
+  /** Seconds after a hit before the hand sets off toward it (the reaction comes first). Default 0.3; reference systems
+   *  range from 0.1–0.2 s to 0.5 s. A heavy bleed sets off within 0.3 s and an arterial one within 0.1 s whatever this
+   *  is (the urgent clamp takes the smaller). Live: setReachDelay(). */
   readonly reachDelay?: number;
   /** Lowest severity that draws a hand. */
   readonly reachMinSeverity?: number;
@@ -96,6 +98,15 @@ export interface InjuryDirectorOptions {
   /** Seeded spread of the contact press per wound (config `seed`, wound id): press = 0.6 ± variation/2 (default 0).
    *  Off by default: armReach's reach on some arm wounds has no margin for it yet (±0.05 costs arm-back 2/10). */
   readonly reachVariation?: number;
+  /** A leg that cannot bear weight (capability < legGoneCap, e.g. a shattered shin, damage 1 → 0) while standing: the
+   *  body staggers on the other leg for a seeded legGoneDelayMin..legGoneDelayMax s, then goes down under control
+   *  (startDescent), the weight on the good leg (favour) so it goes down on that side. Default true, 0.15, 0.5..1 s.
+   *  The stagger itself is the balance's (its own per-step leg weakening, `staggerFatigue`, when the host turns it on):
+   *  the director only times it, and a balanceLost first is a startFall as always. */
+  readonly legGone?: boolean;
+  readonly legGoneCap?: number;
+  readonly legGoneDelayMin?: number;
+  readonly legGoneDelayMax?: number;
   /** World time at which this director starts: the model clock (and every event's `time`) starts here (default 0). */
   readonly timeOrigin?: number;
   /** Spare an injured leg through the balance layer's favourLeft / favourRight: favour = min(favourMax, favourGain ×
@@ -180,10 +191,14 @@ export class InjuryDirector {
   private fallConsc = -1;
   /** Limb capabilities last passed to the fall layer. */
   private readonly fallCaps = new Float64Array(4);
-  /** Why the fall started: '' none, 'descent', 'balanceLost', 'unconscious'. */
+  /** Why the fall started: '' none, 'descent', 'legGone', 'balanceLost', 'unconscious'. */
   private fallCause = '';
   private favourCmdL = 0;
   private favourCmdR = 0;
+  /** A leg that cannot bear weight: 2 left, 3 right (limb index), -1 none; the stagger's end (model time). */
+  private legGoneLimb = -1;
+  private legGoneEnd = 0;
+  private legGoneDelay = 0;
   private readonly opts: Required<Omit<InjuryDirectorOptions, 'config' | 'onEvent' | 'reachParams' | 'reactionParams' | 'conditionParams'>>;
   private readonly V = new Float64Array(12);
 
@@ -193,6 +208,7 @@ export class InjuryDirector {
     this.opts = {
       reach: options.reach ?? true, reachDelay: options.reachDelay ?? 0.3, reachMinSeverity: options.reachMinSeverity ?? 0.1,
       reachTimeout: options.reachTimeout ?? 3, reachLostGrace: options.reachLostGrace ?? 1, reachRetry: options.reachRetry ?? 2, timeOrigin: options.timeOrigin ?? 0, twoHands: options.twoHands ?? true, reachVariation: options.reachVariation ?? 0,
+      legGone: options.legGone ?? true, legGoneCap: options.legGoneCap ?? 0.15, legGoneDelayMin: options.legGoneDelayMin ?? 0.5, legGoneDelayMax: options.legGoneDelayMax ?? 1,
       clutchGain: options.clutchGain ?? 16, clutchMin: options.clutchMin ?? 3, clutchMax: options.clutchMax ?? 20, guard: options.guard ?? true,
       legFavour: options.legFavour ?? true, favourMax: options.favourMax ?? 0.6, favourGain: options.favourGain ?? 1.5,
       collapse: options.collapse ?? (options.limpWhenUnconscious === false ? 'none' : 'falls'),
@@ -217,6 +233,10 @@ export class InjuryDirector {
   /** Mark hands busy (e.g. holding a weapon): a busy hand is never sent to a wound; a hold on it moves to the other hand
    *  (a two-hand hold goes on with one hand without lifting it). */
   setHandsBusy(left: boolean, right: boolean): void { this.busyL = left; this.busyR = right; }
+  /** Host: the delay before the hand sets off toward a new wound (s, clamped to 0..2; see the reachDelay option). Takes
+   *  effect for wounds not yet reached for. */
+  setReachDelay(seconds: number): void { (this.opts as { reachDelay: number }).reachDelay = Math.min(2, Math.max(0, seconds)); }
+  get reachDelaySeconds(): number { return this.opts.reachDelay; }
   get heldHand(): string { return this.reachLayer ? this.reachHand : ''; }
 
   /** World position of a wound's surface point now (out). */
@@ -493,6 +513,8 @@ export class InjuryDirector {
     if (!this.opts.reach) return;
     // falling / lying: the fall layer owns every joint (no hand to the wound until a get-up exists)
     if (this.fallLayer) return;
+    // a leg gone: no hand to a wound while the body staggers on the other leg (bending over would lose the stance)
+    if (this.legGoneLimb >= 0) { if (this.reachLayer) { const w = this.reachWound; this.stopReach(); this.handEvent(w, this.reachHand, 'released'); } return; }
     if (m.stage >= STAGE_UNCONSCIOUS) { if (this.reachLayer) { const w = this.reachWound; this.stopReach(); this.handEvent(w, this.reachHand, 'released'); } return; }
     let best: Wound | null = null, bestScore = 0;
     for (const w of m.wounds) {
@@ -688,13 +710,17 @@ export class InjuryDirector {
       for (let i = 0; i < evs.length; i++) if (evs[i]!.type === 'balanceLost') { cause = 'balanceLost'; break; }
       if (cause === '' && m.stage >= STAGE_UNCONSCIOUS) cause = 'unconscious';
       if (cause === '' && m.stage >= STAGE_SINKING && this.sinkReady()) cause = 'descent';
+      if (this.opts.legGone) {
+        const lg = this.legGoneStep(cause !== '');
+        if (cause === '' && lg) cause = 'legGone';
+      }
       if (cause !== '') {
         const L = m.limb;
         // limb capabilities (0..1): the fall layer resists motion in an impaired limb in proportion to 1 − cap
         const p = { strength: str, consciousness: consc, capArmL: L[0]!, capArmR: L[1]!, capLegL: L[2]!, capLegR: L[3]! };
         this.fallCaps.set(L);
         // knocked out / killed while standing: startFall with consciousness 0 (fully passive: a loose neck stays loose)
-        this.fallLayer = cause === 'descent' ? startDescent(c, p) : startFall(c, p);
+        this.fallLayer = cause === 'descent' || cause === 'legGone' ? startDescent(c, p) : startFall(c, p);
         this.fallCause = cause;
         this.fallStrength = str; this.fallConsc = consc;
         if (this.reachLayer) { const w = this.reachWound; this.stopReach(); this.handEvent(w, this.reachHand, 'released'); }
@@ -715,6 +741,39 @@ export class InjuryDirector {
       this.fallLayer = startFall(c, { capArmL: L[0]!, capArmR: L[1]!, capLegL: L[2]!, capLegR: L[3]! });
       F.set(L);
     }
+  }
+
+  /** A leg that cannot bear weight while standing: start / time / cancel the stagger. True when it is over (go down).
+   *  `other`: the body goes down another way this step (balanceLost, unconscious, sinking). */
+  private legGoneStep(other: boolean): boolean {
+    const m = this.model, L = m.limb, cap = this.opts.legGoneCap;
+    const limb = L[2]! < cap && L[2]! <= L[3]! ? 2 : L[3]! < cap ? 3 : -1;
+    if (this.legGoneLimb >= 0 && (limb < 0 || other || m.stage >= STAGE_UNCONSCIOUS)) {
+      this.events.push({ type: 'legGone', time: m.time, limb: this.legGoneLimb === 2 ? 'legL' : 'legR', phase: 'cancelled', delay: this.legGoneDelay });
+      this.legGoneLimb = -1;
+      return false;
+    }
+    if (limb < 0 || other || m.stage >= STAGE_UNCONSCIOUS) return false;
+    if (this.legGoneLimb < 0) {
+      // standing: the balance layer runs
+      let standing = false;
+      const ls = this.character.behaviours.layers;
+      for (let i = 0; i < ls.length; i++) if (ls[i]!.behaviour === this.opts.balanceId && ls[i]!.status === 'running') { standing = true; break; }
+      if (!standing) return false;
+      // seeded by the worst wound on that leg
+      let wid = 0, worst = -1;
+      for (let i = 0; i < m.wounds.length; i++) { const w = m.wounds[i]!; if (w.limb === limb && w.severity > worst) { worst = w.severity; wid = w.id; } }
+      const o = this.opts;
+      this.legGoneLimb = limb;
+      this.legGoneDelay = o.legGoneDelayMin + (o.legGoneDelayMax - o.legGoneDelayMin) * this.vary(wid + 7919);
+      this.legGoneEnd = m.time + this.legGoneDelay;
+      this.events.push({ type: 'legGone', time: m.time, limb: limb === 2 ? 'legL' : 'legR', phase: 'stagger', delay: this.legGoneDelay });
+      return false;
+    }
+    if (m.time < this.legGoneEnd) return false;
+    this.events.push({ type: 'legGone', time: m.time, limb: this.legGoneLimb === 2 ? 'legL' : 'legR', phase: 'descent', delay: this.legGoneDelay });
+    this.legGoneLimb = -1;
+    return true;
   }
 
   /** Sink has had time to reach 1 (the balance applies it at ≤ 0.5 / s), or the balance has no sink. */
@@ -751,7 +810,10 @@ export class InjuryDirector {
     // a wound below the knee that a hand will go to: no favour on that leg. The reach bends the body over it (armReach's
     // leg assist); with the weight shifted off it too the stance is lost (measured: 15 N·s shin hit, favour 0.6:
     // notCapturable 10/10; without favour 10/10 stand, see p4-zone-shin-front).
-    if (this.opts.reach) {
+    if (this.legGoneLimb >= 0) {
+      // a leg gone: all the weight on the good leg (no reach now, so the below-knee rule does not apply)
+      if (this.legGoneLimb === 2) { fl = this.opts.favourMax; fr = 0; } else { fr = this.opts.favourMax; fl = 0; }
+    } else if (this.opts.reach) {
       const ws = m.wounds;
       for (let i = 0; i < ws.length; i++) {
         const w = ws[i]!;

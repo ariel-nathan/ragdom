@@ -183,7 +183,11 @@ export type InjuryEvent =
    *  (this hand cannot get there), 'timeout' (no reached / unreachable from the reach within reachTimeout: treated as
    *  lost), 'released' (stopped: unconscious, wound closed, or no hand left). hand: 'left' | 'right' | 'auto' (the
    *  reach picks the nearer free hand; reached / lost / unreachable name the hand that did). */
-  | { type: 'hand'; time: number; woundId: number; hand: string; state: 'start' | 'reached' | 'lost' | 'unreachable' | 'timeout' | 'released' | 'letGo' };
+  | { type: 'hand'; time: number; woundId: number; hand: string; state: 'start' | 'reached' | 'lost' | 'unreachable' | 'timeout' | 'released' | 'letGo' }
+  /** From the director: a leg that cannot bear weight (capability < legGoneCap) while standing. phase 'stagger' (the
+   *  director waits `delay` s, the balance keeps the body up on the other leg), 'descent' (startDescent), 'cancelled'
+   *  (the leg came back, the body went down another way, or the stagger was cut by balanceLost: startFall). */
+  | { type: 'legGone'; time: number; limb: 'legL' | 'legR'; phase: 'stagger' | 'descent' | 'cancelled'; delay: number };
 
 export const LIMB_NAMES = ['armL', 'armR', 'legL', 'legR'] as const;
 

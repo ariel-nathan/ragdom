@@ -139,6 +139,16 @@ export const TWO_HAND = {
   heavy: 25, light: 15, gut: 40, after: 9, busyAt: 6, shove: 120, shoveAt: 5,
   pressShareMin: 0.85, bothWithin: 3, splitWithin: 4, gutFlexMin: 10,
 } as const;
+/** A leg that cannot bear weight (shin bullet, damage 1 → leg capability 0): stagger on the good leg for the seeded
+ *  0.5–1 s, then a controlled descent. */
+export const LEG_GONE = {
+  impulse: 15, damage: 1, after: 6,
+  delayMin: 0.5, delayMax: 1, tol: 0.02,
+  /** Good leg's share of the foot load over the second half of the stagger. */
+  goodLoadMin: 0.7,
+  /** Pelvis height at the end: down (m). */
+  downPelvisMax: 0.45,
+} as const;
 export const HOLD_STEP = { woundImpulse: 10, pushAt: 2.6, push: 45, after: 4.5, pressureShareMin: 0.7 } as const;
 
 export const BLEED = {

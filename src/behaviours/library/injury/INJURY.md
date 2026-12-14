@@ -29,13 +29,15 @@ below), `heldWound` / `heldHand` (the hand on a wound), `woundWorldPoint(wound, 
 
 Host controls: `bandage(woundId?)`, `heal({ blood, closeWounds, revive, pain })` (stages go back; reach failures are
 forgotten), `setFrozen(true)` (no bleeding, no recovery), `snapshot()` / `InjuryModel.restore()` (JSON-safe),
-`dispose()`.
+`dispose()`, `setReachDelay(s)` (live: the delay before the hand sets off toward a new wound; reference systems use
+0.1–0.2 s to 0.5 s; a heavy bleed still sets off within 0.3 s and an arterial one within 0.1 s), `setHandsBusy(l, r)`.
 
 Director options (defaults): `reach` true, `reachDelay` 0.3 s, `reachMinSeverity` 0.1, `reachTimeout` 3 s, `reachLostGrace` 1 s,
 `reachRetry` 2 s, `timeOrigin` 0, `guard`
 true, `legFavour` true (`favourMax` 0.6, `favourGain` 1.5), `collapse` 'falls' (or 'limp', 'none'), `sinkCrouch` true
 (`baseKneeBend` 8°, `sinkKneeBend` 30° for a balance without `sink`), `reachParams`,
-`reactionParams`, `conditionParams`, `onEvent`.
+`reactionParams`, `conditionParams`, `onEvent`, `twoHands` true, `reachVariation` 0, `legGone` true (`legGoneCap` 0.15,
+`legGoneDelayMin` 0.5 s, `legGoneDelayMax` 1 s).
 
 ## Wound record
 
@@ -228,6 +230,14 @@ at 0.5 / s, so it comes in over ~1 s). Condition (`conditionParams`, layer `inju
 - The limb capabilities (`state.limb`, 0..1) are in the FIRST call: the fall layer fades in over a fraction of a
   second, and without them it drives a shot knee straight during that fade (falls owner: 88–112° at 360–425 N·m on the
   director path; 0–6° and 0 N·m with the caps in the first call).
+- A leg that cannot bear weight (capability < `legGoneCap` 0.15: a shattered shin, damage 1, takes it to 0) while
+  standing: `legGone` event phase `stagger` with the seeded `delay` (0.5–1 s; config `seed`, the leg's worst wound).
+  The body stays up on the other leg meanwhile: all the weight on it (favour `favourMax` on the gone leg) and no hand
+  sets off (bending over on one leg loses the stance; a reach under way is released). Then phase `descent` and
+  `startDescent` with the caps: it goes down over the good leg. The stagger's motion is the balance's own (its per-step
+  leg weakening, `staggerFatigue`, when the host turns it on); the director only times it, so the two compose: if the
+  balance gives out first, `balanceLost` → `startFall` as always and the legGone event is `cancelled`. It is also
+  cancelled if the leg comes back above the cap (a bruise fading), or the body goes down another way first.
 - From then on strength, consciousness and the four caps are passed on live, in steps of 0.02, by calling `startFall`
   again with the full set (idempotent on a running fall layer: it passes them on and cuts any remaining fade-in);
   `injury.fall` is the handle. The hand leaves the wound (a `hand` released event).
