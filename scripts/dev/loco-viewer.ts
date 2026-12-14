@@ -3,6 +3,7 @@
  * at PRIORITY.upperBody, the tone layer at 100, an InjuryDirector), CharacterController with startBalance/handleFalls
  * false, walk straight at --v from t = 1 s. Prints the time of the first fall (pelvis < 0.6 m) and arm/trunk numbers.
  *   tsx scripts/dev/loco-viewer.ts --v 0.4 --arms natural|classic|off --t 20 --seed 1 [--every 1]
+ *   injury: --femoral <t> [--hitPart thigh_l --hitDir [1,0,0]] [--favCap 0.6 --favGain 1.5 --favRate 0.6|Infinity] [--timeScale 4] [--wire 1]
  */
 import { createWorld } from '../../src/world/index.js';
 import { createToneController } from '../../src/harness/scenarios/kit.js';
@@ -20,6 +21,7 @@ const params = JSON.parse(arg('params', '{}'));
 const armParams = JSON.parse(arg('armParams', '{}'));
 const injury = arg('injury', '1') === '1';
 const femoral = +arg('femoral', '-1'), timeScale = +arg('timeScale', '1'), wire = arg('wire', '1') === '1';
+const hitPart = arg('hitPart', 'thigh_r'), hitDir = JSON.parse(arg('hitDir', '[-1,0,0]')), favCap = +arg('favCap', '0.6'), favGain = +arg('favGain', '1.5'), favRate = +arg('favRate', '0.6');
 const strength = +arg('strength', '1'), favL = +arg('favL', '0'), favR = +arg('favR', '0'), weakAt = +arg('weakAt', '-1'), stopAt = +arg('stopAt', '-1');
 
 function defaultsOf(def: { params: Record<string, { default: unknown }> }): Record<string, unknown> {
@@ -35,7 +37,7 @@ if (arms !== 'off') c.behaviours.start(armsCounterbalance as never, { ...default
 const tone = createToneController(1);
 c.behaviours.start(tone.def, {}, { fadeIn: 0, priority: 100 }).setWeight(0);
 const inj = injury ? new InjuryDirector(c, { config: { timeScale } }) : null;
-const cc = new CharacterController(c, { startBalance: false, handleFalls: false, params });
+const cc = new CharacterController(c, { startBalance: false, handleFalls: false, params, favourRate: favRate });
 cc.setCondition({ strength, favourLeft: favL, favourRight: favR });
 const dt = 1 / 60;
 const steps: { t: number; foot: string; z: number }[] = [];
@@ -50,12 +52,12 @@ for (let i = 0; i < Math.round(T / dt); i++) {
   world.step();
   inj?.update(dt);
   if (inj && femoral >= 0 && Math.abs(t - femoral) < dt / 2) {
-    const w = inj.applyHit({ part: 'thigh_r', direction: [-1, 0, 0], impulse: 4, kind: 'bullet', arterial: true });
+    const w = inj.applyHit({ part: hitPart, direction: hitDir, impulse: 4, kind: 'bullet', arterial: true });
     console.log(`  ${t.toFixed(2)} femoral hit: zone ${w.zone} severity ${w.severity.toFixed(2)}`);
   }
   if (inj && wire) { // the proposed injury → walker wiring: strength, and favour from leg wounds (as the director does for balance)
     let fl = 0, fr = 0;
-    for (const w of inj.wounds) if (/thigh|knee|shin|foot/.test(w.zone)) { const f = Math.min(0.6, 1.5 * w.severity); if (w.side > 0) fl = Math.max(fl, f); else if (w.side < 0) fr = Math.max(fr, f); }
+    for (const w of inj.wounds) if (/thigh|knee|shin|foot/.test(w.zone)) { const f = Math.min(favCap, favGain * w.severity); if (w.side > 0) fl = Math.max(fl, f); else if (w.side < 0) fr = Math.max(fr, f); }
     cc.setCondition({ strength: inj.strength, favourLeft: fl, favourRight: fr });
   }
   if (every > 0 && inj && i % Math.round(every / dt) === 0) console.log(`  inj stage ${inj.stage} strength ${inj.strength.toFixed(2)} cap ${cc.speedCap.toFixed(2)}`);

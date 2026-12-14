@@ -80,7 +80,7 @@ describe('locomotion judge', () => {
     }
     for (let k = 0; k * 0.543 < 10; k++) footsteps.push({ t: k * 0.543, foot: k % 2 ? 'r' : 'l', x: k % 2 ? -0.08 : 0.08, z: 0.76 * k, predErr: 0, tdVh: 0, tdVy: 0, sw80p: 0, sw80v: 0, sw90p: 0, sw90v: 0, sw100p: 0, sw100v: 0, swHipSat: 0, latMargin: 0, reach: 0 });
     const spec: LocoSpec = { name: 'syn', stage: 1, duration: 10, speed: 1.4, command: () => undefined, steady: [[1, 9]] };
-    return { run: { scenario: 'syn', seed: 1, dt, n, data, footsteps, modes: [], gaits: [], hash: '0', msPerStep: 0.5 }, spec };
+    return { run: { scenario: 'syn', seed: 1, dt, n, data, footsteps, modes: [], gaits: [], hash: '0', msPerStep: 0.5, peakTorque: { ffReq: { hip: 0, knee: 0, ankle: 0 }, applied: { hip: 0, knee: 0, ankle: 0 } }, torqueLimits: { hip: 220, knee: 220, ankle: 120 } }, spec };
   }
   it('passes an ideal human-like walk', () => {
     const { run, spec } = synthetic();
@@ -153,6 +153,25 @@ describe('locomotion layer ownership (CharacterController)', () => {
     expect(running(c, 'bodyBalanceB')).toBe(false);
   }, 30000);
 
+  it('back on balance after a walk: the host-tuned bodyBalanceB params are reused (plus favour)', async () => {
+    const world = await createWorld({ seed: 1 });
+    const c = spawnOnTerrain(world, flatTerrain(world), { heading: 0 });
+    c.behaviours.start(bodyBalanceB, { stanceWidth: 0.3 }, { priority: PRIORITY.balance, fadeIn: 0 });
+    const cc = new CharacterController(c, { handleFalls: false, startBalance: false });
+    cc.setVelocity(0, 0.4);
+    run(world, cc, 2.5);
+    expect(running(c, 'bodyBalanceB')).toBe(false);
+    cc.setCondition({ favourLeft: 0.2 });
+    cc.setVelocity(0, 0);
+    let t = 0;
+    while (cc.state.mode !== 'idle' && t < 8) { world.step(); cc.update(); t += 1 / 60; }
+    expect(cc.state.mode).toBe('idle');
+    const bal = c.behaviours.layers.find((l) => l.behaviour === 'bodyBalanceB' && l.status === 'running') as unknown as { params: Record<string, unknown> };
+    expect(bal.params.stanceWidth).toBeCloseTo(0.3, 6);
+    expect(bal.params.favourLeft).toBeCloseTo(0.2, 6);
+    expect(bal.params.warmStart).toBe(false);
+  }, 30000);
+
   it('a fall started by someone else: fallen at once, and nothing restarted under it', async () => {
     const { c, cc, world } = await setup(false);
     run(world, cc, 0.5);
@@ -179,11 +198,40 @@ describe('locomotion layer ownership (CharacterController)', () => {
     cc.resume();
     expect(cc.state.mode).toBe('idle');
     expect(running(c, 'bodyBalanceB')).toBe(true);
+    cc.setVelocity(0, 0); // the condition checks standing (walking with favour is the probe's job)
     cc.setCondition({ strength: 1, favourRight: 1 });
-    expect(cc.speedCap).toBeCloseTo(0.35, 5);
+    // favour is ramped (default 0.6 /s), not stepped: half a second in it is at 0.3, after two seconds at 1
+    run(world, cc, 0.5);
+    expect(cc.favourApplied[1]).toBeGreaterThan(0.25);
+    expect(cc.favourApplied[1]).toBeLessThan(0.35);
+    run(world, cc, 1.5);
+    expect(cc.favourApplied[1]).toBe(1);
+    expect(cc.speedCap).toBeCloseTo(0.2, 5);
     cc.setCondition({ favourRight: 0, strength: 0.2 });
     expect(cc.speedCap).toBe(0);
+    cc.setVelocity(0, 0.4);
     run(world, cc, 1);
     expect(cc.state.mode).toBe('idle'); // too weak: the command does not start walking
+  }, 30000);
+});
+
+describe('locomotion assists', () => {
+  async function walk(params: Record<string, number>, each: (cc: CharacterController, i: number) => void, s = 4): Promise<CharacterController> {
+    const world = await createWorld({ seed: 1 });
+    const c = spawnOnTerrain(world, flatTerrain(world), { heading: 0 });
+    const cc = new CharacterController(c, { handleFalls: false, params: { recoverHandOver: 0, ...params } as never });
+    cc.setVelocity(0, 0.4);
+    for (let i = 0; i < s * 60; i++) { world.step(); cc.update(); each(cc, i); }
+    return cc;
+  }
+  it('off by default: no assist force at all', async () => {
+    await walk({}, (cc) => { expect(cc.state.assist).toBe(0); expect(cc.loco ? cc.loco.debug.assistFrac : 0).toBe(0); });
+  }, 30000);
+  it('on: bounded by assistMax (fraction of body weight), exposed in state, and gone after stop()', async () => {
+    let peak = 0;
+    const cc = await walk({ assistForward: 0.05, assistLateral: 0.05, assistUpright: 0.05, assistMax: 0.04 }, (k) => { peak = Math.max(peak, k.state.assist); expect(k.state.assist).toBeLessThanOrEqual(0.04 + 1e-9); });
+    expect(peak).toBeGreaterThan(0);
+    cc.stop();
+    expect(cc.state.assist).toBe(0);
   }, 30000);
 });

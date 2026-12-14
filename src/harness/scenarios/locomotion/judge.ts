@@ -156,6 +156,8 @@ export interface StairRow {
   swHipSat: number;
   /** Capture point inward of the stance foot at lift-off (mean, 10th percentile; m) and fore-aft reach headroom (mean, min; m). */
   latMargin: number; latMarginP10: number; reach: number; reachMin: number;
+  /** Assist force applied in the window (mean, max; fraction of body weight). 0 = pure physics. */
+  assistMean: number; assistMax: number;
 }
 
 export function staircaseRow(run: LocoRun, spec: LocoSpec): StairRow {
@@ -167,7 +169,7 @@ export function staircaseRow(run: LocoRun, spec: LocoSpec): StairRow {
   for (let i = 0; i < n; i++) if (Math.hypot(col(i, 1), col(i, 2)) > 0.05) cmdEnd = col(i, 0);
   if ((spec.params?.stepInPlace ?? 0) > 0) cmdEnd = spec.duration;
   const t0 = (spec.params?.stepInPlace ?? 0) > 0 ? 2 : 3, t1 = Math.min(cmdEnd, fellAt - 0.5);
-  let xr = 0, xn = 0, sw2 = 0;
+  let xr = 0, xn = 0, sw2 = 0, asSum = 0, asMax = 0;
   let m = 0, v = 0, py = 0, pitch = 0, ds = 0, ssN = 0, ssSat = 0, dsN = 0, dsSat = 0, hip = 0;
   for (let i = 0; i < n; i++) {
     const t = col(i, 0);
@@ -177,6 +179,7 @@ export function staircaseRow(run: LocoRun, spec: LocoSpec): StairRow {
     if (ph === 0) { ds++; dsN++; dsSat += col(i, 19) > 0 || col(i, 20) > 0 ? 1 : 0; }
     else if (ph === 1) { ssN++; const stanceL = col(i, 10) > 0 && col(i, 11) === 0; ssSat += (stanceL ? col(i, 19) : col(i, 20)) > 0 ? 1 : 0; }
     hip += col(i, 21) > 0 || col(i, 22) > 0 ? 1 : 0;
+    const as = col(i, 31); asSum += as; if (as > asMax) asMax = as;
     const xe = col(i, 24); if (xe === xe) { xr += xe * xe; xn++; }
     // lateral velocity relative to the commanded direction (straight scenarios: +z)
     const cx = col(i, 1), cz = col(i, 2), cl = Math.hypot(cx, cz);
@@ -223,6 +226,7 @@ export function staircaseRow(run: LocoRun, spec: LocoSpec): StairRow {
     swHipSat: meanOf(fs.map((f) => f.swHipSat)),
     latMargin: meanOf(fs.map((f) => f.latMargin)), latMarginP10: pct(fs.map((f) => f.latMargin), 0.1),
     reach: meanOf(fs.map((f) => f.reach)), reachMin: pct(fs.map((f) => f.reach), 0),
+    assistMean: m ? asSum / m : 0, assistMax: asMax,
     tdVh: fs.length ? fs.reduce((a, f) => a + f.tdVh, 0) / fs.length : NaN, tdVy: fs.length ? fs.reduce((a, f) => a + f.tdVy, 0) / fs.length : NaN,
     xiRms: xn ? Math.sqrt(xr / xn) : NaN, predErr: fs.length ? fs.reduce((a, f) => a + (f.predErr === f.predErr ? f.predErr : 0), 0) / fs.length : NaN,
   };

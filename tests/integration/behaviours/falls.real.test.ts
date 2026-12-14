@@ -62,6 +62,29 @@ describe('bodyFall entry points (real world)', () => {
     w.dispose();
   });
 
+  it('the fall handle sets one joint capability (by index or name), cuts the fade-in, and rejects unknown joints', async () => {
+    const w = await createWorld({ seed: 3 });
+    const c = spawnOnTerrain(w, flatTerrain(w), {});
+    c.behaviours.start(bodyBalanceB);
+    holdSpawnPose(c);
+    for (let i = 0; i < 30; i++) w.step();
+    const h = startFall(c, {});
+    w.step();
+    expect(h.weight).toBeLessThan(0.5);
+    const knee = c.rig.jointNames.indexOf('knee_l'), hip = c.rig.jointNames.indexOf('hip_l');
+    h.setJointCapability('knee_l', 0);
+    w.step();
+    expect(h.weight).toBe(1);
+    const impl = (h as unknown as { impl: { jointCap(j: number): number } }).impl;
+    expect(impl.jointCap(knee)).toBe(0);
+    expect(impl.jointCap(hip)).toBe(1);
+    h.setJointCapability(knee, -1);
+    expect(impl.jointCap(knee)).toBe(1);
+    expect(startFall(c, {}).setJointCapability).toBe(h.setJointCapability);
+    expect(() => h.setJointCapability('nope', 0)).toThrow(RangeError);
+    w.dispose();
+  });
+
   it('startFall stops every body-owning layer below it by priority band and keeps condition and reaction layers', async () => {
     const w = await createWorld({ seed: 4 });
     const c = spawnOnTerrain(w, flatTerrain(w), {});
