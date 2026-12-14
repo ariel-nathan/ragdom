@@ -44,7 +44,7 @@
           <tr><td><kbd>P</kbd> / <kbd>H</kbd></td><td>Push or Hit tool (Hit: click to wound, drag to aim and hit harder)</td></tr>
           <tr><td><kbd>B</kbd></td><td>bandage the wounds</td></tr>
           <tr><td><kbd>O</kbd></td><td>show / hide the wound dots</td></tr>
-          <tr><td><kbd>W</kbd> / <kbd>S</kbd></td><td>walk / stop (Developer &gt; Walking, experimental): straight ahead along the start heading only, it cannot turn yet</td></tr>
+          <tr><td><kbd>W</kbd> / <kbd>S</kbd> / <kbd>A</kbd> / <kbd>D</kbd></td><td>walk / stop / turn left / turn right (Developer &gt; Walking: animated walking; shoot or push mid-stride and the body takes over physically, then blends back once balanced)</td></tr>
           <tr><td>Drag empty space</td><td>orbit &middot; right-drag pan &middot; wheel zoom</td></tr>
           <tr><td><kbd>R</kbd></td><td>reset</td></tr>
           <tr><td><kbd>Space</kbd></td><td>pause / play</td></tr>
@@ -77,12 +77,13 @@
           <button data-speed="0.1">&#8530;</button>
         </div>
         <span class="sep" id="walk-sep" hidden></span>
-        <div id="walk" class="seg" hidden title="Walk straight ahead along the start heading (W walk, S stop). Experimental: no turning yet.">
+        <div id="walk" class="seg" hidden title="Animated walking: speed in m/s (W walk, S stop, A / D turn). A hit or push mid-stride hands the body to physics.">
           <button data-walk="0">Stand</button>
-          <button data-walk="0.2">0.2</button>
-          <button data-walk="0.4">0.4</button>
-          <button data-walk="0.6">0.6</button>
-          <button data-walk="0.8" class="risky" title="0.8 m/s and faster: falls after a few steps today">0.8+ (falls)</button>
+          <button data-walk="0.5">0.5</button>
+          <button data-walk="1">1.0</button>
+          <button data-walk="1.4">1.4</button>
+          <button data-walk="2">2.0</button>
+          <button data-walk="3" title="3 m/s: a hit at this speed usually ends in a fall (the standing balancer cannot stop a run)">3.0</button>
         </div>
         <span class="sep"></span>
         <label id="ground"><span class="lbl">Ground</span> <select id="sel-terrain" title="Ground"></select></label>
@@ -114,7 +115,7 @@
             </select>
           </div>
           <div class="row">
-            <label class="inline" title="Experimental locomotion: the character walks straight ahead (W / S, speeds in the toolbar); it replaces the standing balance while moving. Changing it resets. Remembered; ?walking=1"><input type="checkbox" id="chk-walking" /> Walking (experimental)</label>
+            <label class="inline" title="Animated walking (needs balance B): the animation poses the body (W / S walk and stop, A / D turn, speeds in the toolbar); a hit hands it to physics and it blends back once balanced. Changing it resets. Remembered; ?walking=1"><input type="checkbox" id="chk-walking" /> Walking (animated)</label>
           </div>
           <div class="row">
             <label class="inline" title="An unhurt character's legs tire on every recovery step of a stagger, so a long stagger ends: it steadies or goes down (bodyBalanceB staggerFatigue 0.15, hipsLow 0.8; current balance only). Live, remembered; ?tire=1"><input type="checkbox" id="chk-tire" /> Tire in long staggers</label>

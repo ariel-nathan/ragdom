@@ -116,8 +116,8 @@ export class Ui {
   private readonly bloodFill = el<HTMLElement>('blood-fill');
   private lastInjury = '';
   private walkBtns: HTMLButtonElement[] = [];
-  /** Speed W walks at (the last speed picked; default 0.4 m/s). */
-  walkSpeed = 0.4;
+  /** Speed W walks at (the last speed picked; default 1.4 m/s). */
+  walkSpeed = 1.4;
 
   constructor(handlers: UiHandlers, scenarios: readonly { name: string; description: string }[], terrains: readonly string[] = [], currentTerrain = 'flat', currentBalance = 'B', openDev = false) {
     const click = (id: string, fn: () => void): void => {
@@ -361,7 +361,7 @@ export class Ui {
     if (f.balance === '0') out.push(['Balance off', 'warn', 'Developer > Balance is off']);
     if (f.balance !== '0' && f.arms === 'classic') out.push(['Old arms', 'warn', 'Developer > Arms: held (old), the classic armsCounterbalance']);
     if (f.balance !== '0' && f.arms === 'off') out.push(['Arms layer off', 'warn', 'Developer > Arms: off (the balance holds the arms)']);
-    if (f.walking) out.push(['Walking (experimental)', 'warn', 'Developer > Walking: W / S walk and stop, straight ahead only; a wounded walker slows and limps']);
+    if (f.walking) out.push(['Animated walking', 'warn', 'Developer > Walking: W / S walk and stop, A / D turn; the animation poses the body until a hit hands it to physics, then it blends back once balanced']);
     if (f.falls === 'old') out.push(['Old falls', 'warn', 'Developer > Falls: old (the balance gives up and holds its pose; limp when unconscious)']);
     if (f.tone !== 1) out.push([`Muscle tone ${f.tone.toFixed(2)}`, 'warn']);
     if (f.pinned) out.push(['Pelvis pinned', 'warn']);

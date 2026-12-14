@@ -21,7 +21,7 @@ import type { Recording } from '../../src/harness/types';
 import type { FootEvent } from './footMarkers';
 import { characterState, conditionWords, worstBleed, type CharacterState } from './words';
 import { startFall } from '../../src/behaviours/library/falls/index';
-import { CharacterController } from '../../src/behaviours/library/locomotion/characterController';
+import { AnimatedLocomotion } from '../../src/behaviours/library/locomotion/animated/index';
 import { InjuryDirector, JOINT_SLOTS, type HitKind, type InjuryEvent, type Wound } from '../../src/behaviours/library/injury/index';
 import type { Vec3 } from '../../src/core/types';
 import { bodyLocalPoint } from './recordedWounds';
@@ -62,7 +62,8 @@ export interface LiveOptions {
   /** Falls: protective (bodyFall, owned by the injury director: collapse 'falls', default) or old (collapse 'limp': the
    *  balance's give-up pose, limp when unconscious). */
   readonly falls?: FallsChoice;
-  /** Experimental walking (locomotion CharacterController per character; needs balance on). */
+  /** Walking: animation-driven locomotion (AnimatedLocomotion per character: kinematic while undisturbed, physical on
+   *  a hit, back to animation once balanced). Needs balance B. */
   readonly walking?: boolean;
   /** Unhurt characters tire in long staggers (bodyBalanceB staggerFatigue + hipsLow; B only). Default off. */
   readonly tire?: boolean;
@@ -74,8 +75,10 @@ export interface LiveOptions {
 export const TIRE_PARAMS = { staggerFatigue: 0.15, hipsLow: 0.8 } as const;
 const TIRE_OFF = { staggerFatigue: 0, hipsLow: 0 } as const;
 
-/** Walking speeds offered (m/s). Up to 0.6 holds today; 0.8 and above falls after a few steps (locomotion stage 1). */
-export const WALK_SPEEDS = [0.2, 0.4, 0.6, 0.8] as const;
+/** Walking speeds offered (m/s; animated locomotion, src/behaviours/library/locomotion/animated). */
+export const WALK_SPEEDS = [0.5, 1.0, 1.4, 2.0, 3.0] as const;
+/** Heading change of one A / D press (rad). */
+export const WALK_TURN = Math.PI / 8;
 
 export const FALLS_CHOICES = ['protective', 'old'] as const;
 export type FallsChoice = (typeof FALLS_CHOICES)[number];
@@ -136,9 +139,11 @@ export class LiveSession {
   private walkingOn = false;
   private tireOn = false;
   /** Per character (walking on): the locomotion controller, its start heading (rad, 0 = +Z) and the commanded speed. */
-  walkers: (CharacterController | undefined)[] = [];
+  walkers: (AnimatedLocomotion | undefined)[] = [];
   private walkHeading: number[] = [];
   private walkCmd: number[] = [];
+  private fallenFor: number[] = [];
+  private walkT0 = 0;
   /** Per character: the running fall layer (protective falls only). */
   private falls: (FallTrack | undefined)[] = [];
   private recorder: Recorder | undefined;
@@ -164,7 +169,7 @@ export class LiveSession {
     const s = new LiveSession(world, opts.seed, opts);
     s.armsChoice = opts.arms ?? 'natural';
     s.fallsChoice = opts.falls ?? 'protective';
-    s.walkingOn = (opts.walking ?? false) && opts.balance;
+    s.walkingOn = (opts.walking ?? false) && opts.balance && opts.balanceImpl === 'B';
     s.tireOn = opts.tire ?? false;
     s.terrain = buildTerrain(world, opts.terrain);
     const definition = createHumanoid({ spineSegments: opts.spine ?? 2 });
@@ -211,7 +216,7 @@ export class LiveSession {
       sinceStep: this.world.time - t.lastStep,
       ...(this.injuries[ci] ? { injuryStage: this.injuries[ci]!.stage } : {}),
       ...(this.falls[ci] ? { fall: this.falls[ci]!.phase } : {}),
-      ...(this.walkers[ci] && /moving|turning/.test(this.walkers[ci]!.state.mode) ? { walking: this.walkers[ci]!.state.speed } : {}),
+      ...(this.walkers[ci] && this.walkers[ci]!.mode === 'animated' && (this.walkCmd[ci] ?? 0) > 0 ? { walking: this.walkCmd[ci]! } : {}),
     });
   }
 
@@ -292,42 +297,58 @@ export class LiveSession {
 
   /** Switch walking on / off. Resets the scene (the controller takes over the balance layer). */
   setWalking(on: boolean): void {
-    on = on && this.opts.balance;
+    on = on && this.opts.balance && this.opts.balanceImpl === 'B';
     if (on === this.walkingOn) return;
     this.walkingOn = on;
     this.reset();
   }
 
   /**
-   * One CharacterController per character over the running bodyBalanceB. It swaps balance and the locomotion layer
-   * itself; falls stay with the injury director (handleFalls false: the director starts the fall on the locomotion
-   * layer's balanceLost too, one owner). The director is the controller's `locomotion` handle: a wounded walker slows
-   * and favours the hurt leg. Called after startInjuries.
+   * One AnimatedLocomotion per character. It is enabled after the character has stood for half a second (it stops the
+   * running bodyBalanceB and blends into the animation); a hit above its threshold hands the body to physics
+   * (bodyBalanceB started warm), smaller ones flinch; once balanced it blends back. Falls stay with the injury director
+   * (handleFalls false: the director starts the fall on the balance's balanceLost). The director is the walker's
+   * `locomotion` handle (a wounded walker slows; too weak: physics). Called after startInjuries.
    */
   private startWalkers(): void {
+    for (const w of this.walkers) w?.dispose();
     this.walkers = [];
     this.walkHeading = [];
     this.walkCmd = [];
+    this.fallenFor = [];
+    this.walkT0 = this.world.time;
     if (!this.walkingOn) return;
     for (const c of this.characters) {
-      const cc = new CharacterController(c, { startBalance: false, handleFalls: false });
-      this.walkers[c.id] = cc;
-      // the director drives the walk's condition (setCondition: speed cap from strength, favour of a hurt leg: a limp)
-      this.injuries[c.id]?.setLocomotion(cc);
+      const w = new AnimatedLocomotion(this.world, c, { handleFalls: false });
+      this.walkers[c.id] = w;
+      this.injuries[c.id]?.setLocomotion(w);
       this.walkHeading[c.id] = Number.isFinite(c.sensors.heading) ? c.sensors.heading : 0;
       this.walkCmd[c.id] = 0;
+      this.fallenFor[c.id] = 0;
     }
   }
 
-  /** Walk straight ahead along the start heading at `speed` m/s (0 = stop). No turning yet. */
+  /** Walk along the walk heading at `speed` m/s (0 = stop). */
   setWalk(ci: number, speed: number): void {
-    const cc = this.walkers[ci];
-    if (!cc) return;
+    const w = this.walkers[ci];
+    if (!w) return;
     const h = this.walkHeading[ci] ?? 0;
-    cc.setVelocity(Math.sin(h) * speed, Math.cos(h) * speed);
-    cc.setFacing(h);
+    w.setVelocity(Math.sin(h) * speed, Math.cos(h) * speed);
+    w.setFacing(h);
     if (this.walkCmd[ci] !== speed) this.mark('walk', { character: ci, speed });
     this.walkCmd[ci] = speed;
+  }
+
+  /** Turn the walk heading by `dh` rad (+ = toward +X, the character's left when facing +Z). */
+  turnWalk(ci: number, dh: number): void {
+    if (!this.walkers[ci]) return;
+    this.walkHeading[ci] = (this.walkHeading[ci] ?? 0) + dh;
+    this.setWalk(ci, this.walkCmd[ci] ?? 0);
+  }
+
+  /** Walker mode of character ci (off / animated / blending / physical / fallen), '' without walking. */
+  walkMode(ci: number): string {
+    return this.walkers[ci]?.mode ?? '';
   }
 
   walkCommand(ci: number): number {
@@ -574,6 +595,8 @@ export class LiveSession {
   }
 
   reset(): void {
+    for (const w of this.walkers) w?.dispose(); // bodies dynamic again before the reset
+    this.walkers = [];
     this.userLayers.length = 0;
     this.sustained = undefined;
     this.characters.forEach((c, i) => c.reset(this.terrain.spawnAt(i * SPACING, 0), 0));
@@ -615,15 +638,21 @@ export class LiveSession {
       }
     }
     for (let i = 0; i < this.walkers.length; i++) {
-      const cc = this.walkers[i];
-      if (!cc) continue;
-      cc.update();
-      for (const e of cc.events) {
-        if (e.type === 'footstep' && i === 0) this.foot.push({ type: 'footDown', foot: e.foot, x: e.x, z: e.z, y: this.terrain.heightAt(e.x, e.z), time: e.time });
-        else if (e.type === 'modeChanged' || e.type === 'balanceLost') {
-          this.eventLog.push(`${this.world.time.toFixed(2)}s c${i} walk: ${e.type} ${e.type === 'modeChanged' ? e.mode : e.reason}`);
-          if (this.eventLog.length > EVENT_LOG) this.eventLog.shift();
-        }
+      const w = this.walkers[i];
+      if (!w) continue;
+      const c = this.characters[i]!;
+      // enable after half a second of standing; after a fall, back to animation once a balance has stood quietly for 1.5 s
+      if (w.mode === 'off' && this.world.time - this.walkT0 > 0.5) w.enable();
+      if (w.mode === 'fallen') {
+        const standing = c.behaviours.layers.some((l) => l.status === 'running' && l.behaviour === bodyBalanceB.id) && !c.sensors.airborne && c.sensors.footL.contact && c.sensors.footR.contact;
+        this.fallenFor[i] = standing ? (this.fallenFor[i] ?? 0) + FIXED_DT : 0;
+        if ((this.fallenFor[i] ?? 0) > 1.5) { w.resumeAnimation(); this.fallenFor[i] = 0; }
+      }
+      w.update();
+      for (const e of w.events) {
+        this.eventLog.push(`${e.time.toFixed(2)}s c${i} walk: ${e.type}${'reason' in e ? ' ' + e.reason : ''}${'part' in e ? ' ' + e.part : ''}`);
+        if (this.eventLog.length > EVENT_LOG) this.eventLog.shift();
+        if (e.type === 'takeover' || e.type === 'fallen') this.mark(`walk:${e.type}`, { character: i });
       }
     }
     this.recorder?.capture();

@@ -9,7 +9,7 @@ import { runScenario } from '../../src/harness/runner';
 import { encodeRecording } from '../../src/harness/serialize';
 import type { Recording } from '../../src/harness/types';
 import { Loop } from './loop';
-import { LiveSession, parseArms, parseFalls } from './liveWorld';
+import { LiveSession, WALK_TURN, parseArms, parseFalls } from './liveWorld';
 import { BehavioursPanel } from './behavioursPanel';
 import { FootMarkers } from './footMarkers';
 import { PushTool } from './pushTool';
@@ -117,7 +117,7 @@ async function main(): Promise<void> {
     loop.stepOnce();
   };
   const resetAll = (): void => { if (!stopped) { session.reset(); markers.clear(); strip.clear(); loop.clearTimings(); ui.setWalkCommand(0); } };
-  /** Walk the selected character straight ahead at `v` m/s (0 = stop). */
+  /** Walk the selected character along its walk heading at `v` m/s (0 = stop; A / D turn it). */
   const walkAt = (v: number): void => { if (stopped || !session.walking) return; session.setWalk(selected, v); ui.setWalkCommand(v); };
   const setSpeed = (s: number): void => { loop.timeScale = s; ui.setSpeed(s); };
   const ui = new Ui(
@@ -387,6 +387,8 @@ async function main(): Promise<void> {
       case 'o': case 'O': setWoundsShown(!woundsShown()); break;
       case 'w': case 'W': if (session.walking) walkAt(ui.walkSpeed); break;
       case 's': case 'S': if (session.walking) walkAt(0); break;
+      case 'a': case 'A': if (session.walking) session.turnWalk(selected, WALK_TURN); break;
+      case 'd': case 'D': if (session.walking) session.turnWalk(selected, -WALK_TURN); break;
       case 'Escape': ui.toggleHelp(false); break;
       default: {
         const t = TOOLS.find((x) => x.key === e.key.toLowerCase());
