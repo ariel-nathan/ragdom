@@ -19,6 +19,7 @@ import { buildTerrain, type Terrain, type TerrainPreset } from '../../src/harnes
 import type { Recording } from '../../src/harness/types';
 import type { FootEvent } from './footMarkers';
 import { characterState, conditionWords, type CharacterState } from './words';
+import { startFall } from '../../src/behaviours/library/falls/index';
 import { InjuryDirector, type HitKind, type InjuryEvent, type Wound } from '../../src/behaviours/library/injury/index';
 import type { Vec3 } from '../../src/core/types';
 import { bodyLocalPoint } from './recordedWounds';
@@ -56,7 +57,19 @@ export interface LiveOptions {
   readonly balanceImpl: BalanceImpl;
   /** Arms layer over the balance: natural (default), classic (the old held arms that windmill when threatened), off. */
   readonly arms?: ArmsChoice;
+  /** Falls: protective (bodyFall, owned by the injury director: collapse 'falls', default) or old (collapse 'limp': the
+   *  balance's give-up pose, limp when unconscious). */
+  readonly falls?: FallsChoice;
 }
+
+export const FALLS_CHOICES = ['protective', 'old'] as const;
+export type FallsChoice = (typeof FALLS_CHOICES)[number];
+export function parseFalls(v: string | null | undefined): FallsChoice | undefined {
+  return (FALLS_CHOICES as readonly string[]).includes(v ?? '') ? (v as FallsChoice) : undefined;
+}
+
+/** The fall layer of a character and what it is doing (for the state pill). */
+interface FallTrack { handle: LayerHandle; phase: 'falling' | 'down' }
 
 export const ARMS_CHOICES = ['natural', 'classic', 'off'] as const;
 export type ArmsChoice = (typeof ARMS_CHOICES)[number];
@@ -104,6 +117,9 @@ export class LiveSession {
   private toneLayers: LayerHandle[] = [];
   private armsLayers: LayerInfo[] = [];
   private armsChoice: ArmsChoice = 'natural';
+  private fallsChoice: FallsChoice = 'protective';
+  /** Per character: the running fall layer (protective falls only). */
+  private falls: (FallTrack | undefined)[] = [];
   private recorder: Recorder | undefined;
   private pinnedFlag = false;
   private diagText = '';
@@ -126,6 +142,7 @@ export class LiveSession {
     const world = await createWorld({ seed: opts.seed });
     const s = new LiveSession(world, opts.seed, opts);
     s.armsChoice = opts.arms ?? 'natural';
+    s.fallsChoice = opts.falls ?? 'protective';
     s.terrain = buildTerrain(world, opts.terrain);
     for (let i = 0; i < opts.characters; i++) spawnStanding(world, { position: s.terrain.spawnAt(i * SPACING, 0) });
     s.tone.tone = opts.tone;
@@ -168,6 +185,7 @@ export class LiveSession {
       balanceLost: t.lost,
       sinceStep: this.world.time - t.lastStep,
       ...(this.injuries[ci] ? { injuryStage: this.injuries[ci]!.stage } : {}),
+      ...(this.falls[ci] ? { fall: this.falls[ci]!.phase } : {}),
     });
   }
 
@@ -185,6 +203,54 @@ export class LiveSession {
       handOnWound: held >= 0 && d.wounds.some((w) => w.id === held && w.pressure),
       bandaged: d.wounds.length > 0 && d.wounds.every((w) => w.bandaged),
     });
+  }
+
+  get fallsMode(): FallsChoice {
+    return this.fallsChoice;
+  }
+
+  /** Switch falls (protective / old). Resets the scene: the injury directors are built for one or the other. */
+  setFalls(choice: FallsChoice): void {
+    if (choice === this.fallsChoice) return;
+    this.fallsChoice = choice;
+    this.reset();
+  }
+
+  /** The fall layer of a character, if one is running. */
+  fallOf(ci: number): LayerHandle | undefined {
+    return this.falls[ci]?.handle;
+  }
+
+  /**
+   * Once per step, after the step's events. The injury director owns going down (collapse 'falls': startDescent when
+   * sinking, startFall at balanceLost or on losing consciousness, strength / consciousness live); the viewer only follows
+   * its `fall` handle for the state pill and the recording. A character without a director gets a plain
+   * startFall at balanceLost here (one owner per character, never two).
+   */
+  private manageFalls(ci: number, lost: boolean): void {
+    if (this.fallsChoice === 'old') return;
+    const c = this.characters[ci];
+    if (!c) return;
+    if (this.falls[ci]?.handle.status === 'stopped') this.falls[ci] = undefined;
+    const d = this.injuries[ci];
+    if (d) {
+      const h = d.fall;
+      if (!h) this.falls[ci] = undefined;
+      else if (this.falls[ci]?.handle !== h) {
+        this.falls[ci] = { handle: h, phase: 'falling' };
+        this.mark('fall', { character: ci, owner: 'injury', stage: d.stage });
+      }
+    } else if (!this.falls[ci] && lost) {
+      this.falls[ci] = { handle: startFall(c), phase: 'falling' };
+      this.mark('fall', { character: ci, owner: 'viewer' });
+    }
+    const cur = this.falls[ci];
+    if (!cur) return;
+    const evs = c.behaviours.events;
+    for (let i = 0; i < evs.length; i++) {
+      const e = evs[i]!;
+      if (e.layer === cur.handle.id && (e.type === 'settling' || e.type === 'atRest')) cur.phase = 'down';
+    }
   }
 
   get arms(): ArmsChoice {
@@ -227,7 +293,8 @@ export class LiveSession {
   private startInjuries(): void {
     const st = this.injurySettings;
     this.injuries = this.characters.map((c) => {
-      const d = new InjuryDirector(c, { config: { timeScale: st.timeScale } });
+      // Protective falls: the director hands over to bodyFall (collapse 'falls'); old: limp at unconscious / dead.
+      const d = new InjuryDirector(c, { config: { timeScale: st.timeScale }, collapse: this.fallsChoice === 'old' ? 'limp' : 'falls' });
       d.setFrozen(st.frozen);
       return d;
     });
@@ -414,6 +481,7 @@ export class LiveSession {
     this.eventLog.length = 0;
     this.foot.length = 0;
     this.track = [];
+    this.falls = []; // c.reset() cleared every layer, the fall included
   }
 
   // ---- pushes --------------------------------------------------------------------------------------------------------------
@@ -445,13 +513,14 @@ export class LiveSession {
     this.recorder?.capture();
     for (const c of this.characters) {
       const evs = c.behaviours.events;
+      let lost = false;
       for (let i = 0; i < evs.length; i++) {
         const e = evs[i]!;
         const d = e.data ? ' ' + Object.entries(e.data).map(([k, v]) => `${k}=${typeof v === 'number' ? fmt(v, 3) : String(v)}`).join(' ') : '';
         this.eventLog.push(`${e.time.toFixed(2)}s c${c.id} ${e.behaviour}: ${e.type}${d}`);
         if (this.eventLog.length > EVENT_LOG) this.eventLog.shift();
         const tr = (this.track[c.id] ??= { lost: false, lastStep: -Infinity });
-        if (e.type === 'balanceLost') tr.lost = true;
+        if (e.type === 'balanceLost') { tr.lost = true; lost = true; }
         else if (e.type === 'balanceRecovered') tr.lost = false;
         else if (e.type === 'step' || e.type === 'footDown') tr.lastStep = e.time;
         if ((e.type === 'step' || e.type === 'footDown') && e.data && c.id === 0) {
@@ -462,6 +531,7 @@ export class LiveSession {
           }
         }
       }
+      this.manageFalls(c.id, lost);
     }
   }
 
@@ -479,7 +549,7 @@ export class LiveSession {
 
   startRecording(): void {
     this.recorder = new Recorder(this.world, { scenario: 'live-session', seed: this.seed, diagnosticsEvery: 5, expectedSteps: 3600 });
-    this.recorder.setMeta({ source: 'sandbox live', characters: this.characters.length, tone: this.tone.tone, pinned: this.pinnedFlag, terrain: this.opts.terrain, balance: this.opts.balance ? this.opts.balanceImpl : 'off', arms: this.armsChoice });
+    this.recorder.setMeta({ source: 'sandbox live', characters: this.characters.length, tone: this.tone.tone, pinned: this.pinnedFlag, terrain: this.opts.terrain, balance: this.opts.balance ? this.opts.balanceImpl : 'off', arms: this.armsChoice, falls: this.fallsChoice });
     // Wounds that already exist when recording starts, so the recording stands on its own.
     this.injuries.forEach((d, ci) => {
       if (d.stage !== 'healthy') this.mark('injury:stageChanged', { character: ci, from: 'healthy', to: d.stage, bloodLoss: d.bloodLoss });
