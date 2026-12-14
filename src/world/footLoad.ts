@@ -444,6 +444,9 @@ export class GroundLoadEstimator {
   }
 
   private readonly t3 = new Float64Array(3);
+  /** double arguments of weights() / blendLeastNorm(), passed through memory: doubles passed to a
+   *  method that is not inlined are boxed (one HeapNumber each per call) */
+  private readonly arg2 = new Float64Array(2);
 
   /** Share of the closure residual for touching part p (weights from the step-2 normal impulses). */
   private weight(p: number, wsum: number, K: number): number {
@@ -484,7 +487,8 @@ export class GroundLoadEstimator {
       pv[i] = data[d + va]!;
     }
     const tu = ua === 0 ? rx : ua === 1 ? ry : rz, tv = va === 0 ? rx : va === 1 ? ry : rz;
-    this.weights(np, tu, tv);
+    this.arg2[0] = tu; this.arg2[1] = tv;
+    this.weights(np);
     let cx = 0, cy = 0, cz = 0;
     const w = this.w;
     for (let i = 0; i < np; i++) {
@@ -500,7 +504,8 @@ export class GroundLoadEstimator {
    * Non-negative weights (sum 1) over the np points (pu, pv) whose weighted mean is the point of
    * their convex hull closest to (tu, tv); into this.w.
    */
-  private weights(np: number, tu: number, tv: number): void {
+  private weights(np: number): void {
+    const tu = this.arg2[0]!, tv = this.arg2[1]!;
     const pu = this.pu, pv = this.pv, w = this.w, b = this.b;
     if (np === 1) {
       w[0] = 1;
@@ -546,7 +551,7 @@ export class GroundLoadEstimator {
       clamped = best > 1e-14;
       if (clamped || h === 2) {
         for (let i = 0; i < np; i++) w[i] = b[i]!;
-        if (!clamped) this.blendLeastNorm(np, su, sv);
+        if (!clamped) { this.arg2[0] = su; this.arg2[1] = sv; this.blendLeastNorm(np); }
         return;
       }
     } else {
@@ -569,7 +574,8 @@ export class GroundLoadEstimator {
       if (!found) for (let i = 0; i < np; i++) b[i] = 1 / np; // numerically degenerate: safe fallback
     }
     for (let i = 0; i < np; i++) w[i] = b[i]!;
-    this.blendLeastNorm(np, su, sv);
+    this.arg2[0] = su; this.arg2[1] = sv;
+    this.blendLeastNorm(np);
   }
 
   /**
@@ -577,7 +583,8 @@ export class GroundLoadEstimator {
    * where those are non-negative, else by the blend (1 − τ)·leastNorm + τ·w with the smallest τ
    * that keeps every weight >= 0.
    */
-  private blendLeastNorm(np: number, su: number, sv: number): void {
+  private blendLeastNorm(np: number): void {
+    const su = this.arg2[0]!, sv = this.arg2[1]!;
     const pu = this.pu, pv = this.pv, w = this.w, b = this.b;
     let mu = 0, mv = 0;
     for (let i = 0; i < np; i++) { mu += pu[i]!; mv += pv[i]!; }
