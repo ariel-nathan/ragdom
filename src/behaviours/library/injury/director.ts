@@ -25,7 +25,7 @@ import { projectToSurface } from '../../bodySurface.js';
 import { rigCache } from '../../rigCache.js';
 import { armReach } from '../armReach.js';
 import { limp } from '../limp.js';
-import { bodyBalanceB } from '../balance2/index.js';
+import { bodyBalanceB, SINK_RATE } from '../balance2/index.js';
 import { startDescent, startFall } from '../falls/index.js';
 import { createHitReactionDef, createInjuryConditionDef, InjuryBodyState, S_ARM_IN_L, S_CONSC, S_GUARD_F, S_GUARD_L, S_NECK, S_STRENGTH, S_STUN, S_TRUNK, S_BUCKLE_L, S_LEG_LOOSE } from './layers.js';
 import { InjuryModel, STAGE_DEAD, STAGE_SINKING, STAGE_UNCONSCIOUS, type InjuryConfig, type InjuryEvent, type InjuryStage, type Wound } from './model.js';
@@ -52,9 +52,8 @@ const HAS_SINK = 'sink' in (bodyBalanceB.params as Record<string, unknown>);
 /** sink at the sinking threshold (weakening ramps to it), and the wait after sink reaches 1 before the descent (s). */
 const SINK_WEAK = 0.5;
 const SINK_SETTLE = 0.5;
-/** bodyBalanceB applies `sink` at most this fast (1/s). A copy of balance2's private SINK_RATE (1/3 since 5c2ad60) until
- *  the balance exports it: keep in step with controller.ts. */
-const BAL_SINK_RATE = 1 / 3;
+/** bodyBalanceB applies `sink` at most this fast (1/s): balance2's exported SINK_RATE. */
+const BAL_SINK_RATE = SINK_RATE;
 const HAS_STAGGER_FATIGUE = 'staggerFatigue' in (bodyBalanceB.params as Record<string, unknown>);
 const HAS_HIPS_LOW = 'hipsLow' in (bodyBalanceB.params as Record<string, unknown>);
 
