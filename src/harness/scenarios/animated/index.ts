@@ -307,7 +307,7 @@ export async function runAnim(spec: AnimSpec, seed: number, spine = 2): Promise<
     if (pv[0] === pv[0]) {
       const jump = Math.hypot(vx - pv[0]!, vy - pv[1]!, vz - pv[2]!);
       if (anim.mode === 'animated' && takeovers === 0 && t > T0 + 1.5) baseJumps.push(jump);
-      if (blendFrom >= 0 && i <= retUntil && anim.mode !== 'physical' && anim.mode !== 'fallen') { retSpeedJump = Math.max(retSpeedJump, jump); }
+      if (blendFrom >= 0 && i <= retUntil && anim.mode !== 'physical' && anim.mode !== 'fallen') { retSpeedJump = Math.max(retSpeedJump, jump); retHeightJump = Math.max(retHeightJump, Math.abs(st[pel + 1]! - blendY0)); }
     }
     pv[0] = vx; pv[1] = vy; pv[2] = vz;
     // diagnostics
