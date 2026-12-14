@@ -105,6 +105,13 @@
             </select>
           </div>
           <div class="row">
+            <label for="sel-falls">Falls</label>
+            <select id="sel-falls" title="Going down: protective = the injury director hands over to bodyFall (collapse falls); old = give-up pose, limp when unconscious (collapse limp). Changing it resets. Remembered; ?falls=protective|old">
+              <option value="protective">protective (bodyFall)</option>
+              <option value="old">old (give up, go limp)</option>
+            </select>
+          </div>
+          <div class="row">
             <label for="rng-tone">Tone</label>
             <input type="range" id="rng-tone" min="0" max="2" step="0.05" value="1" title="Muscle tone. 0 = muscles off (a 2 N·s chest nudge is added: a symmetric limp body can balance)" />
             <span id="val-tone" class="val">1.00</span>
@@ -218,7 +225,7 @@
           </div>
         </details>
 
-        <p class="note">URL: <code>?terrain= &amp;balance=A|B|0 &amp;arms=natural|classic|off &amp;tone= &amp;pin=1 &amp;seed= &amp;characters= &amp;dev=1 &amp;replay=</code></p>
+        <p class="note">URL: <code>?terrain= &amp;balance=A|B|0 &amp;arms=natural|classic|off &amp;falls=protective|old &amp;tone= &amp;pin=1 &amp;seed= &amp;characters= &amp;dev=1 &amp;replay=</code></p>
       </aside>
     </div>
 
