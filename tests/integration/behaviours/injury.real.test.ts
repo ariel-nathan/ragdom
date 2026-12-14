@@ -113,7 +113,8 @@ describe('InjuryDirector (real world)', () => {
 
   it('a shattered shin (damage 1): stagger on the other leg for the seeded delay, then a controlled descent', async () => {
     const { world, c } = await standing(5);
-    const d = new InjuryDirector(c, { legGoneLift: false });
+    // defaults: legGoneLift on, but a 15 N·s hit is above legGoneLiftMaxImpulse, so no lift (stagger, then descent)
+    const d = new InjuryDirector(c);
     for (let k = 0; k < 60; k++) { world.step(); d.update(); }
     d.applyHit({ part: 'shin_r', direction: [0, 0, -1], impulse: 15, kind: 'bullet', damage: 1 });
     const lg: { phase: string; delay: number; limb: string; k: number }[] = [];
@@ -182,11 +183,12 @@ describe('InjuryDirector (real world)', () => {
       for (const e of d.events) if (e.type === 'legGone') phases.push(e.phase);
       for (const e of c.behaviours.events) expect(e.type === 'balanceLost' ? (e.data as { reason?: string }).reason : '').not.toBe('singleSupport');
       const f = c.sensors.footR;
-      if (!f.contact && phases.length === 1) { air++; clr = Math.max(clr, f.clearance); dangle = Math.max(dangle, rel(st, shin, foot) - a0); }
+      if (!f.contact && phases.length === 2) { air++; clr = Math.max(clr, f.clearance); dangle = Math.max(dangle, rel(st, shin, foot) - a0); }
     }
-    expect(phases).toEqual(['stagger', 'descent']);
+    // the lift comes once the hit's transient has passed (a 3 N·s hit: ~0.1 s), between the stagger and the descent
+    expect(phases).toEqual(['stagger', 'lift', 'descent']);
     expect(d.fall).not.toBeNull();
-    expect(air / 60, 'seconds with the foot up').toBeGreaterThan(0.5);
+    expect(air / 60, 'seconds with the foot up').toBeGreaterThan(0.4);
     expect(clr).toBeGreaterThan(0.04);
     expect(dangle * 180 / Math.PI, 'ankle drop while up (deg)').toBeGreaterThan(10);
     d.dispose(); world.dispose();

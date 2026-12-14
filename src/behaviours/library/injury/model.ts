@@ -194,7 +194,7 @@ export type InjuryEvent =
   /** From the director: a leg that cannot bear weight (capability < legGoneCap) while standing. phase 'stagger' (the
    *  director waits `delay` s, the balance keeps the body up on the other leg), 'descent' (startDescent), 'cancelled'
    *  (the leg came back, the body went down another way, or the stagger was cut by balanceLost: startFall). */
-  | { type: 'legGone'; time: number; limb: 'legL' | 'legR'; phase: 'stagger' | 'descent' | 'cancelled'; delay: number };
+  | { type: 'legGone'; time: number; limb: 'legL' | 'legR'; phase: 'stagger' | 'lift' | 'descent' | 'cancelled'; delay: number };
 
 export const LIMB_NAMES = ['armL', 'armR', 'legL', 'legR'] as const;
 

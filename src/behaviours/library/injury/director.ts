@@ -132,14 +132,27 @@ export interface InjuryDirectorOptions {
   readonly legGoneCap?: number;
   readonly legGoneDelayMin?: number;
   readonly legGoneDelayMax?: number;
-  /** legGone stands on the good leg with the dead foot lifted (bodyBalanceB `liftLeg`, when the balance has it) for a
-   *  seeded legGoneLiftDelayMin..legGoneLiftDelayMax s (default 1.6..2.2) instead of legGoneDelayMin..Max (after a hit
-   *  the foot leaves the ground ≈ 1.0-1.1 s after the command), then sets the foot down and descends over the good leg.
-   *  When single support fails the balance gives up (balanceLost 'singleSupport') and the fall starts there. Default false:
-   *  a 12-15 N·s hit fails single support before the foot is up (phase 3 woundedDir 59 -> 49/60, p4-leggone 20 -> 0/20). */
+  /** legGone lifts the dead foot (bodyBalanceB `liftLeg`, when the balance has it) once the hit's transient has passed:
+   *  both feet down, the horizontal COM speed under legGoneLiftQuietSpeed (m/s, default 0.05) and the capture point
+   *  slower than legGoneLiftQuietCp (m/s, default 0.07) for legGoneLiftQuietTime s (default 2 steps). The body then stands on the good leg with the foot up for a seeded legGoneLiftDelayMin..Max s from
+   *  the command (default 1.6..2.2; the foot leaves the ground ≈ 1.0-1.1 s after it), sets it down and descends over the
+   *  good leg (a legGone 'lift' event, `delay` the hold). The lift may start until legGoneLiftWait s after the stagger
+   *  start, or the seeded legGoneDelay if that is later (default 0: within the stagger as without the lift); not quiet by
+   *  then: no lift, the descent comes at that moment (with the default, exactly as without the lift). When single
+   *  support fails the balance gives up (balanceLost 'singleSupport') and the fall starts there. Default true; light hits
+   *  only (legGoneLiftMaxImpulse). See INJURY.md for the measurements. */
   readonly legGoneLift?: boolean;
   readonly legGoneLiftDelayMin?: number;
   readonly legGoneLiftDelayMax?: number;
+  readonly legGoneLiftQuietSpeed?: number;
+  readonly legGoneLiftQuietCp?: number;
+  readonly legGoneLiftQuietTime?: number;
+  readonly legGoneLiftWait?: number;
+  /** Lift only when no wound on the gone leg came from a hit above this impulse (N·s, default 5). Measured on shin hits
+   *  (damage 1, seeds 1-10, both legs): up to 5 N·s the foot comes up every time; from 8 N·s single support fails while
+   *  the weight goes over to the good leg, the foot never up, whether the lift is commanded at once or after the
+   *  transient (a low shin hit at 12 N·s moves the COM only 0.04 m/s and still fails). */
+  readonly legGoneLiftMaxImpulse?: number;
   /** Share of a lifted foot's ankle looseness once the foot is off the ground (0 held .. 1 fully loose; default 1). While
    *  the foot is still down the ankle is held: loose there, the body rolls onto that side and the weight shift fails. */
   readonly legGoneLiftLoose?: number;
@@ -252,6 +265,17 @@ export class InjuryDirector {
   private legGoneLimb = -1;
   private legGoneEnd = 0;
   private legGoneDelay = 0;
+  /** The lift is waiting for the transient to pass; quiet since quietFrom (model time) while quietOn; the stagger's
+   *  worst wound (seed of the hold). */
+  private liftPending = false;
+  private quietOn = false;
+  private quietFrom = 0;
+  private legGoneWid = 0;
+  /** Capture point (x, z) and model time of the last pending step (its speed); cpHave once there is one. */
+  private cpHave = false;
+  private cpX = 0;
+  private cpZ = 0;
+  private cpT = 0;
   /** The gone leg of the last legGone descent (limb index), and the side the last descent went down to. */
   private legGoneSide = -1;
   /** liftLeg last sent to the balance (0 none) and that layer's id. */
@@ -269,7 +293,8 @@ export class InjuryDirector {
       reachTimeout: options.reachTimeout ?? 3, reachLostGrace: options.reachLostGrace ?? 1, reachRetry: options.reachRetry ?? 2, timeOrigin: options.timeOrigin ?? 0, twoHands: options.twoHands ?? true, reachVariation: options.reachVariation ?? 0,
       legGone: options.legGone ?? true, woundedBalance: options.woundedBalance ?? true, woundedStaggerFatigue: options.woundedStaggerFatigue ?? 0.15,
       woundedHipsLow: options.woundedHipsLow ?? 0.8, woundedFatigue: options.woundedFatigue ?? 'scaled', healthyStaggerFatigue: options.healthyStaggerFatigue ?? 0,
-      healthyHipsLow: options.healthyHipsLow ?? 0, legGoneCap: options.legGoneCap ?? 0.15, legGoneDelayMin: options.legGoneDelayMin ?? 0.5, legGoneDelayMax: options.legGoneDelayMax ?? 1, legGoneLift: options.legGoneLift ?? false, legGoneLiftDelayMin: options.legGoneLiftDelayMin ?? 1.6, legGoneLiftDelayMax: options.legGoneLiftDelayMax ?? 2.2, legGoneLiftLoose: options.legGoneLiftLoose ?? 1, looseLegs: options.looseLegs ?? true,
+      healthyHipsLow: options.healthyHipsLow ?? 0, legGoneCap: options.legGoneCap ?? 0.15, legGoneDelayMin: options.legGoneDelayMin ?? 0.5, legGoneDelayMax: options.legGoneDelayMax ?? 1, legGoneLift: options.legGoneLift ?? true, legGoneLiftDelayMin: options.legGoneLiftDelayMin ?? 1.6, legGoneLiftDelayMax: options.legGoneLiftDelayMax ?? 2.2, legGoneLiftLoose: options.legGoneLiftLoose ?? 1,
+      legGoneLiftQuietSpeed: options.legGoneLiftQuietSpeed ?? 0.05, legGoneLiftQuietCp: options.legGoneLiftQuietCp ?? 0.07, legGoneLiftQuietTime: options.legGoneLiftQuietTime ?? 2 / 60, legGoneLiftWait: options.legGoneLiftWait ?? 0, legGoneLiftMaxImpulse: options.legGoneLiftMaxImpulse ?? 5, looseLegs: options.looseLegs ?? true,
       clutchGain: options.clutchGain ?? 16, clutchMin: options.clutchMin ?? 3, clutchMax: options.clutchMax ?? 20, guard: options.guard ?? true,
       legFavour: options.legFavour ?? true, favourMax: options.favourMax ?? 0.6, favourGain: options.favourGain ?? 1.5,
       collapse: options.collapse ?? (options.limpWhenUnconscious === false ? 'none' : 'falls'),
@@ -900,6 +925,7 @@ export class InjuryDirector {
     if (this.legGoneLimb >= 0 && (limb < 0 || other || m.stage >= STAGE_UNCONSCIOUS)) {
       this.events.push({ type: 'legGone', time: m.time, limb: this.legGoneLimb === 2 ? 'legL' : 'legR', phase: 'cancelled', delay: this.legGoneDelay });
       this.legGoneLimb = -1;
+      this.liftPending = false;
       this.setLift(0);
       return false;
     }
@@ -911,18 +937,39 @@ export class InjuryDirector {
       for (let i = 0; i < ls.length; i++) if (ls[i]!.behaviour === this.opts.balanceId && ls[i]!.status === 'running') { standing = true; break; }
       if (!standing) return false;
       // seeded by the worst wound on that leg
-      let wid = 0, worst = -1;
-      for (let i = 0; i < m.wounds.length; i++) { const w = m.wounds[i]!; if (w.limb === limb && w.severity > worst) { worst = w.severity; wid = w.id; } }
-      const o = this.opts, lift = o.legGoneLift && HAS_LIFT_LEG;
+      let wid = 0, worst = -1, imp = 0;
+      for (let i = 0; i < m.wounds.length; i++) { const w = m.wounds[i]!; if (w.limb === limb) { if (w.severity > worst) { worst = w.severity; wid = w.id; } if (w.impulse > imp) imp = w.impulse; } }
+      const o = this.opts, lift = o.legGoneLift && HAS_LIFT_LEG && imp <= o.legGoneLiftMaxImpulse;
       this.legGoneLimb = limb;
-      const d0 = lift ? o.legGoneLiftDelayMin : o.legGoneDelayMin, d1 = lift ? o.legGoneLiftDelayMax : o.legGoneDelayMax;
-      this.legGoneDelay = d0 + (d1 - d0) * this.vary(wid + 7919);
-      if (lift) this.setLift(limb === 2 ? 1 : 2);
-      this.legGoneEnd = m.time + this.legGoneDelay;
+      this.legGoneDelay = o.legGoneDelayMin + (o.legGoneDelayMax - o.legGoneDelayMin) * this.vary(wid + 7919);
+      // with the lift: wait for the transient (a lift commanded at the hit fails single support on a 12-15 N·s hit)
+      this.legGoneEnd = m.time + (lift ? Math.max(this.legGoneDelay, o.legGoneLiftWait) : this.legGoneDelay);
+      this.liftPending = lift; this.quietOn = false; this.cpHave = false; this.legGoneWid = wid;
       this.events.push({ type: 'legGone', time: m.time, limb: limb === 2 ? 'legL' : 'legR', phase: 'stagger', delay: this.legGoneDelay });
       return false;
     }
+    if (this.liftPending && m.time < this.legGoneEnd) {
+      // quiet: both feet down, horizontal COM speed under legGoneLiftQuietSpeed, for legGoneLiftQuietTime
+      // and the capture point nearly still (at the turn of a sway the COM speed passes through 0, the capture point does not)
+      const s = this.character.sensors, vx = s.comVel[0]!, vz = s.comVel[2]!, q = this.opts.legGoneLiftQuietSpeed;
+      const cx = s.capturePoint[0]!, cz = s.capturePoint[2]!, dtc = m.time - this.cpT, qc = this.opts.legGoneLiftQuietCp * dtc;
+      const cpStill = this.cpHave && dtc > 0 && (cx - this.cpX) * (cx - this.cpX) + (cz - this.cpZ) * (cz - this.cpZ) < qc * qc;
+      this.cpHave = true; this.cpX = cx; this.cpZ = cz; this.cpT = m.time;
+      if (cpStill && s.footL.contact && s.footR.contact && vx * vx + vz * vz < q * q) {
+        if (!this.quietOn) { this.quietOn = true; this.quietFrom = m.time; }
+      } else this.quietOn = false;
+      if (this.quietOn && m.time - this.quietFrom >= this.opts.legGoneLiftQuietTime - 1e-9) {
+        const o = this.opts, gl = this.legGoneLimb;
+        const hold = o.legGoneLiftDelayMin + (o.legGoneLiftDelayMax - o.legGoneLiftDelayMin) * this.vary(this.legGoneWid + 104729);
+        this.liftPending = false;
+        this.legGoneEnd = m.time + hold;
+        this.setLift(gl === 2 ? 1 : 2);
+        this.events.push({ type: 'legGone', time: m.time, limb: gl === 2 ? 'legL' : 'legR', phase: 'lift', delay: hold });
+        return false;
+      }
+    }
     if (m.time < this.legGoneEnd) return false;
+    this.liftPending = false;
     this.events.push({ type: 'legGone', time: m.time, limb: this.legGoneLimb === 2 ? 'legL' : 'legR', phase: 'descent', delay: this.legGoneDelay });
     this.legGoneSide = this.legGoneLimb;
     this.legGoneLimb = -1;

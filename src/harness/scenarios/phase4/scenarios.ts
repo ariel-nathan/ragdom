@@ -409,6 +409,12 @@ export function buildPhase4Specs(): Phase4Spec[] {
       duration: HIT_TIME + LEG_GONE.after,
       hits: [{ t: HIT_TIME, part: `shin_${side}`, from: 'front', impulse: LEG_GONE.impulse, kind: 'bullet', damage: LEG_GONE.damage, zone: 'shin' }],
     });
+    out.push({
+      name: `p4-leggone-lift-shin-${side}`, kind: 'legGone', label: 'lift',
+      description: `${LEG_GONE.liftImpulse} N·s bullet on the ${side === 'l' ? 'left' : 'right'} shin, damage ${LEG_GONE.damage} (leg capability 0, a light hit): the dead foot is lifted once the hit's transient has passed, the body stands on the good leg, then sets it down and descends.`,
+      duration: HIT_TIME + LEG_GONE.after,
+      hits: [{ t: HIT_TIME, part: `shin_${side}`, from: 'front', impulse: LEG_GONE.liftImpulse, kind: 'bullet', damage: LEG_GONE.damage, zone: 'shin' }],
+    });
   }
   out.push({
     name: 'p4-knockout-head', kind: 'knockout', label: 'head',
