@@ -3,6 +3,7 @@
  * (impulse scaling, distinct signatures per zone) are made by the report from the `info:` values emitted here
  * (info checks always pass; they carry a measured number).
  */
+import { legacyPartName } from '../../../rig/variants.js';
 import { FIXED_DT } from '../../../core/types.js';
 import { INJURY_DEFAULTS, INJURY_STAGES } from '../../../behaviours/library/injury/model.js';
 import { ZONE_SPECS, KIND_SPECS } from '../../../behaviours/library/injury/zones.js';
@@ -58,7 +59,9 @@ export function eventChecks(rec: Recording, spec: Phase4Spec): Check[] {
     const w = wounds[i];
     if (!w || idx(w) < idx(h) || w.data?.['wound.id'] !== h.data?.woundId) orderBad++;
     const s = woundHits[i];
-    if (!s || h.data?.part !== s.part || h.data?.zone !== (s.zone ?? expectedZone(s.part, s.from)) || h.data?.kind !== s.kind || Math.abs(Number(h.data?.impulse) - s.impulse) > 1e-9) payloadBad++;
+    // spine4 variant: a hit named on today's spine_lower / spine_upper lands on the half holding the entry point (same zone)
+    const hp = h.data?.part, hpL = typeof hp === 'string' ? legacyPartName(hp) : hp;
+    if (!s || (hp !== s.part && hpL !== s.part) || h.data?.zone !== (s.zone ?? expectedZone(s.part, s.from)) || h.data?.kind !== s.kind || Math.abs(Number(h.data?.impulse) - s.impulse) > 1e-9) payloadBad++;
   });
   const bleedIds = new Set<number>();
   for (const b of bleeds) {
