@@ -568,9 +568,11 @@ export const armReach = defineBehaviour({
     // the front-outer face opens to the other hand and the forearm points forward, out of the way
     // (held across the chest, as for the shoulder, the forearm and hand caught the reaching hand
     // under them when standing on the feet)
-    // the upper arm too is held in against the ribs with the forearm across the belly (the hand crosses the chest to
-    // clasp it); out to the side, half bent (30, 30, 0, 60), the hand got there in 2.5 s or not at all
-    const PRESENT_UPPER = Float64Array.of(35 * DEG, -15 * DEG, 70 * DEG, 100 * DEG);
+    // a point on the upper arm: the arm comes forward and in across the front, half bent and turned in a little, so
+    // the front of the upper arm faces the other hand and the forearm stays below it. (Out to the side, 30/30/0/60,
+    // the hand got there in 2.5 s or not at all; with the elbow bent past 90 the forearm lay in front of a wound on
+    // the lower front of the upper arm: 0/40 holds.)
+    const PRESENT_UPPER = Float64Array.of(30 * DEG, -20 * DEG, 30 * DEG, 60 * DEG);
     // named arm sites keep the presentations their points were solved offline for (palm square on within 2 cm):
     // forward and turned in less, and for the upper-arm site out to the side and half bent
     const PRESENT_SITE_LOW = Float64Array.of(30 * DEG, 0, 50 * DEG, 90 * DEG);
