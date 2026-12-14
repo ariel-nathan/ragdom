@@ -103,7 +103,7 @@ button.active { background: #7a5a1c; border-color: #b98a2c; }
   color: #aeb7c6;
   white-space: pre;
 }
-#replay-panel .row label.inline { width: auto; color: inherit; }
+#replay-panel .row label.inline { width: auto; color: inherit; white-space: nowrap; }
 #rp-eventlist { box-sizing: border-box; max-width: 100%; }
 #rp-eventlist:empty { display: none; }
 #rp-eventlist li { cursor: pointer; }
@@ -221,6 +221,9 @@ button.active { background: #7a5a1c; border-color: #b98a2c; }
 }
 .chip.warn { color: #ffcf7a; border-color: rgba(255, 190, 80, 0.35); }
 .chip.cond { color: #ff9a8f; border-color: rgba(255, 110, 95, 0.35); }
+#rp-cond { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; padding: 2px 0; }
+#rp-cond .chip { padding: 1px 7px; font-size: 11px; }
+#rp-cond .rp-who { color: #8a93a3; margin-left: 2px; }
 
 #corner { position: fixed; top: 14px; right: 14px; display: flex; gap: 6px; }
 body.dev-open #corner { right: 354px; }

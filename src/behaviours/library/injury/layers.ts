@@ -30,12 +30,15 @@ export const SLOT_K = 10;
 
 /** S indices. */
 export const S_STRENGTH = 0, S_CONSC = 1, S_NECK = 2, S_TRUNK = 3, S_BUCKLE_L = 4, S_BUCKLE_R = 5, S_STUN = 6;
+/** Sustained guarding targets (written by the director from the open wounds; rad): trunk flexion, lateral bend (left +),
+ *  and per arm how far an injured arm is held in against the body (0..1). */
+export const S_GUARD_F = 7, S_GUARD_L = 8, S_ARM_IN_L = 9, S_ARM_IN_R = 10;
 
 export class InjuryBodyState {
   /** Capability per limb (LIMB_*): 0..1. */
   readonly limb = new Float64Array(4).fill(1);
   /** Scalars, see S_*. Transients (neck, trunk, buckles) decay inside the condition layer. */
-  readonly S = new Float64Array(8);
+  readonly S = new Float64Array(12);
   readonly slots = new Float64Array(SLOTS * SLOT_K);
   /** Next slot to overwrite when all are busy (oldest). */
   next = 0;
@@ -131,8 +134,8 @@ export function createHitReactionDef(state: InjuryBodyState) {
       release: { default: 0.8, min: 0.1, max: 4, unit: 's', doc: 'Release back to the layers below.' },
       gain: { default: 1, min: 0, max: 2, doc: 'Scale on every reaction angle.' },
       legLatency: { default: 0.12, min: 0, max: 0.5, unit: 's', doc: 'Delay of the struck leg\'s withdrawal (the impulse moves it first).' },
-      favourRate: { default: 0.8, min: 0.05, max: 10, unit: '1/s', doc: 'How fast the sustained favouring of an injured leg builds up (fraction per second).' },
-      favour: { default: 0, min: 0, max: 2, doc: 'Off by default: a pose-only favour does not move load off the leg (the balance re-centres; measured struck-foot share unchanged) and makes the stance step for seconds. Sustained favouring of an injured leg: knee / hip flexion of that leg (shorter, unloaded) and a trunk lean over the good leg, by its lost capability.' },
+      guardRate: { default: 0.6, min: 0.05, max: 10, unit: '1/s', doc: 'How fast the sustained guarding posture (hunch over a torso wound, injured arm held in) follows its target (fraction of the target per second).' },
+      guard: { default: 1, min: 0, max: 2, doc: 'Scale on the sustained guarding posture.' },
     },
     create(params, rig: RigInfo) {
       const J = upperJoints(rig);
@@ -144,7 +147,7 @@ export function createHitReactionDef(state: InjuryBodyState) {
       const legJ = [rig.jointIndex('hip_l'), rig.jointIndex('hip_r'), rig.jointIndex('knee_l'), rig.jointIndex('knee_r'), rig.jointIndex('ankle_l'), rig.jointIndex('ankle_r')];
       const D = new Float64Array(3);
       const slots = state.slots;
-      const FV = new Float64Array(2); // ramped favour per leg
+      const GV = new Float64Array(4); // ramped guard: trunk flexion, lateral bend, arm in L, arm in R
       return {
         update(ctx) {
           const dt = ctx.dt, out = ctx.out;
@@ -166,56 +169,85 @@ export function createHitReactionDef(state: InjuryBodyState) {
             const zone = slots[o + 2]!, side = slots[o + 3]!;
             const dx = slots[o + 4]!, dz = slots[o + 6]!;
             const mx = slots[o + 7]!, my = slots[o + 8]!, mz = slots[o + 9]!;
-            // trunk with the moment: flexion = +x, lateral bend (left +) = −z, rotation (left +) = +y; 40 % lumbar, 60 % thoracic
+            // trunk with the moment: flexion = +x, lateral bend (left +) = −z, rotation (left +) = +y; 40 % lumbar, 60 % thoracic.
+            // Per zone: kf / kl / kr = gains on the moment (deg at unit moment), fold = flexion (+) / arch (−) regardless of it.
             let kf = 0, kl = 0, kr = 0, fold = 0;
-            if (zone === Z_CHEST || zone === Z_SHOULDER) { kf = 15; kl = 10; kr = 25; }
+            if (zone === Z_CHEST) { kf = 15; kl = 10; kr = 25; }
+            else if (zone === Z_SHOULDER) { kf = 10; kl = 12; kr = 35; }
             else if (zone === Z_UBACK) { kl = 10; kr = 25; fold = -20; }
             else if (zone === Z_ABD) { kr = 8; kl = 4; fold = 22; }
-            else if (zone === Z_LBACK || zone === Z_BUTT) { kl = 6; kr = 6; fold = -15; }
+            else if (zone === Z_LBACK) { kl = 6; kr = 6; fold = -15; }
+            else if (zone === Z_BUTT) { kl = 4; kr = 4; fold = -8; }
             else if (zone === Z_PELVIS) { kl = 4; fold = 12; }
             else if (zone === Z_UARM || zone === Z_FARM || zone === Z_HAND) { kr = 10; kl = 4; }
             else if (zone === Z_THIGH || zone === Z_KNEE || zone === Z_SHIN || zone === Z_FOOT) { fold = 8; }
+            else if (zone === Z_NECK) { fold = 6; }
             const f = (kf * mx + fold) * w, l = -kl * mz * w, r = kr * my * w;
             A[0] = A[0]! + 0.4 * f; A[1] = A[1]! + 0.4 * l; A[2] = A[2]! + 0.4 * r;
             A[3] = A[3]! + 0.6 * f; A[4] = A[4]! + 0.6 * l; A[5] = A[5]! + 0.6 * r;
+            const legZone = zone === Z_THIGH || zone === Z_KNEE || zone === Z_SHIN || zone === Z_FOOT;
             // leg hits: the trunk leans away from the struck leg, over the good one (side +1 = left struck → bend right)
-            if (zone === Z_THIGH || zone === Z_KNEE || zone === Z_SHIN || zone === Z_FOOT) { A[1] = A[1]! - 3 * side * w; A[4] = A[4]! - 4 * side * w; }
-            // head / neck: snap with the impulse (a front hit, travelling backward, extends)
-            if (zone === Z_HEAD || zone === Z_NECK) {
+            if (legZone) { A[1] = A[1]! - 3 * side * w; A[4] = A[4]! - 4 * side * w; }
+            // head: snap with the impulse (a front hit, travelling backward, extends)
+            if (zone === Z_HEAD) {
               A[6] = A[6]! + 12 * dz * w; A[7] = A[7]! + 10 * dx * w;
               A[9] = A[9]! + 14 * dz * w; A[10] = A[10]! + 12 * dx * w;
+            }
+            // neck: a smaller snap, then the chin tucks and the shoulders come up around it (guarding the throat)
+            if (zone === Z_NECK) {
+              A[6] = A[6]! + (6 * dz + 18) * w; A[7] = A[7]! + 5 * dx * w;
+              A[9] = A[9]! + (7 * dz + 8) * w; A[10] = A[10]! + 6 * dx * w;
+              A[13] = A[13]! + 12 * w; A[16] = A[16]! + 12 * w; A[18] = A[18]! + 30 * w; A[19] = A[19]! + 30 * w;
             }
             // struck arm thrown along the travel; chest / shoulder hits throw the struck side's arm back
             if (zone === Z_UARM || zone === Z_FARM || zone === Z_HAND || zone === Z_SHOULDER || zone === Z_CHEST) {
               const s = side !== 0 ? side : my >= 0 ? 1 : -1; // midline chest: the side the moment turns back (rotation left = left shoulder back)
               const kk = s > 0 ? 12 : 15;
-              const armGain = zone === Z_CHEST ? 0.6 : 1;
+              const armGain = zone === Z_CHEST ? 0.6 : zone === Z_SHOULDER ? 1.3 : 1;
               A[kk] = A[kk]! + 40 * dz * w * armGain; // flexion with the forward component (a hit from the front throws it back)
               A[kk + 1] = A[kk + 1]! + 30 * dx * s * w * armGain; // abduction: out to its own side
             }
-            // leg hits: withdrawal of the struck leg (hip and knee flex, the ankle keeps the sole flat): with the condition layer's
-            // buckle (torque and tone down) the knee gives under the load instead of being held straight by the balance
-            if (zone === Z_THIGH || zone === Z_KNEE || zone === Z_SHIN || zone === Z_FOOT) {
+            // back hits: arms flung back and out (the startle with the arch), the body pitched forward into a stagger
+            if (zone === Z_UBACK || zone === Z_LBACK) {
+              const a = zone === Z_UBACK ? 1 : 0.6;
+              A[12] = A[12]! - 25 * a * w; A[15] = A[15]! - 25 * a * w; A[13] = A[13]! + 15 * a * w; A[16] = A[16]! + 15 * a * w;
+            }
+            // legs (per leg: hip flexion, knee flexion, ankle dorsiflexion), delayed by legLatency (the impulse moves the leg first).
+            // thigh: withdrawal, the knee gives under the buckle; knee: a deeper buckle; shin: the leg lifts (hip leads);
+            // foot: the foot comes off the ground, toes pointed away from the floor (ankle plantarflexes).
+            if (legZone || zone === Z_BUTT) {
               const k = side >= 0 ? 0 : 1;
               let ul = (t - params.legLatency) / params.rise; ul = ul < 0 ? 0 : ul > 1 ? 1 : ul;
               const wl = (ul * ul * ul * (10 - 15 * ul + 6 * ul * ul)) * rel * slots[o + 1]! * params.gain * DEG;
-              A[20 + k] = A[20 + k]! + 10 * wl; A[22 + k] = A[22 + k]! + 25 * wl; A[24 + k] = A[24 + k]! + 12 * wl;
+              let hp = 10, kn = 25, an = 12;
+              if (zone === Z_KNEE) { hp = 5; kn = 40; an = 15; }
+              else if (zone === Z_SHIN) { hp = 20; kn = 30; an = 10; }
+              else if (zone === Z_FOOT) { hp = 18; kn = 30; an = -15; }
+              else if (zone === Z_BUTT) { hp = -20; kn = 10; an = 4; } // buttock: the struck hip extends (glute flinch), the knee softens
+              A[20 + k] = A[20 + k]! + hp * wl; A[22 + k] = A[22 + k]! + kn * wl; A[24 + k] = A[24 + k]! + an * wl;
             }
-            // abdomen: guard, both arms in (flexion, internal rotation, elbows bent)
+            // abdomen / pelvis: guard, both arms in (flexion, internal rotation, elbows bent); pelvis: the knees give too (a crouch)
             if (zone === Z_ABD || zone === Z_PELVIS) {
               A[12] = A[12]! + 25 * w; A[14] = A[14]! + 25 * w; A[15] = A[15]! + 25 * w; A[17] = A[17]! + 25 * w; A[18] = A[18]! + 60 * w; A[19] = A[19]! + 60 * w;
             }
+            if (zone === Z_PELVIS) {
+              for (let q = 0; q < 2; q++) { A[20 + q] = A[20 + q]! + 8 * w; A[22 + q] = A[22 + q]! + 14 * w; A[24 + q] = A[24 + q]! + 7 * w; }
+            }
           }
-          // sustained favouring of an injured leg (persists while the capability is down)
-          const step = params.favourRate * dt;
-          for (let k = 0; k < 2; k++) { const want = (1 - state.limb[2 + k]!) * params.favour, f = FV[k]!; FV[k] = want > f ? Math.min(want, f + step) : Math.max(want, f - step); }
-          const fL = FV[0]!, fR = FV[1]!;
-          if (fL > 0.01 || fR > 0.01) {
+          // sustained guarding: hunch over a torso wound and lean toward it, an injured arm held in against the body
+          const gs = params.guardRate * dt;
+          for (let q = 0; q < 4; q++) {
+            const want = state.S[S_GUARD_F + q]! * params.guard, g = GV[q]!, lim = (q < 2 ? 0.25 : 1) * gs; // trunk: rad per s; arms: fraction per s
+            GV[q] = want > g ? Math.min(want, g + lim) : Math.max(want, g - lim);
+          }
+          if (GV[0] !== 0 || GV[1] !== 0 || GV[2] !== 0 || GV[3] !== 0) {
             any = true;
-            A[20] = A[20]! + 5 * DEG * fL; A[22] = A[22]! + 14 * DEG * fL; A[24] = A[24]! + 8 * DEG * fL;
-            A[21] = A[21]! + 5 * DEG * fR; A[23] = A[23]! + 14 * DEG * fR; A[25] = A[25]! + 8 * DEG * fR;
-            const lean = (fR - fL) * 3 * DEG; // lateral bend toward the good leg (left +)
-            A[1] = A[1]! + 0.4 * lean; A[4] = A[4]! + 0.6 * lean;
+            A[0] = A[0]! + 0.5 * GV[0]!; A[3] = A[3]! + 0.5 * GV[0]!;
+            A[1] = A[1]! + 0.4 * GV[1]!; A[4] = A[4]! + 0.6 * GV[1]!;
+            for (let q = 0; q < 2; q++) {
+              const a = GV[2 + q]!, o = 12 + 3 * q;
+              A[o] = A[o]! + 20 * DEG * a; A[o + 2] = A[o + 2]! + 30 * DEG * a; A[18 + q] = A[18 + q]! + 70 * DEG * a;
+            }
           }
           if (!any) return 'running';
           // additive writes (only joints with a contribution)
