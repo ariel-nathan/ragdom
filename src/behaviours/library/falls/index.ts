@@ -32,8 +32,11 @@ import { FALL_PARAMS } from './params.js';
 export const FALL_PRIORITY = 45;
 /** Fade-out given to the balance layer when the fall takes over (s). */
 export const BALANCE_FADE = 0.1;
-/** Fade-in of the fall layer (s): quick, the fall has already begun. */
+/** Fade-in of the fall layer (s): quick, the fall has already begun. Measured: 0 instead of 0.05 cost push200 54 -> 48/80
+ * and ledge 20 -> 13/20 (cause not traced yet). With an impaired limb the fade is 0 (IMPAIRED_FADE_IN): during a fade the
+ * fading balance layer still drives the joints for a few frames (a buckled wounded knee was pushed straight at up to 56 N·m). */
 export const FALL_FADE_IN = 0.05;
+export const IMPAIRED_FADE_IN = 0;
 
 export const bodyFall = defineBehaviour({
   id: 'bodyFall',
@@ -47,10 +50,21 @@ export const bodyFall = defineBehaviour({
 /**
  * Hand a character over to `bodyFall`: stops every layer whose behaviour id matches /balance/i (fade BALANCE_FADE) and
  * starts the fall at FALL_PRIORITY. Returns the fall layer.
+ * Idempotent: on a character that already has a running bodyFall layer (e.g. `balanceLost` arriving just after a direct
+ * start) nothing is restarted; the existing handle is returned, and the given params other than `start` are applied to it
+ * live (consciousness, strength, capabilities can only be updated, the fall in progress is not reset).
  */
 export function startFall(character: Character, params: Partial<FallParams> = {}): LayerHandle {
+  for (const l of character.behaviours.layers) {
+    if (l.behaviour !== 'bodyFall' || l.status !== 'running') continue;
+    const { start: _ignored, ...live } = params;
+    if (Object.keys(live).length > 0) l.setParams?.(live as never);
+    return l;
+  }
   for (const l of character.behaviours.layers) if (/balance/i.test(l.behaviour) && l.status === 'running') l.stop(BALANCE_FADE);
-  return character.behaviours.start(bodyFall, params as never, { priority: FALL_PRIORITY, fadeIn: FALL_FADE_IN });
+  const impaired = !!(params.injuredArmL || params.injuredArmR || params.injuredLegL || params.injuredLegR)
+    || [params.capArmL, params.capArmR, params.capLegL, params.capLegR].some((v) => v !== undefined && v < 1);
+  return character.behaviours.start(bodyFall, params as never, { priority: FALL_PRIORITY, fadeIn: impaired ? IMPAIRED_FADE_IN : FALL_FADE_IN });
 }
 
 /**

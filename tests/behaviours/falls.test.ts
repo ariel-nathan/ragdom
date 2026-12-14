@@ -9,9 +9,9 @@ const J = (n: string): number => rig.jointNames.indexOf(n);
 
 interface Run { frame: ControlFrame; events: { type: string; data?: Readonly<Record<string, unknown>> }[] }
 
-function run(n: number, params: Record<string, unknown> = {}, edit?: (s: SensorFrame, k: number) => void): Run {
+function run(n: number, params: Record<string, unknown> = {}, edit?: (s: SensorFrame, k: number) => void, fadeIn?: number): Run {
   const stack = createBehaviourStack(rig, createRng(3));
-  stack.start(bodyFall, params as never);
+  stack.start(bodyFall, params as never, fadeIn === undefined ? {} : { fadeIn });
   const s = neutralSensors(rig) as SensorFrame & { partForce: Float32Array };
   (s as { partForce?: Float32Array }).partForce = new Float32Array(rig.partCount);
   let frame!: ControlFrame;
@@ -46,11 +46,40 @@ describe('bodyFall', () => {
     for (let j = 0; j < rig.jointCount; j++) expect(r.frame.tone[j]).toBeCloseTo(0, 9);
   });
 
-  it('an injured arm is passive while the other arm braces', () => {
+  it('an injured arm gets only the impaired viscosity tone while the other arm braces', () => {
     const r = run(20, { injuredArmL: true });
-    expect(r.frame.tone[J('elbow_l')]).toBeCloseTo(0, 9);
-    expect(r.frame.tone[J('shoulder_l')]).toBeCloseTo(0, 9);
+    expect(r.frame.tone[J('elbow_l')]).toBeCloseTo(FALL_PARAMS.impairedTone.default, 6);
+    expect(r.frame.tone[J('shoulder_l')]).toBeCloseTo(FALL_PARAMS.impairedTone.default, 6);
     expect(r.frame.tone[J('elbow_r')]).toBeCloseTo(FALL_PARAMS.braceTone.default, 6);
+    expect(run(20, { injuredArmL: true, consciousness: 0 }).frame.tone[J('elbow_l')]).toBeCloseTo(0, 9);
+  });
+
+  // a buckled knee (shin rotated 100 deg about the knee axis) at the take-over
+  const buckle = (s: SensorFrame): void => {
+    const o = rig.partNames.indexOf('shin_l') * 13 + 3, h = (-100 * Math.PI) / 360;
+    const st = s.states as Float32Array;
+    st[o] = Math.sin(h); st[o + 1] = 0; st[o + 2] = 0; st[o + 3] = Math.cos(h);
+  };
+  const angle = (q: ArrayLike<number>, o: number): number => (2 * Math.atan2(Math.hypot(q[o]!, q[o + 1]!, q[o + 2]!), Math.abs(q[o + 3]!)) * 180) / Math.PI;
+
+  it('an injured leg: the knee target is the measured (buckled) knee, never the straight leg', () => {
+    for (const k of [1, 2, 10, 40]) {
+      const r = run(k, { injuredLegL: true }, (s) => buckle(s), 0);
+      expect(angle(r.frame.pose, 4 * J('knee_l'))).toBeCloseTo(100, 3);
+      expect(r.frame.poseWeight[J('knee_l')]).toBe(1);
+    }
+  });
+
+  it('the take-over starts at the measured pose (no snap toward the standing rest pose)', () => {
+    const r = run(1, {}, (s) => buckle(s), 0);
+    // first frame: the minimum-jerk ramp at 1/60 s of reactTime (~2%) has moved the target a few degrees from the measured 100
+    expect(Math.abs(angle(r.frame.pose, 4 * J('knee_l')) - 100)).toBeLessThan(3);
+  });
+
+  it('capability scales per joint: capLegL 0.5 halves the active tone, setJointCapability can lower one joint', () => {
+    const r = run(20, { capLegL: 0.5 });
+    expect(r.frame.tone[J('knee_r')]).toBeCloseTo(FALL_PARAMS.legTone.default, 6);
+    expect(r.frame.tone[J('knee_l')]).toBeCloseTo(0.5 * FALL_PARAMS.legTone.default + 0.5 * FALL_PARAMS.impairedTone.default, 6);
   });
 
   it('a non-foot contact with load is the impact: the arms yield', () => {
