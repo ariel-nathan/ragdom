@@ -84,6 +84,18 @@ it holds), and the held wound keeps the hand unless another bleeds 1.5× more. T
 `{ target: 'part', part, x, y, z (the wound's point in the part's rest axes), hand, press: 0.6, speed: 1.6 }` (no
 normal: armReach projects onto the part's surface), overridable with `reachParams`.
 
+Why the hand is there decides how long it stays, and it follows the bleed, not the weapon kind. A bleeding wound is
+pressed as long as it bleeds and the character can (until it goes down). A wound that does not bleed (a bruise, or a
+cut that has clotted) is clutched from pain: from contact the hand stays clamp(2 + `clutchGain` × severity × (0.5 +
+0.5 × pain), `clutchMin`, `clutchMax`) s (16, 3, 20: a light blow ≈ 3–5 s, a 0.5 blow 6–10 s, a heavy one 10–18 s),
+then lets go with a `hand` `letGo` event (voluntary, unlike `lost`) and the arm eases back. A new hit, or pain rising
+0.15 above its level at the let-go, brings the hand back.
+
+Blunt hits (non-penetrating kinds) bleed only from severity `bluntBleedMin` 0.6 (the skin splits), and that bleed clots
+within `bluntClotTau` 20 s whatever the zone. Below it the blow is a bruise: pain, stun and limb impairment only. A
+bruise's impairment fades with `bruiseTau` 30 s to `bruiseResidual` 0.25 of its first value, and the hunch over a
+wound that no longer bleeds fades on the same clock.
+
 An arm wound (upper arm, forearm, hand): the other hand goes to it; while the hands back off between tries (or no
 hand can be used) the wounded arm is held in against the body (the guard), not left hanging.
 

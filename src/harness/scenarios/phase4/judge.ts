@@ -9,7 +9,7 @@ import { ZONE_SPECS, KIND_SPECS } from '../../../behaviours/library/injury/zones
 import { expectAtLeast, expectAtMost, expectEqual, expectTrue } from '../../checks.js';
 import { countNonFinite, countNonFinitePoses } from '../../metrics.js';
 import type { Check, RecordedEvent, Recording } from '../../types.js';
-import { BLEED, HOLD_LONG, HOLD_STEP, REACT, travelOf } from './targets.js';
+import { BLEED, CLUTCH, HOLD_LONG, HOLD_STEP, REACT, travelOf } from './targets.js';
 import type { Phase4Spec } from './scenarios.js';
 
 const info = (name: string, value: number, unit = ''): Check => ({ name: `info: ${name}`, pass: true, value, limit: Number.NaN, unit, op: '==' });
@@ -315,6 +315,29 @@ export function judge(rec: Recording, spec: Phase4Spec): Check[] {
       let on = 0, k = 0;
       if (reached && reached.step < P) for (let i = P; i < rec.steps; i++) { k++; if (pr[i]! > 0) on++; }
       out.push(expectAtLeast('hold while stepping: share of frames pressing, from the shove to the end', k > 0 ? on / k : 0, HOLD_STEP.pressureShareMin, ''));
+      break;
+    }
+    case 'clutch': {
+      out.push(...reachChecks(rec, spec));
+      const bleeds = rec.events.filter((e) => e.type === 'inj:bleedStart').length;
+      out.push(expectEqual('clutch: a bruise does not bleed (bleedStart events)', bleeds, 0, 'events'));
+      const reached = rec.events.find((e) => e.type === 'inj:hand' && e.data?.state === 'reached');
+      const letGo = rec.events.find((e) => e.type === 'inj:hand' && e.data?.state === 'letGo');
+      const hit = rec.events.find((e) => e.type === 'inj:hit');
+      const sev = Number(hit?.data?.severity ?? 0);
+      // the rule, with the pain at contact (the model's pain then: track 'pain' is not recorded; use its bounds)
+      const lo = Math.max(CLUTCH.clutchMin, Math.min(CLUTCH.clutchMax, 2 + CLUTCH.clutchGain * sev * 0.5));
+      const hi = Math.max(CLUTCH.clutchMin, Math.min(CLUTCH.clutchMax, 2 + CLUTCH.clutchGain * sev));
+      const held = reached && letGo ? (letGo.step - reached.step) * FIXED_DT : Number.NaN;
+      out.push(info('clutch: severity', sev), info('clutch: held from contact to letGo', held, 's'));
+      out.push(expectAtLeast('clutch: held at least the rule\'s low bound (pain 0)', Number.isFinite(held) ? held : 0, lo - CLUTCH.tol, 's'));
+      out.push(expectAtMost('clutch: let go by the rule\'s high bound (pain 1)', Number.isFinite(held) ? held : 1e9, hi + CLUTCH.tol, 's'));
+      const pr = track(rec, 'pressure');
+      let back = 0;
+      if (letGo) for (let i = letGo.step + 1; i < rec.steps; i++) if (pr[i]! > 0) back++;
+      const starts = letGo ? rec.events.filter((e) => e.type === 'inj:hand' && e.data?.state === 'start' && e.step > letGo.step).length : 0;
+      out.push(expectEqual('clutch: no hand back on it after letting go (frames pressing)', back, 0, 'frames'));
+      out.push(expectEqual('clutch: no new reach after letting go', starts, 0, 'starts'));
       break;
     }
     case 'holdLong':

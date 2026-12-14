@@ -23,7 +23,7 @@ import type { Recording, ScenarioContext } from '../../types.js';
 import { metaAt0, setMeta } from '../kit.js';
 import { flatTerrain } from '../terrain.js';
 import { holdSpawnPose, spawnOnTerrain } from '../terrainSpawn.js';
-import { BLEED, FLESH, FROM, HIT_TIME, HOLD_LONG, HOLD_STEP, INSTANT, KNOCKOUT, REACT, REACT_IMPULSES, REACT_PARTS, TORSO_OFFSET, travelOf, ZONE_CASES, ZONE_IMPULSE, type From } from './targets.js';
+import { BLEED, CLUTCH, FLESH, FROM, HIT_TIME, HOLD_LONG, HOLD_STEP, INSTANT, KNOCKOUT, REACT, REACT_IMPULSES, REACT_PARTS, TORSO_OFFSET, travelOf, ZONE_CASES, ZONE_IMPULSE, type From } from './targets.js';
 import { judge } from './judge.js';
 
 export interface HitSpec {
@@ -43,7 +43,7 @@ export interface HitSpec {
   readonly push?: boolean;
 }
 
-export type Phase4Kind = 'react' | 'zone' | 'bleed' | 'knockout' | 'instant' | 'flesh' | 'repeat' | 'holdStep' | 'holdLong';
+export type Phase4Kind = 'react' | 'zone' | 'bleed' | 'knockout' | 'instant' | 'flesh' | 'repeat' | 'holdStep' | 'holdLong' | 'clutch';
 
 export interface Phase4Spec {
   readonly name: string;
@@ -282,6 +282,15 @@ export function buildPhase4Specs(): Phase4Spec[] {
       duration: HIT_TIME + HOLD_LONG.armAfter,
       hits: [{ t: HIT_TIME, part, from: 'front', impulse: HOLD_LONG.armImpulse, kind: 'bullet', zone: part.startsWith('upper') ? 'upperArm' : part.startsWith('fore') ? 'forearm' : 'hand' }],
       ...(viewer ? { setup: 'viewerB' as const, config: { timeScale: 10 } } : {}),
+    });
+  }
+  // blunt blows that do not bleed (user: "for blunt wound, after some time, removes the hand from wound")
+  for (const [label, part, J] of [['thigh', 'thigh_r', 40], ['chest', 'spine_upper', 30]] as const) {
+    out.push({
+      name: `p4-clutch-blunt-${label}`, kind: 'clutch', label,
+      description: `${J} N·s blunt blow on ${part} (a bruise: no bleed): the hand clutches it for the clutch time, then lets go and does not come back.`,
+      duration: HIT_TIME + CLUTCH.after,
+      hits: [{ t: HIT_TIME, part, from: 'front', impulse: J, kind: 'blunt', ...(part.startsWith('spine') ? { offset: TORSO_OFFSET } : {}) }],
     });
   }
   // the user's recording: 15 N·s abdomen, then 15 N·s chest 1.42 s later (viewer: balance B, natural arms, timeScale 10)

@@ -77,6 +77,12 @@ export interface InjuryDirectorOptions {
   /** When every usable hand has failed on a wound: seconds before both are tried again (doubles per round, up to 4×).
    *  A conscious wounded body keeps going back to the wound until it goes down. Default 2. */
   readonly reachRetry?: number;
+  /** A wound that does not bleed (a bruise, a clotted cut) is clutched from pain, then let go: hold time =
+   *  clamp(2 + clutchGain × severity × (0.5 + 0.5 × pain), clutchMin, clutchMax) s from contact (defaults 16, 3, 20:
+   *  a light blow ≈ 3–5 s, a heavy one 10–18 s). A 'hand' letGo event; a fresh hit or a pain rise of 0.15 brings it back. */
+  readonly clutchGain?: number;
+  readonly clutchMin?: number;
+  readonly clutchMax?: number;
   /** World time at which this director starts: the model clock (and every event's `time`) starts here (default 0). */
   readonly timeOrigin?: number;
   /** Spare an injured leg through the balance layer's favourLeft / favourRight: favour = min(favourMax, favourGain ×
@@ -124,6 +130,10 @@ export class InjuryDirector {
   /** Wound id → model time of the next try after every usable hand failed, and the round count (back-off). */
   private readonly retryAt = new Map<number, number>();
   private readonly retryRound = new Map<number, number>();
+  /** Non-bleeding wounds: model time the clutch ends (set at contact), and the ones let go. */
+  private readonly clutchEnd = new Map<number, number>();
+  private readonly clutchDone = new Set<number>();
+  private painAtLetGo = 0;
   /** Hands that failed per wound id: bit 1 left, bit 2 right. */
   private readonly failedHands = new Map<number, number>();
   private reachStart = 0;
@@ -149,7 +159,8 @@ export class InjuryDirector {
     this.model.time = options.timeOrigin ?? 0;
     this.opts = {
       reach: options.reach ?? true, reachDelay: options.reachDelay ?? 0.3, reachMinSeverity: options.reachMinSeverity ?? 0.1,
-      reachTimeout: options.reachTimeout ?? 3, reachLostGrace: options.reachLostGrace ?? 1, reachRetry: options.reachRetry ?? 2, timeOrigin: options.timeOrigin ?? 0, guard: options.guard ?? true,
+      reachTimeout: options.reachTimeout ?? 3, reachLostGrace: options.reachLostGrace ?? 1, reachRetry: options.reachRetry ?? 2, timeOrigin: options.timeOrigin ?? 0,
+      clutchGain: options.clutchGain ?? 16, clutchMin: options.clutchMin ?? 3, clutchMax: options.clutchMax ?? 20, guard: options.guard ?? true,
       legFavour: options.legFavour ?? true, favourMax: options.favourMax ?? 0.6, favourGain: options.favourGain ?? 1.5,
       collapse: options.collapse ?? (options.limpWhenUnconscious === false ? 'none' : 'falls'),
       limpWhenUnconscious: options.limpWhenUnconscious ?? true, sinkCrouch: options.sinkCrouch ?? true,
@@ -220,6 +231,7 @@ export class InjuryDirector {
     this.model.advance(dt);
     this.model.drain(this.events);
     this.writeState();
+    this.manageClutch();
     this.manageReach();
     this.manageCollapse();
     this.manageCrouch();
@@ -233,7 +245,7 @@ export class InjuryDirector {
   /** Host: heal (see InjuryModel.heal). */
   heal(options: Parameters<InjuryModel['heal']>[0] = {}): void {
     this.model.heal(options);
-    this.unreachable.clear(); this.failedHands.clear(); this.retryAt.clear(); this.retryRound.clear(); // the arms may be usable again
+    this.unreachable.clear(); this.failedHands.clear(); this.retryAt.clear(); this.retryRound.clear(); this.clutchEnd.clear(); this.clutchDone.clear(); // the arms may be usable again
     this.writeState();
   }
   /** Host: freeze / unfreeze the physiology (no bleeding, no recovery). */
@@ -293,8 +305,10 @@ export class InjuryDirector {
         const w = ws[i]!, sv = w.severity, z = w.zone;
         const f = z === 'abdomen' || z === 'pelvis' ? 9 : z === 'chest' ? 5 : z === 'upperBack' || z === 'lowerBack' || z === 'buttock' ? 3 : 0;
         if (f === 0) continue;
-        gf += f * sv;
-        gl += 4 * sv * w.side;
+        // a wound that no longer bleeds (a bruise): the hunch fades on the bruise clock
+        const fade = w.bleeding ? 1 : Math.exp(-(m.time - w.time) / m.config.bruiseTau);
+        gf += f * sv * fade;
+        gl += 4 * sv * w.side * fade;
       }
     }
     const DEGR = Math.PI / 180, cg = Math.min(1, m.strength + 0.3);
@@ -319,7 +333,7 @@ export class InjuryDirector {
     }
   }
 
-  private handEvent(woundId: number, hand: string, state: 'start' | 'reached' | 'lost' | 'unreachable' | 'timeout' | 'released'): void {
+  private handEvent(woundId: number, hand: string, state: 'start' | 'reached' | 'lost' | 'unreachable' | 'timeout' | 'released' | 'letGo'): void {
     this.events.push({ type: 'hand', time: this.model.time, woundId, hand, state });
   }
 
@@ -368,6 +382,29 @@ export class InjuryDirector {
     this.stopReach();
   }
 
+  /** The hand on a wound that does not bleed: clutched for a time from contact, then let go (the arm eases back). */
+  private manageClutch(): void {
+    const m = this.model;
+    if (this.clutchDone.size > 0 && m.pain > this.painAtLetGo + 0.15) { this.clutchDone.clear(); this.clutchEnd.clear(); } // a pain spike
+    if (!this.reachLayer || !this.reachReached) return;
+    const id = this.reachWound;
+    let w: Wound | undefined;
+    for (let i = 0; i < m.wounds.length; i++) if (m.wounds[i]!.id === id) { w = m.wounds[i]; break; }
+    if (!w || w.bleeding) return;
+    let end = this.clutchEnd.get(id);
+    if (end === undefined) {
+      const o = this.opts;
+      end = m.time + Math.min(o.clutchMax, Math.max(o.clutchMin, 2 + o.clutchGain * w.severity * (0.5 + 0.5 * m.pain)));
+      this.clutchEnd.set(id, end);
+    }
+    if (m.time < end) return;
+    this.clutchDone.add(id);
+    this.painAtLetGo = m.pain;
+    const hand = this.reachHand;
+    this.stopReach();
+    this.handEvent(id, hand, 'letGo');
+  }
+
   /** Every usable hand failed on this wound: try again (both hands) after reachRetry × 2^round, round capped at 2. */
   private backOff(woundId: number): void {
     const n = this.retryRound.get(woundId) ?? 0;
@@ -391,6 +428,7 @@ export class InjuryDirector {
     let best: Wound | null = null, bestScore = 0;
     for (const w of m.wounds) {
       if (this.unreachable.has(w.id) || w.severity < this.opts.reachMinSeverity || m.time < w.time + this.opts.reachDelay) continue;
+      if (!w.bleeding && this.clutchDone.has(w.id)) continue; // a bruise already clutched and let go
       const ra = this.retryAt.get(w.id);
       if (ra !== undefined) { if (m.time < ra) continue; this.retryAt.delete(w.id); this.failedHands.delete(w.id); }
       // judged on the rate the wound would bleed WITHOUT the hand: the held wound's own pressure must not make the other
