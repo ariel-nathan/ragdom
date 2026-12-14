@@ -191,6 +191,8 @@ export class InjuryDirector {
   private reachLayer: LayerHandle | null = null;
   private reachWound = -1;
   private reachHand = '';
+  /** The two-hand hold is stacked (armReach stack). */
+  private reachStack = false;
   private readonly unreachable = new Set<number>();
   /** Wound id → model time of the next try after every usable hand failed, and the round count (back-off). */
   private readonly retryAt = new Map<number, number>();
@@ -303,6 +305,8 @@ export class InjuryDirector {
   setReachDelay(seconds: number): void { (this.opts as { reachDelay: number }).reachDelay = Math.min(2, Math.max(0, seconds)); }
   get reachDelaySeconds(): number { return this.opts.reachDelay; }
   get heldHand(): string { return this.reachLayer ? this.reachHand : ''; }
+  /** The two-hand hold ('both') is stacked: one hand on the wound, the other on its back. */
+  get heldStacked(): boolean { return !!this.reachLayer && this.reachHand === 'both' && this.reachStack; }
 
   /** World position of a wound's surface point now (out). */
   woundWorldPoint(w: Wound, out: Float64Array): Float64Array {
@@ -628,6 +632,7 @@ export class InjuryDirector {
         const h = keep & 1 ? 'left' : 'right';
         if (this.reachHand === h) return;
         this.reachLayer.setParams?.({ hand: h, stack: false } as never);
+        this.reachStack = false;
         this.reachHand = h; this.reachedMask = keep; this.reachResolved = h;
         this.model.setPressure(best.id, true, 1);
         return;
@@ -656,6 +661,7 @@ export class InjuryDirector {
     }
     this.reachWound = best.id;
     this.reachHand = hand;
+    this.reachStack = stack;
     this.reachStart = m.time;
     this.reachReached = false;
     this.reachedMask = 0;
