@@ -114,7 +114,9 @@ async function main(): Promise<void> {
     if (!loop.paused) { loop.paused = true; ui.setPaused(true); }
     loop.stepOnce();
   };
-  const resetAll = (): void => { if (!stopped) { session.reset(); markers.clear(); strip.clear(); loop.clearTimings(); } };
+  const resetAll = (): void => { if (!stopped) { session.reset(); markers.clear(); strip.clear(); loop.clearTimings(); ui.setWalkCommand(0); } };
+  /** Walk the selected character straight ahead at `v` m/s (0 = stop). */
+  const walkAt = (v: number): void => { if (stopped || !session.walking) return; session.setWalk(selected, v); ui.setWalkCommand(v); };
   const setSpeed = (s: number): void => { loop.timeScale = s; ui.setSpeed(s); };
   const ui = new Ui(
     {
@@ -133,6 +135,8 @@ async function main(): Promise<void> {
       onBleedTimeScale: (x) => session.setBleedTimeScale(x),
       onFreezeInjury: (on) => session.setInjuryFrozen(on),
       onFalls: (choice) => { const f = parseFalls(choice); if (f && !stopped) { session.setFalls(f); markers.clear(); strip.clear(); } },
+      onWalking: (on) => { if (stopped) return; session.setWalking(on); ui.setWalking(session.walking); ui.setWalkCommand(0); markers.clear(); strip.clear(); },
+      onWalk: (v) => walkAt(v),
       onArms: (choice) => { const a = parseArms(choice); if (a && !stopped) session.setArms(a); },
       onRecordToggle: () => toggleRecording(),
       onRecordReplay: () => { if (lastRecording) showReplay(canvas, view, { recording: lastRecording, label: 'live session', approximatedBodies: [] }, stopLive); },
@@ -160,9 +164,12 @@ async function main(): Promise<void> {
   try {
     const arms = parseArms(params.get('arms')) ?? parseArms(ui.storedArms) ?? 'natural';
     const falls = parseFalls(params.get('falls')) ?? parseFalls(ui.storedFalls) ?? 'protective';
-    session = await LiveSession.create({ characters: intParam('characters', 1), seed, tone: initialTone, pin: params.get('pin') === '1', terrain, balance, balanceImpl, arms, falls });
+    const walking = params.has('walking') ? params.get('walking') === '1' : ui.storedWalking;
+    session = await LiveSession.create({ characters: intParam('characters', 1), seed, tone: initialTone, pin: params.get('pin') === '1', terrain, balance, balanceImpl, arms, falls, walking });
     ui.setArms(arms);
     ui.setFalls(falls);
+    ui.setWalking(session.walking);
+    ui.setWalkCommand(0);
   } catch (err) {
     console.error(err);
     ui.showBanner('Could not create the world', err instanceof Error ? err.message : String(err));
@@ -371,7 +378,9 @@ async function main(): Promise<void> {
       case '`': case '~': ui.toggleDev(); break;
       case '?': ui.toggleHelp(); break;
       case 'b': case 'B': session.bandage(selected); break;
-      case 'w': case 'W': setWoundsShown(!woundsShown()); break;
+      case 'o': case 'O': setWoundsShown(!woundsShown()); break;
+      case 'w': case 'W': if (session.walking) walkAt(ui.walkSpeed); break;
+      case 's': case 'S': if (session.walking) walkAt(0); break;
       case 'Escape': ui.toggleHelp(false); break;
       default: {
         const t = TOOLS.find((x) => x.key === e.key.toLowerCase());
@@ -410,7 +419,7 @@ async function main(): Promise<void> {
     markers.update(session.world.time);
     if (ui.devOpen) strip.draw();
     if (push.state) push.show(ui.tool === 'hit' ? 0.58 : ui.clickShare);
-    wounds.update(session.injuries);
+    wounds.update(session.injuries, session.world.time);
     ui.setInjury(session.injured(selected), session.bloodShare(selected));
     if (aiming && push.state?.sustained) session.setSustained({ character: aiming.owner.character, part: aiming.owner.part, vector: sustainedVector(push.state.direction) });
     // Follow the selected character's root rather than always character 0.
@@ -427,7 +436,7 @@ async function main(): Promise<void> {
 
     ui.setState(session.stateOf(selected));
     ui.setConditions(session.conditionsOf(selected));
-    ui.setFlags({ paused: loop.paused, speed: loop.timeScale, balance: session.balanceChoice, arms: session.arms, falls: session.fallsMode, tone: session.tone.tone, pinned: session.pinned });
+    ui.setFlags({ paused: loop.paused, speed: loop.timeScale, balance: session.balanceChoice, arms: session.arms, falls: session.fallsMode, walking: session.walking, tone: session.tone.tone, pinned: session.pinned });
 
     view.render();
 

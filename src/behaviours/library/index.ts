@@ -33,3 +33,10 @@ import { bodyFall as _bodyFall } from './falls/index.js';
 export const LIBRARY: readonly BehaviourDef<any>[] = Object.freeze([
   _bodyBalance, _bodyBalanceB, _bodyFall, _holdPose, _relax, _limp, _breathe, _armsCounterbalance, _headLook, _armReach, _flinch,
 ]);
+// locomotion (character controller): exported for hosts, not in LIBRARY until stage 1 is complete
+export {
+  CharacterController, GAIT_AUTO, GAIT_WALK_CMD, GAIT_JOG_CMD, GAIT_RUN_CMD, LOCOMOTION_PARAMS,
+  createProceduralReference, createReferenceOutput,
+  type CharacterControllerOptions, type LocomotionState, type LocomotionEvent, type LocomotionMode, type GaitName,
+  type LocomotionReference, type ReferenceInput, type ReferenceOutput, type LocomotionParams,
+} from './locomotion/index.js';
