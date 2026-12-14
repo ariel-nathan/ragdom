@@ -100,6 +100,18 @@ export const BALANCE_B_PARAMS = {
     default: 8, min: 1, max: 40,
     doc: 'Give up after this many recovery steps without recovering (stagger limit).',
   },
+  maxRecoverySteps: {
+    default: 0, min: 0, max: 40,
+    doc: 'Step budget (0 = unlimited): give up (balanceLost reason stepBudget) when a stagger needs more recovery steps than this. A host knob: high = sturdy, low = quick to drop.',
+  },
+  maxRecoveryTime: {
+    default: 0, min: 0, max: 30, unit: 's',
+    doc: 'Time budget (0 = unlimited): give up (balanceLost reason stepBudget) when a stagger has lasted longer than this without recovering.',
+  },
+  hipsLow: {
+    default: 0, min: 0, max: 0.95, unit: 'x',
+    doc: 'Hips-too-low give-up (0 = off): when the stance knees have buckled and the pelvis is below this fraction of its standing height above the feet while dropping, stop stepping (balanceLost reason hipsLow) instead of stepping on from a squat. A commanded sink lowers the threshold by the depth it asks for.',
+  },
   maxStaggerTime: {
     default: 5, min: 0.5, max: 30, unit: 's',
     doc: 'Give up after staggering this long without recovering.',
@@ -107,6 +119,10 @@ export const BALANCE_B_PARAMS = {
   staggerDecay: {
     default: 0.08, min: 0, max: 0.5, unit: '1/step',
     doc: 'Fraction of leg strength lost per desperate step while staggering.',
+  },
+  staggerFatigue: {
+    default: 0, min: 0, max: 1, unit: '1/step',
+    doc: 'Stagger fatigue: leg strength lost per recovery step of a stagger (0 = none). The stance legs grow weaker on every recovery step, so a long stagger ends: the character steadies early or its legs give and it goes down. Recovers once standing still. Composes with strength, favourLeft/Right and sink.',
   },
   staggerLean: {
     default: 0.18, min: 0, max: 0.5, unit: 'rad',
