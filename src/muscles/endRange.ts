@@ -21,6 +21,26 @@
  * pose: per side it is min(band, half the distance from rest to that limit), so limits at the rest pose
  * (knee and elbow extension) keep only the hard stop. The hard limit stays as the backstop.
  * Allocation-free after construction.
+ *
+ * Off by default (DEFAULT_END_RANGE_STIFFNESS 0; opt in with MuscleOptions.endRangeStiffness).
+ *
+ * Stability bound: an external torque recomputed once per 60 Hz step can only be as stiff as the inertia
+ * that responds within that step allows. With lower-bound inertias the implicit step caps the static
+ * spring at about I·x / (2·dt²) per joint, independent of K (K = 4 behaves like K = 1): against a drive
+ * pushing past a limit the joint sits only 0.05–0.6° inside the stop (elbow 0.5 N·m, knee 4 N·m), and at
+ * a loaded stance ankle it gives 1–11 N·m, too weak to matter against body weight. What remains is the
+ * critically damped arrival (a fast shoulder swing into the stop overshoots 1.90° -> 1.13°). A stiffer stop
+ * needs the constraint solver itself (Jolt limit springs: hinge / SixDOF only, and they replace the hard stop).
+ *
+ * Dead ends:
+ *  1. Inertia of the whole distal chain (and the whole body behind a planted foot) as if rigid. It
+ *     overestimates what an articulated chain presents within one step, so the "stop in one step" term
+ *     reversed the speed and pumped energy in: a limp body never came to rest (lumbar torque at the cap,
+ *     parts at 4–5 m/s after 6 s). Per-axis chain inertias did not fix it; the links' own inertias did.
+ *  2. A static spring on limp characters. Any torque applied every step keeps Jolt bodies awake, so a limp
+ *     body resting inside a band never slept; switching the spring off below a speed kicked the limb. Limp
+ *     characters therefore get only damping of arrivals above LIMP_MIN_RATE. That threshold is chaotic for
+ *     individual runs (0.5 rad/s sent sensors (e) nudge 330° from all-fours to prone at 5 s).
  */
 import { GRAVITY, STATE_STRIDE } from '../core/types.js';
 import { CONTACT_STRIDE } from '../backend/types.js';

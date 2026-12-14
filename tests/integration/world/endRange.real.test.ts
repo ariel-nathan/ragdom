@@ -1,7 +1,7 @@
 /**
  * Passive end-range torque (src/muscles/endRange.ts): zero away from the limits (it holds no posture),
  * restoring inside the end-range band even against a drive pushing past the limit, and a limp body
- * still comes to rest and sleeps.
+ * still comes to rest and sleeps. Opt-in (DEFAULT_END_RANGE_STIFFNESS 0): off by default it never acts.
  */
 import { describe, expect, it } from 'vitest';
 import { STATE_STRIDE } from '../../../src/core/types.js';
@@ -43,8 +43,25 @@ async function holdHinge(joint: string, spec: HumanoidPoseSpec, endRangeStiffnes
 }
 
 describe('passive end-range torque', () => {
-  it('is zero away from the limits: rest tone standing applies none', async () => {
+  it('is off by default: no torque ever, even with a joint driven past its limit', async () => {
     const w = await ground();
+    try {
+      const c = w.spawnCharacter({ position: [0, 0, 0] });
+      c.setPinned('pelvis', true);
+      c.behaviours.start(createHoldPose({ id: 'p', pose: (rig) => definePose(rig, { shoulder: { flexion: 200 }, elbow: { flexion: 170 } }, { limits: 'ignore' }) }), { tone: 1.5 }, { fadeIn: 0.3 });
+      let worst = 0;
+      for (let k = 0; k < 120; k++) {
+        w.step();
+        for (const t of erTorque(c)) worst = Math.max(worst, t);
+      }
+      expect(worst).toBe(0);
+    } finally {
+      w.dispose();
+    }
+  });
+
+  it('is zero away from the limits: rest tone standing applies none', async () => {
+    const w = await ground(1);
     try {
       const c = w.spawnCharacter({ position: [0, 0, 0] });
       c.behaviours.start(createHoldPose({ id: 'rest', pose: (rig) => definePose(rig, {}) }), { tone: 1 }, { fadeIn: 0 });
@@ -99,7 +116,7 @@ describe('passive end-range torque', () => {
   });
 
   it('a limp body still comes to rest and sleeps (arrival damping only, no static spring while limp)', async () => {
-    const w = await ground(undefined, 5);
+    const w = await ground(1, 5);
     try {
       const c = w.spawnCharacter({ position: [0, 0, 0] });
       for (let k = 0; k < 60; k++) w.step();

@@ -45,7 +45,9 @@ export function createMuscleSystem(
   const fric0 = new Float64Array(J);
   const damp = passiveDampingCoefficients(rig, dampRatio);
   const fricSent = new Float64Array(J);
-  const endRange = createEndRange(backend, rig, bodies, ((options.endRangeBandDeg ?? DEFAULT_END_RANGE_BAND_DEG) * Math.PI) / 180, Math.max(0, options.endRangeStiffness ?? DEFAULT_END_RANGE_STIFFNESS));
+  const endRangeK = Math.max(0, options.endRangeStiffness ?? DEFAULT_END_RANGE_STIFFNESS);
+  // off (the default): never built, never applied; the step is bit-identical to having no end-range code
+  const endRange = endRangeK > 0 ? createEndRange(backend, rig, bodies, ((options.endRangeBandDeg ?? DEFAULT_END_RANGE_BAND_DEG) * Math.PI) / 180, endRangeK) : null;
   const jParent = new Int32Array(J);
   for (let j = 0; j < J; j++) {
     fric0[j] = passive * rig.jointMaxTorque[j]!;
@@ -83,7 +85,7 @@ export function createMuscleSystem(
   const sys: MuscleSystem & { assistForce: number; assistTorque: number } = {
     targets,
     drives,
-    endRangeTorque: endRange.torque,
+    endRangeTorque: endRange ? endRange.torque : new Float64Array(J),
     assistForce: 0,
     assistTorque: 0,
 
@@ -139,7 +141,7 @@ export function createMuscleSystem(
       backend.setJointDrives(joints, drives);
       if (states !== undefined) {
         updatePassiveDamping(states);
-        if (dt !== undefined && dt > 0) {
+        if (endRange !== null && dt !== undefined && dt > 0) {
           let limp = frame.assists.count === 0;
           for (let j = 0; limp && j < J; j++) if (drives[j * 3] !== 0) limp = false;
           endRange.apply(states, contacts, dt, limp);

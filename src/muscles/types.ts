@@ -46,7 +46,11 @@ export const DEFAULT_END_RANGE_BAND_DEG = 5;
 /**
  * Passive end-range stiffness: the spring torque at the limit, as a multiple of the joint's peak torque
  * (quadratic in the penetration into the band, critically damped while moving into the limit, not
- * limited by maxTorque, acting whether the motor is on or off). 0 disables it.
+ * limited by maxTorque, acting whether the motor is on or off). 0 (the default) disables it: the whole
+ * path is skipped and the simulation is bit-identical to having no end-range code. Opt in per world with
+ * MuscleOptions.endRangeStiffness (e.g. 1). Off by default because the stability bound below keeps the
+ * static spring too weak to matter against body weight, while at 1 it moves 60 of 1810 ten-seed B
+ * verdicts (recovered 965 -> 961) and slows a limp collapse to rest (2.45 -> 3.15 s).
  * Applied as an implicit step on the two links' own inertias, so on a light link (hand, foot) the
  * effective stiffness is capped near I/dt² and the torque stays small; the hard limit is the backstop.
  * A limp character (all motors off, no assist) gets only the damping of fast arrivals (> 0.3 rad/s into
@@ -55,7 +59,7 @@ export const DEFAULT_END_RANGE_BAND_DEG = 5;
  * worst run (runs above 4°: 13 -> 7; one new single-frame wrist spike of 7.5° from a hand-ground impact);
  * a drive pushing 12° past a limit stops 0.3–0.6° inside it; limp folds unchanged.
  */
-export const DEFAULT_END_RANGE_STIFFNESS = 1;
+export const DEFAULT_END_RANGE_STIFFNESS = 0;
 
 export interface MuscleOptions {
   /**
@@ -71,7 +75,7 @@ export interface MuscleOptions {
   readonly passiveDamping?: number;
   /** End-range band in degrees. Default DEFAULT_END_RANGE_BAND_DEG. */
   readonly endRangeBandDeg?: number;
-  /** End-range torque at the limit as a multiple of peak torque. Default DEFAULT_END_RANGE_STIFFNESS; 0 disables. */
+  /** End-range torque at the limit as a multiple of peak torque. Default DEFAULT_END_RANGE_STIFFNESS (0: off, path skipped). */
   readonly endRangeStiffness?: number;
   /** Effective tone below which the motor is switched off. Default 1e-3. */
   readonly minTone?: number;
