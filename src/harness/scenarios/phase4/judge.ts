@@ -223,11 +223,14 @@ function reachChecks(rec: Recording, spec: Phase4Spec): Check[] {
     return [expectTrue(`hand to wound: reached, or reported unreachable / timed out / released by a fall (${why})`, !!declined)];
   }
   const t = (reached.step - H) * FIXED_DT;
+  // the first attempt reported unreachable / timed out, and a retry (back-off) got there later: the first attempt is
+  // judged as declared (as before retries existed); the retry's time is reported
+  const retried = !!declined && declined.step < reached.step;
   const hw = track(rec, 'handWound');
   let on = 0, k = 0;
   for (let i = reached.step; i < rec.steps; i++) { const v = hw[i]!; if (!Number.isFinite(v)) continue; k++; if (v <= REACT.holdDist) on++; }
   return [
-    expectAtMost('hand to wound: reached within', t, spec.label === 'knee' || spec.label === 'shin' || spec.label === 'foot' ? REACT.reachWithinLowerLeg : REACT.reachWithin, 's'),
+    retried ? info('hand to wound: first attempt declared, reached on a retry at', t, 's') : expectAtMost('hand to wound: reached within', t, spec.label === 'knee' || spec.label === 'shin' || spec.label === 'foot' ? REACT.reachWithinLowerLeg : REACT.reachWithin, 's'),
     expectAtLeast(`hand to wound: share of frames within ${REACT.holdDist * 100} cm after reaching`, k > 0 ? on / k : 0, REACT.holdShare, ''),
   ];
 }
@@ -270,7 +273,9 @@ function heldUntilDown(rec: Recording, spec: Phase4Spec): Check[] {
   const H = stepOf(spec.hits[0]!.t);
   const first = rec.events.find((e) => e.type === 'inj:hand' && e.data?.state === 'reached' && e.step >= H);
   const down = rec.events.find((e) => e.step >= H && ((e.type === 'inj:stageChanged' && (e.data?.to === 'downed' || e.data?.to === 'unconscious' || e.data?.to === 'dead')) || e.type === 'fallStart'));
-  const end = down ? down.step : rec.steps;
+  // a voluntary let-go (the wound stopped bleeding: a clotted hand wound, a bruise) also ends the hold legitimately
+  const letGo = rec.events.find((e) => e.type === 'inj:hand' && e.data?.state === 'letGo' && e.step >= H);
+  const end = Math.min(down ? down.step : rec.steps, letGo ? letGo.step : rec.steps);
   const pr = track(rec, 'pressure');
   let on = 0, k = 0;
   if (first) for (let i = first.step; i < end; i++) { k++; if (pr[i]! > 0) on++; }
