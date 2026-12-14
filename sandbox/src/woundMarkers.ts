@@ -1,7 +1,8 @@
 /**
  * Wound markers: a small dot on the body where each wound is, following the part. The module's only
  * "blood" (the host game draws the real thing). Bright red while it bleeds, dark red once it has stopped,
- * white when bandaged. Live (from the directors) and in the recording player (from the recorded marks).
+ * white when bandaged. While it bleeds the dot's size follows the bleed class (trickle small ... heavy large) and an
+ * arterial bleed pulses fast (about 2 beats a second, on the sim / playback clock). Live (from the directors) and in the recording player (from the recorded marks).
  * Shown or hidden by the one "Wounds" switch.
  */
 import * as THREE from 'three';
@@ -10,6 +11,9 @@ import { recWoundWorld, type RecWound } from './recordedWounds';
 import { watchWoundsShown } from './woundsPref';
 
 const geo = new THREE.SphereGeometry(0.02, 12, 8);
+/** Dot scale while bleeding, by bleed class ('' = unknown: older recordings). */
+const CLASS_SCALE: Record<string, number> = { none: 0.8, trickle: 0.75, steady: 1, heavy: 1.35, arterial: 1.55, '': 1 };
+const PULSE_HZ = 2;
 const MATS = {
   bleeding: new THREE.MeshBasicMaterial({ color: 0xe0201c }),
   stopped: new THREE.MeshBasicMaterial({ color: 0x5a0d0b }),
@@ -29,7 +33,11 @@ export class WoundMarkers {
   }
 
   /** Live: one dot per wound of every director. */
-  update(directors: readonly InjuryDirector[]): void {
+  private time = 0;
+
+  /** `time`: sim seconds (drives the arterial pulse). */
+  update(directors: readonly InjuryDirector[], time = 0): void {
+    this.time = time;
     let n = 0;
     for (const d of directors) {
       for (const w of d.wounds) this.put(n++, d.woundWorldPoint(w, this.p), w);
@@ -38,13 +46,14 @@ export class WoundMarkers {
   }
 
   /** Recording player: dots for the wounds at the playhead, placed with the frame's poses. */
-  updateRecorded(wounds: readonly RecWound[], frame: Float32Array): void {
+  updateRecorded(wounds: readonly RecWound[], frame: Float32Array, time = 0): void {
+    this.time = time;
     let n = 0;
     for (const w of wounds) if (recWoundWorld(w, frame, this.p)) this.put(n++, this.p, w);
     this.hideFrom(n);
   }
 
-  private put(i: number, p: Float64Array, w: { bandaged: boolean; bleeding: boolean }): void {
+  private put(i: number, p: Float64Array, w: { bandaged: boolean; bleeding: boolean; bleedClass: string }): void {
     let m = this.meshes[i];
     if (!m) {
       m = new THREE.Mesh(geo, MATS.bleeding);
@@ -53,6 +62,9 @@ export class WoundMarkers {
     }
     m.position.set(p[0]!, p[1]!, p[2]!);
     m.material = w.bandaged ? MATS.bandaged : w.bleeding ? MATS.bleeding : MATS.stopped;
+    let k = w.bleeding ? (CLASS_SCALE[w.bleedClass] ?? 1) : 1;
+    if (w.bleeding && w.bleedClass === 'arterial') k *= 1 + 0.35 * Math.max(0, Math.sin(2 * Math.PI * PULSE_HZ * this.time));
+    m.scale.setScalar(k);
     m.visible = true;
   }
 

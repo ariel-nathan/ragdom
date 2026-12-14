@@ -2,10 +2,11 @@
  * Falls (phase 3): `bodyFall`, the protective fall, and `startFall`, the hand-over from balance.
  *
  * Hand-over (arbitration rule): from the frame the host sees `balanceLost` (or decides to knock the character down), the fall
- * layer owns EVERY joint (legs, spine, neck, head, arms; pose and tone at weight 1) at FALL_PRIORITY. `startFall` stops the
- * balance layer(s) at once with a short fade (BALANCE_FADE, 0.1 s) so their give-up pose, tone ramp and gravity-support
- * assists do not act against the fall; upper-body layers (headLook, armReach, armsCounterbalance, flinch) keep running below
- * and are simply overridden; a limp / death override (priority 100) still wins over the fall.
+ * layer owns EVERY joint (legs, spine, neck, head, arms; pose and tone at weight 1) at FALL_PRIORITY. `startFall` stops every
+ * body-owning layer below it at once with a short fade (BALANCE_FADE, 0.1 s; rule in stopBodyLayers: priority bands
+ * PRIORITY.locomotion .. below PRIORITY.reaction, i.e. balance, locomotion, idle, headLook, armReach, armsCounterbalance) so
+ * their poses, tone ramps and gravity-support assists do not act against the fall; condition layers (injury tone / torque
+ * scaling) and reactions stay; a limp / death override (priority 100) still wins over the fall.
  *
  *   character.behaviours.start(bodyBalanceB);
  *   // each step, after world.step():
@@ -23,7 +24,7 @@
  *    slaps out sideways while the hip lands first, then the shoulder; reported to lower hip impact force versus untrained falls.
  */
 import { defineBehaviour } from '../../params.js';
-import type { LayerHandle } from '../../types.js';
+import { PRIORITY, type LayerHandle } from '../../types.js';
 import type { Character } from '../../../world/types.js';
 import { createBodyFall, type FallParams } from './fall.js';
 import { FALL_PARAMS } from './params.js';
@@ -33,7 +34,10 @@ export const FALL_PRIORITY = 45;
 /** Fade-out given to the balance layer when the fall takes over (s). */
 export const BALANCE_FADE = 0.1;
 /** Fade-in of the fall layer (s): quick, the fall has already begun. Measured: 0 instead of 0.05 cost push200 54 -> 48/80
- * and ledge 20 -> 13/20 (cause not traced yet). With an impaired limb the fade is 0 (IMPAIRED_FADE_IN): during a fade the
+ * and ledge 20 -> 13/20. Traced (push200-045): the balance contributes only to the first 2 fall frames (stack weights
+ * 0.26 / 0.74, gone by 0.1 s); at 0.1 s COM velocity differs by < 0.1 m/s and trunk rate by 0.3-0.6 rad/s, and these
+ * diagonal / ledge falls sit near a bifurcation (side_l vs supine with head contact), so the outcome flips: sensitivity,
+ * not the balance driving the fall afterwards. With an impaired limb the fade is 0 (IMPAIRED_FADE_IN): during a fade the
  * fading balance layer still drives the joints for a few frames (a buckled wounded knee was pushed straight at up to 56 N·m). */
 export const FALL_FADE_IN = 0.05;
 export const IMPAIRED_FADE_IN = 0;
@@ -48,23 +52,50 @@ export const bodyFall = defineBehaviour({
 });
 
 /**
- * Hand a character over to `bodyFall`: stops every layer whose behaviour id matches /balance/i (fade BALANCE_FADE) and
+ * Hand a character over to `bodyFall`: stops every body-owning layer below it (stopBodyLayers: balance, locomotion, upper-body controllers; fade BALANCE_FADE) and
  * starts the fall at FALL_PRIORITY. Returns the fall layer.
  * Idempotent: on a character that already has a running bodyFall layer (e.g. `balanceLost` arriving just after a direct
  * start) nothing is restarted; the existing handle is returned, and the given params other than `start` are applied to it
- * live (consciousness, strength, capabilities can only be updated, the fall in progress is not reset).
+ * live (consciousness, strength, capabilities can only be updated, the fall in progress is not reset). If those params
+ * impair a limb (injuredX, or capX < 1) while the layer is still fading in, the rest of the fade is cut (full weight
+ * from the next step): a late capability must never leave a buckled joint driven by the fading balance below. A host
+ * that updates capabilities with layer.setParams directly should do the same (layer.completeFadeIn()) or call startFall.
  */
 export function startFall(character: Character, params: Partial<FallParams> = {}): LayerHandle {
+  const impaired = impairs(params);
   for (const l of character.behaviours.layers) {
     if (l.behaviour !== 'bodyFall' || l.status !== 'running') continue;
     const { start: _ignored, ...live } = params;
     if (Object.keys(live).length > 0) l.setParams?.(live as never);
+    if (impaired) l.completeFadeIn?.();
     return l;
   }
-  for (const l of character.behaviours.layers) if (/balance/i.test(l.behaviour) && l.status === 'running') l.stop(BALANCE_FADE);
-  const impaired = !!(params.injuredArmL || params.injuredArmR || params.injuredLegL || params.injuredLegR)
-    || [params.capArmL, params.capArmR, params.capLegL, params.capLegR].some((v) => v !== undefined && v < 1);
+  stopBodyLayers(character);
   return character.behaviours.start(bodyFall, params as never, { priority: FALL_PRIORITY, fadeIn: impaired ? IMPAIRED_FADE_IN : FALL_FADE_IN });
+}
+
+/**
+ * Hand-over rule: from the fall's first frame nothing else may drive the body. Every running layer that owns the body below
+ * the fall is stopped (fade BALANCE_FADE): those started in the priority bands PRIORITY.locomotion .. below PRIORITY.reaction
+ * (0 <= priority < 30: balance, locomotion, idle, upper-body controllers such as armsCounterbalance / headLook / armReach).
+ * Left running: condition layers (priority < 0: injury / health tone and torque scaling, read by the fall through ctx.below),
+ * reactions (30..44, e.g. the injury hitReaction; the fall at weight 1 replaces their pose anyway) and anything above the
+ * fall (overrides such as limp / death). A layer handle without a priority (hand-made fakes) falls back to its id:
+ * /balance|locomotion/i.
+ */
+export function stopBodyLayers(character: Character): void {
+  for (const l of character.behaviours.layers) {
+    if (l.status !== 'running' || l.behaviour === 'bodyFall') continue;
+    const pr = l.priority;
+    const body = pr === undefined ? /balance|locomotion/i.test(l.behaviour) : pr >= PRIORITY.locomotion && pr < PRIORITY.reaction;
+    if (body) l.stop(BALANCE_FADE);
+  }
+}
+
+/** True when the params make a limb impaired (injuredX set, or a capability below 1). */
+function impairs(params: Partial<FallParams>): boolean {
+  return !!(params.injuredArmL || params.injuredArmR || params.injuredLegL || params.injuredLegR)
+    || [params.capArmL, params.capArmR, params.capLegL, params.capLegR].some((v) => v !== undefined && v < 1);
 }
 
 /**

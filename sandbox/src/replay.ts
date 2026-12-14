@@ -341,7 +341,7 @@ class Session {
         if (lines.length === 0) box.textContent = '-';
       }
     }
-    this.wounds.updateRecorded(this.woundState.wounds, this.frame);
+    this.wounds.updateRecorded(this.woundState.wounds, this.frame, this.position * this.rec.dt);
   }
 
   syncButtons(): void {
@@ -450,7 +450,7 @@ export class ReplayApp {
       case 'r': case 'R': s.seek(0); break;
       case 'f': case 'F': this.view.followEnabled = !this.view.followEnabled; el<HTMLInputElement>('rp-follow').checked = this.view.followEnabled; break;
       case '1': case '2': case '3': case '4': s.setSpeed(SPEEDS[Number(e.key) - 1]!); break;
-      case 'w': case 'W': setWoundsShown(!woundsShown()); break;
+      case 'o': case 'O': setWoundsShown(!woundsShown()); break;
     }
   };
 
