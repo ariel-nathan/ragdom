@@ -151,6 +151,11 @@ export interface StairRow {
   /** Mean horizontal / downward foot speed at touchdown (m/s). */
   tdVh: number;
   tdVy: number;
+  /** Mean swing tracking error (position m / velocity m/s) at 80 %, 90 %, 100 % of the swing; swing-hip saturation fraction. */
+  sw: [number, number, number, number, number, number];
+  swHipSat: number;
+  /** Capture point inward of the stance foot at lift-off (mean, 10th percentile; m) and fore-aft reach headroom (mean, min; m). */
+  latMargin: number; latMarginP10: number; reach: number; reachMin: number;
 }
 
 export function staircaseRow(run: LocoRun, spec: LocoSpec): StairRow {
@@ -214,6 +219,10 @@ export function staircaseRow(run: LocoRun, spec: LocoSpec): StairRow {
     ankleSatSingle: ssN ? ssSat / ssN : NaN, ankleSatDouble: dsN ? dsSat / dsN : NaN, hipSat: m ? hip / m : NaN, fall,
     sway: m ? Math.SQRT2 * Math.sqrt(sw2 / m) : NaN, slideMean: slN ? slSum / slN : NaN, slideMax: slN ? slMax : NaN,
     width: fs.length > 1 ? widthOf(fs) : NaN,
+    sw: (['sw80p', 'sw80v', 'sw90p', 'sw90v', 'sw100p', 'sw100v'] as const).map((k) => meanOf(fs.map((f) => f[k]))) as StairRow['sw'],
+    swHipSat: meanOf(fs.map((f) => f.swHipSat)),
+    latMargin: meanOf(fs.map((f) => f.latMargin)), latMarginP10: pct(fs.map((f) => f.latMargin), 0.1),
+    reach: meanOf(fs.map((f) => f.reach)), reachMin: pct(fs.map((f) => f.reach), 0),
     tdVh: fs.length ? fs.reduce((a, f) => a + f.tdVh, 0) / fs.length : NaN, tdVy: fs.length ? fs.reduce((a, f) => a + f.tdVy, 0) / fs.length : NaN,
     xiRms: xn ? Math.sqrt(xr / xn) : NaN, predErr: fs.length ? fs.reduce((a, f) => a + (f.predErr === f.predErr ? f.predErr : 0), 0) / fs.length : NaN,
   };
@@ -245,3 +254,6 @@ function strideHeadingErr(run: LocoRun, _spec: LocoSpec, inSteady: (t: number) =
   }
   return m ? e / m : 0;
 }
+
+function meanOf(a: readonly number[]): number { const v = a.filter(Number.isFinite); return v.length ? v.reduce((p, q) => p + q, 0) / v.length : NaN; }
+function pct(a: readonly number[], q: number): number { const v = a.filter(Number.isFinite).sort((x, y) => x - y); return v.length ? v[Math.min(v.length - 1, Math.floor(q * v.length))]! : NaN; }
