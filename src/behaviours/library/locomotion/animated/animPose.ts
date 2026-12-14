@@ -78,6 +78,9 @@ export class AnimPoseSolver {
   /** Debug: per foot [clip sole height, lowest corner offset, hip-ankle / leg length] (left 0..2, right 3..5), drop. */
   readonly dbg = new Float64Array(8);
   groundLost = false;
+  /** Ground height under the last planted foot (the ledge check compares a touchdown with it, not with the filtered
+   *  reference, which a swinging foot's ground already pulls down). */
+  private gStance = Number.NaN;
   slopeTooSteep = false;
   /** Joints written by the leg IK (excluded from the clip copy). */
   private readonly legJoint: Uint8Array;
@@ -270,7 +273,7 @@ export class AnimPoseSolver {
       this.canPlant[k] = 1;
       gs += this.ground[k]!; gn++;
     }
-    this.gref[0] = gs / gn; this.gref[1] = 0;
+    this.gref[0] = gs / gn; this.gref[1] = 0; this.gStance = this.gref[0]!;
     for (let i = 0; i < rig.partCount; i++) {
       const o = STATE_STRIDE * i, t = PS * i;
       for (let c = 0; c < 7; c++) this.targets[t + c] = states[o + c]!;
@@ -346,7 +349,8 @@ export class AnimPoseSolver {
           this.yawLock[k] = wrap(clipYaw + this.off[o3 + 2]!);
           this.edge[k] = 9;
           const g = this.probe(cx + this.off[o3]!, cz + this.off[o3 + 1]!, gr);
-          if (!(g === g) || gr - g > p.stepDownMax) this.groundLost = true;
+          const ref = this.gStance === this.gStance ? this.gStance : gr;
+          if (!(g === g) || ref - g > p.stepDownMax) this.groundLost = true;
         }
         this.off[o3 + 2] = wrap(this.yawLock[k]! - clipYaw);
       } else {
@@ -411,6 +415,7 @@ export class AnimPoseSolver {
         if (gp === gp) g = gp + Math.max(-SWING_GROUND_RATE * dt, Math.min(SWING_GROUND_RATE * dt, g - gp));
       }
       this.gSwing[k] = g;
+      if (contact) this.gStance = g;
       this.ground[k] = g; this.groundNy[k] = ny;
       // tilt onto the ground normal (planted; a swinging foot near the ground in proportion)
       const tw = contact ? 1 : Math.max(0, 1 - h / 0.05);

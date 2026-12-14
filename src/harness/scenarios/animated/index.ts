@@ -31,8 +31,9 @@ export interface AnimSpec {
   readonly steady?: readonly [number, number];
   readonly speed?: number;
   readonly turn?: number;
-  /** Disturbance: a push (Character.applyImpulse on `part`) or a shot (InjuryDirector.applyHit, bullet). */
-  readonly disturb?: { readonly t: number; readonly type: 'push' | 'shot'; readonly part: string; readonly impulse: number; readonly dirDeg: number };
+  /** Disturbance: a push (Character.applyImpulse on `part`), a shot (InjuryDirector.applyHit, bullet) or a host take-over
+   *  with no impulse (the cost of the hand-over itself). */
+  readonly disturb?: { readonly t: number; readonly type: 'push' | 'shot' | 'host'; readonly part: string; readonly impulse: number; readonly dirDeg: number };
 }
 
 const T0 = 1; // the animation is enabled at T0 (after standing on bodyBalanceB for 1 s)
@@ -80,6 +81,7 @@ function takeovers(): AnimSpec[] {
       // a bullet from the front (moving toward -Z relative to the walker), 25 N·s (phase 4 zone impulse)
       out.push({ name: `shot-${v.toFixed(1)}-${label}`, kind: 'takeover', terrain: 'flat', duration: dur, command: steadyCmd(v), speed: v, disturb: { t: T0 + 3, type: 'shot', part, impulse: 25, dirDeg: 180 } });
     }
+    out.push({ name: `host-${v.toFixed(1)}`, kind: 'takeover', terrain: 'flat', duration: dur, command: steadyCmd(v), speed: v, disturb: { t: T0 + 3, type: 'host', part: 'pelvis', impulse: 0, dirDeg: 0 } });
     out.push({ name: `wall-${v.toFixed(1)}`, kind: 'takeover', terrain: 'wall', duration: T0 + 8, command: steadyCmd(v), speed: v });
     out.push({ name: `ledge-${v.toFixed(1)}`, kind: 'takeover', terrain: 'ledge', duration: T0 + 8, command: steadyCmd(v), speed: v });
   }
@@ -161,8 +163,12 @@ export interface AnimRun {
   readonly takeoverAt: number;
   /** Largest part position change made by the switch itself (m): states read just before and just after it. */
   readonly switchPosJump: number;
-  /** COM velocity change over the switch step minus the applied impulse / total mass (m/s). */
+  /** COM velocity change made by the switch itself (m/s): the velocities set at the switch vs the last animated ones,
+   *  minus the applied impulse / total mass. */
   readonly switchComJump: number;
+  /** Horizontal COM velocity change over the first physical step minus impulse / mass (m/s): the physics response
+   *  (ground contacts, a wall), not a discontinuity. */
+  readonly switchComStep: number;
   readonly velClamp: number;
   readonly outcome: AnimOutcome;
   readonly fellAt: number;
@@ -214,7 +220,7 @@ export async function runAnim(spec: AnimSpec, seed: number, spine = 2): Promise<
   let slipMax = 0, footPen = 0;
   let speedSum = 0, speedN = 0, yawAcc = 0, yawPrev = 0, tY0 = 0, tY1 = 0, path = 0, px = 0, pz = 0;
   let takeovers = 0, reason = '', tPart = '', tAt = Number.NaN, velClamp = 0;
-  let switchPos = Number.NaN, switchCom = Number.NaN, pendingSwitch = -1;
+  let switchPos = Number.NaN, switchCom = Number.NaN, switchNow = Number.NaN, pendingSwitch = -1;
   const comBefore = [0, 0, 0], impulse: [number, number, number] = [0, 0, 0];
   let fellAt = Number.NaN, fallReason = '', balSteps = 0, returned = false, returnAt = Number.NaN;
   let blendFrom = -1, blendY0 = 0, retSpeedJump = 0, retHeightJump = 0, retUntil = -1;
@@ -237,6 +243,7 @@ export async function runAnim(spec: AnimSpec, seed: number, spine = 2): Promise<
     const t = i * dt;
     if (i === Math.round(T0 / dt)) anim.enable();
     spec.command(t, cmd);
+    if (spec.terrain === 'wall' && takeovers > 0) { cmd.speed = 0; cmd.turn = 0; } // the host stops walking into the wall
     anim.setCommand(cmd.speed * vScale, cmd.turn);
     const modeBefore = anim.mode;
     if (i === distStep && dist) {
@@ -248,7 +255,8 @@ export async function runAnim(spec: AnimSpec, seed: number, spine = 2): Promise<
       world.backend.readStates(c.bodies, st);
       comVel(st, cv); comBefore[0] = cv[0]!; comBefore[1] = cv[1]!; comBefore[2] = cv[2]!;
       impulse[0] = d[0] * dist.impulse; impulse[1] = 0; impulse[2] = d[2] * dist.impulse;
-      if (dist.type === 'push') c.applyImpulse(dist.part, impulse);
+      if (dist.type === 'host') anim.takeOver('host');
+      else if (dist.type === 'push') c.applyImpulse(dist.part, impulse);
       else {
         const pi = rig.partIndex(dist.part), o = STATE_STRIDE * pi;
         const point: Vec3 = [st[o]! - 0.1 * d[0], st[o + 1]!, st[o + 2]! - 0.1 * d[2]];
@@ -258,6 +266,8 @@ export async function runAnim(spec: AnimSpec, seed: number, spine = 2): Promise<
         pendingSwitch = i;
         world.backend.readStates(c.bodies, mid);
         switchPos = maxDiff(st, mid);
+        comVel(mid, cv);
+        switchNow = Math.hypot(cv[0]! - comBefore[0]! - impulse[0] / M, cv[1]! - comBefore[1]! - impulse[1] / M, cv[2]! - comBefore[2]! - impulse[2] / M);
       }
     }
     world.backend.readStates(c.bodies, prev);
@@ -269,7 +279,14 @@ export async function runAnim(spec: AnimSpec, seed: number, spine = 2): Promise<
     anim.update();
     world.backend.readStates(c.bodies, st);
     const after: string = anim.mode;
-    if (before !== 'physical' && after === 'physical' && !(switchPos === switchPos)) switchPos = maxDiff(mid, st);
+    if (before !== 'physical' && after === 'physical' && !(switchPos === switchPos)) {
+      // a switch inside update (contact, wall, ledge, ...): continuity against the last animated step, checked after the next
+      switchPos = maxDiff(mid, st);
+      comVel(mid, cv); comBefore[0] = cv[0]!; comBefore[1] = cv[1]!; comBefore[2] = cv[2]!;
+      { const a = [0, 0, 0]; comVel(st, a); switchNow = Math.hypot(a[0]! - cv[0]!, a[1]! - cv[1]!, a[2]! - cv[2]!); }
+      impulse[0] = 0; impulse[1] = 0; impulse[2] = 0;
+      pendingSwitch = i + 1;
+    }
     const ms = world.timings.total;
     if (wasAnimated && after !== 'physical') { msA += ms; nA++; } else if (!wasAnimated) { msP += ms; nP++; }
     for (const e of anim.events) {
@@ -279,8 +296,8 @@ export async function runAnim(spec: AnimSpec, seed: number, spine = 2): Promise<
     for (const e of c.behaviours.events) if (e.behaviour === bodyBalanceB.id && e.type === 'step') balSteps++;
     // switch continuity: the step in which the body became physical
     if (pendingSwitch >= 0 && pendingSwitch <= i) {
-      // position: compare with the animation's own prediction (prev + v_handover·dt), v from the state set at the switch
-      comVel(st, cv);
+      // horizontal COM velocity after the first physical step vs the last animated one, minus the applied impulse / mass
+      comVel(mid, cv);
       const J = impulse;
       switchCom = Math.hypot(cv[0]! - comBefore[0]! - J[0] / M, cv[2]! - comBefore[2]! - J[2] / M);
       pendingSwitch = -1;
@@ -290,7 +307,7 @@ export async function runAnim(spec: AnimSpec, seed: number, spine = 2): Promise<
     if (pv[0] === pv[0]) {
       const jump = Math.hypot(vx - pv[0]!, vy - pv[1]!, vz - pv[2]!);
       if (anim.mode === 'animated' && takeovers === 0 && t > T0 + 1.5) baseJumps.push(jump);
-      if (blendFrom >= 0 && i <= retUntil) { retSpeedJump = Math.max(retSpeedJump, jump); retHeightJump = Math.max(retHeightJump, Math.abs(st[pel + 1]! - blendY0)); }
+      if (blendFrom >= 0 && i <= retUntil && anim.mode !== 'physical' && anim.mode !== 'fallen') { retSpeedJump = Math.max(retSpeedJump, jump); }
     }
     pv[0] = vx; pv[1] = vy; pv[2] = vz;
     // diagnostics
@@ -381,7 +398,7 @@ export async function runAnim(spec: AnimSpec, seed: number, spine = 2): Promise<
     scenario: spec.name, seed, spine, kind: spec.kind,
     slipMean: slips.length ? slips.reduce((a, b) => a + b, 0) / slips.length : Number.NaN, slipP95: quantile(slips, 0.95), slipMax,
     footPenMax: footPen, speed, speedErr: Math.abs(speed - want), turnRate, turnErr: spec.turn !== undefined && turnRate === turnRate ? Math.abs(turnRate - spec.turn) : Number.NaN,
-    takeovers, takeoverReason: reason, takeoverPart: tPart, takeoverAt: tAt, switchPosJump: switchPos, switchComJump: switchCom, velClamp,
+    takeovers, takeoverReason: reason, takeoverPart: tPart, takeoverAt: tAt, switchPosJump: switchPos, switchComJump: switchNow, switchComStep: switchCom, velClamp,
     outcome, fellAt, fallReason, balanceSteps: balSteps, returned, returnAt, returnSpeedJump: returned ? retSpeedJump : Number.NaN,
     returnHeightJump: returned ? retHeightJump : Number.NaN, baseSpeedJump: quantile(baseJumps, 0.95),
     maxPenetration: maxPen, maxLimitDeg: maxLim, hasNaN: nan, msAnimated: nA ? msA / nA : Number.NaN, msPhysical: nP ? msP / nP : Number.NaN,

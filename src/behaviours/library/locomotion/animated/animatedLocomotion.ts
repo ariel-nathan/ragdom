@@ -31,8 +31,9 @@
  *  - a foot touching down with no ground within stepDownMax (a ledge), or ground under a planted foot steeper than
  *    maxSlope;
  *  - a fall or limp layer started by someone else, a condition strength below stopStrength, or the host (takeOver()).
- * Part velocities at the switch: from the last two issued animation poses (the body's pose now and the target it was
- * being moved to), linear relative to the pelvis capped at maxRelSpeed, angular capped at maxAngSpeed.
+ * Part velocities at the switch: from the last two animation poses (the pose before and the pose the body is in now: the
+ * kinematic velocity of the last step), linear relative to the pelvis capped at maxRelSpeed, angular capped at
+ * maxAngSpeed. The switch itself changes no velocity (before the caps).
  *
  * Allocation: none per step in 'animated' (events and mode switches allocate a little).
  */
@@ -350,22 +351,22 @@ export class AnimatedLocomotion {
   }
 
   /**
-   * Every part dynamic in this step, with the velocity of the animation: from the body's current pose (the last target
-   * reached) to the solver's latest targets (the next pose of the animation).
+   * Every part dynamic in this step, with the velocity of the animation over its last two poses: the pose before and the
+   * pose the body is in now (the kinematic velocity moveKinematic gave each body for the last step, read from the
+   * states), so the switch changes no velocity; linear capped relative to the pelvis at maxRelSpeed, angular at
+   * maxAngSpeed.
    */
   private switchToPhysics(reason: TakeoverReason, part: number, balance: boolean): void {
-    const c = this.character, be = this.world.backend, p = this.params, dt = FIXED_DT;
-    const st = this.states, t = this.solver.targets, P = c.rig.partCount;
+    const c = this.character, be = this.world.backend, p = this.params;
+    const st = this.states, P = c.rig.partCount;
     be.readStates(c.bodies, st);
-    const pl = c.rig.pelvis;
-    const pvx = (t[PS * pl]! - st[STATE_STRIDE * pl]!) / dt;
-    const pvy = (t[PS * pl + 1]! - st[STATE_STRIDE * pl + 1]!) / dt;
-    const pvz = (t[PS * pl + 2]! - st[STATE_STRIDE * pl + 2]!) / dt;
+    const pl = STATE_STRIDE * c.rig.pelvis;
+    const pvx = st[pl + 7]!, pvy = st[pl + 8]!, pvz = st[pl + 9]!;
     let velClamp = 0;
     this.setDynamic();
     for (let i = 0; i < P; i++) {
-      const o = STATE_STRIDE * i, q = PS * i;
-      let vx = (t[q]! - st[o]!) / dt, vy = (t[q + 1]! - st[o + 1]!) / dt, vz = (t[q + 2]! - st[o + 2]!) / dt;
+      const o = STATE_STRIDE * i;
+      let vx = st[o + 7]!, vy = st[o + 8]!, vz = st[o + 9]!;
       const rx = vx - pvx, ry = vy - pvy, rz = vz - pvz, r = Math.hypot(rx, ry, rz);
       if (r > p.maxRelSpeed) {
         const k = p.maxRelSpeed / r;
@@ -373,21 +374,9 @@ export class AnimatedLocomotion {
         velClamp = Math.max(velClamp, Math.hypot(vx - nx, vy - ny, vz - nz));
         vx = nx; vy = ny; vz = nz;
       }
-      // angular: q_t · conj(q_c) → axis-angle / dt
-      const ax = -st[o + 3]!, ay = -st[o + 4]!, az = -st[o + 5]!, aw = st[o + 6]!;
-      const bx = t[q + 3]!, by = t[q + 4]!, bz = t[q + 5]!, bw = t[q + 6]!;
-      let x = bw * ax + bx * aw + by * az - bz * ay;
-      let y = bw * ay - bx * az + by * aw + bz * ax;
-      let z = bw * az + bx * ay - by * ax + bz * aw;
-      let w = bw * aw - bx * ax - by * ay - bz * az;
-      if (w < 0) { x = -x; y = -y; z = -z; w = -w; }
-      const sn = Math.hypot(x, y, z);
-      let wx = 0, wy = 0, wz = 0;
-      if (sn > 1e-9) {
-        const ang = 2 * Math.atan2(sn, w) / dt;
-        const a = Math.min(ang, p.maxAngSpeed);
-        wx = (x / sn) * a; wy = (y / sn) * a; wz = (z / sn) * a;
-      }
+      let wx = st[o + 10]!, wy = st[o + 11]!, wz = st[o + 12]!;
+      const wm = Math.hypot(wx, wy, wz);
+      if (wm > p.maxAngSpeed) { const k = p.maxAngSpeed / wm; wx *= k; wy *= k; wz *= k; }
       this.lin[0] = vx; this.lin[1] = vy; this.lin[2] = vz;
       this.ang[0] = wx; this.ang[1] = wy; this.ang[2] = wz;
       be.setBodyVelocity(c.bodies[i]!, this.lin, this.ang);
@@ -481,16 +470,20 @@ export class AnimatedLocomotion {
       const mOther = kinematicBodies.has(other) ? 0 : (this.otherMass.get(other) ?? 0);
       if (mOther > 0) {
         if (s > SPECULATIVE) continue;
-        const v = cls !== undefined ? cls[i]! : d[9 * i + 7]!;
-        const J = mOther * (v > 0 ? v : 0);
+        const vc = cls !== undefined ? cls[i]! : d[9 * i + 7]!;
+        const J = mOther * (vc > 0 ? vc : 0);
         if (J > bestJ) { bestJ = J; bestI = i; bestPart = part; bestSign = sign; }
         continue;
       }
       const ny = sign * d[9 * i + 4]!;
+      // predicted separation after the next step (a kinematic part keeps moving at its closing speed): hand over before
+      // a fast part is driven deep into a wall
+      const v = cls !== undefined ? cls[i]! : 0;
+      const sp = s - (v > 0 ? v : 0) * FIXED_DT;
       if (part === fl || part === fr) {
         // feet: walkable ground and step edges (a heel or toe on a nosing) never count; a riser or wall does, deeper
-        if (ny >= p.groundCos || s > -2 * p.wallDepth) continue;
-      } else if (s > -p.wallDepth) continue;
+        if (ny >= p.groundCos || sp > -2 * p.wallDepth) continue;
+      } else if (sp > -p.wallDepth) continue;
       wallPart = part;
     }
     if (bestJ > p.contactImpulse && bestI >= 0) {

@@ -81,15 +81,15 @@ for (const s of selected.filter((x) => x.kind === 'undisturbed')) {
 // ---- take-overs ----
 const groups = new Map<string, Res[]>();
 for (const r of ok.filter((x) => x.kind === 'takeover')) {
-  const m = /^(push|shot|wall|ledge)-(\d\.\d)(?:-(\w+))?(?:-(\d+))?$/.exec(r.scenario);
+  const m = /^(push|shot|wall|ledge|host)-(\d\.\d)(?:-(\w+))?(?:-(\d+))?$/.exec(r.scenario);
   const trig = m ? (m[1] === 'push' ? `push ${m[4]} ${m[3]}` : m[1] === 'shot' ? `shot ${m[3]}` : m[1]!) : r.scenario;
   const key = `${trig}|${m ? m[2] : ''}`;
   if (!groups.has(key)) groups.set(key, []);
   groups.get(key)!.push(r);
 }
-out('\n## Take-overs (per trigger x speed; recovered = balance held, split from clean falls; continuity: part position change made by the switch (m) / COM velocity jump over the switch step minus J/M (m/s))');
-out('| trigger | speed | runs | took over | reason | recovered | returned to anim | clean fall | failed | steps (mean) | pos jump max | COM jump max | vel clamp max | pen max | limit max |');
-out('|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|');
+out('\n## Take-overs (per trigger x speed; recovered = balance held, split from clean falls; continuity: part position change made by the switch (m) / COM velocity change made by the switch minus J/M (m/s); first step: horizontal COM velocity change over the first physical step minus J/M, the physics response)');
+out('| trigger | speed | runs | took over | reason | recovered | returned to anim | clean fall | failed | steps (mean) | pos jump max | COM jump max | first step max | vel clamp max | pen max | limit max |');
+out('|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|');
 const order = [...groups.keys()].sort((a, b) => { const [ta, va] = a.split('|'); const [tb, vb] = b.split('|'); return ta! === tb! ? Number(va) - Number(vb) : ta!.localeCompare(tb!, 'en', { numeric: true }); });
 const tot = { runs: 0, took: 0, rec: 0, ret: 0, fall: 0, fail: 0 };
 for (const k of order) {
@@ -100,7 +100,7 @@ for (const k of order) {
   const reasons = [...new Set(took.map((r) => r.takeoverReason))].join(',');
   const mx = (a: number[]): number => { const v = a.filter((x) => x === x); return v.length ? Math.max(...v) : Number.NaN; };
   tot.runs += rs.length; tot.took += took.length; tot.rec += rec; tot.ret += ret; tot.fall += fall; tot.fail += fail;
-  out(`| ${trig} | ${v} | ${rs.length} | ${took.length} | ${reasons || '-'} | ${rec} | ${ret} | ${fall} | ${fail} | ${f(took.reduce((a, r) => a + r.balanceSteps, 0) / Math.max(1, took.length), 1)} | ${f(mx(took.map((r) => r.switchPosJump)), 4)} | ${f(mx(took.map((r) => r.switchComJump)))} | ${f(mx(took.map((r) => r.velClamp)))} | ${f(mx(rs.map((r) => r.maxPenetration)), 3)} | ${f(mx(rs.map((r) => r.maxLimitDeg)), 1)} |`);
+  out(`| ${trig} | ${v} | ${rs.length} | ${took.length} | ${reasons || '-'} | ${rec} | ${ret} | ${fall} | ${fail} | ${f(took.reduce((a, r) => a + r.balanceSteps, 0) / Math.max(1, took.length), 1)} | ${f(mx(took.map((r) => r.switchPosJump)), 4)} | ${f(mx(took.map((r) => r.switchComJump)))} | ${f(mx(took.map((r) => r.switchComStep)))} | ${f(mx(took.map((r) => r.velClamp)))} | ${f(mx(rs.map((r) => r.maxPenetration)), 3)} | ${f(mx(rs.map((r) => r.maxLimitDeg)), 1)} |`);
 }
 out(`\nTotals: ${tot.runs} runs, ${tot.took} took over, ${tot.rec} recovered (${tot.ret} returned to animation), ${tot.fall} clean falls, ${tot.fail} failed.`);
 
