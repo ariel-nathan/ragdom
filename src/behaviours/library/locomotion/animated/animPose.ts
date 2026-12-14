@@ -23,6 +23,7 @@
  * slopeTooSteep (ground under a planted foot steeper than maxSlope). Allocation-free per step.
  */
 import type { QueryFilter, QueryHit } from '../../../../backend/types.js';
+import { hypot2 } from '../../../../core/math.js';
 import type { Vec3 } from '../../../../core/types.js';
 import { STATE_STRIDE } from '../../../../core/types.js';
 import type { PoseArray, RigInfo } from '../../../../rig/types.js';
@@ -382,7 +383,7 @@ export class AnimPoseSolver {
       // ground: under the sole centre, the heel and the toe (a foot over a step edge rests flat on the higher tread)
       rotateInto(this.t3, 0, this.footQ, o4, FWD, 0);
       let fx = this.t3[0]!, fz = this.t3[2]!;
-      const fl = Math.hypot(fx, fz);
+      const fl = hypot2(fx, fz);
       if (fl > 1e-6) { fx /= fl; fz /= fl; } else { fx = 0; fz = 1; }
       const top = gr + Math.max(0, h), hz = this.footHZ, nC = this.nC;
       let g = this.probe(sx, sz, top);
@@ -424,7 +425,7 @@ export class AnimPoseSolver {
       if (tw > 0 && n[1]! < 0.99999) {
         // shortest rotation from +Y to n, scaled by tw
         let ax = n[2]!, az = -n[0]!; // (0,1,0) x n
-        const sa = Math.hypot(ax, az);
+        const sa = hypot2(ax, az);
         if (sa > 1e-9) {
           const ang = tw * Math.atan2(sa, n[1]!);
           ax /= sa; az /= sa;

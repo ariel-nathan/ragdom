@@ -43,6 +43,7 @@
  *
  * Allocation: none per step in 'animated' (events and mode switches allocate a little).
  */
+import { hypot2 } from '../../../../core/math.js';
 import type { Vec3 } from '../../../../core/types.js';
 import { FIXED_DT, STATE_STRIDE } from '../../../../core/types.js';
 import type { Character, World } from '../../../../world/types.js';
@@ -292,7 +293,7 @@ export class AnimatedLocomotion {
   /** Call once after every world.step(). */
   update(): void {
     this.events.length = 0;
-    for (const e of this.queued) this.events.push(e);
+    for (let i = 0; i < this.queued.length; i++) this.events.push(this.queued[i]!);
     this.queued.length = 0;
     this.updating = true;
     try { this.step(); } finally { this.updating = false; }
@@ -306,8 +307,9 @@ export class AnimatedLocomotion {
     if (m === 'physical') { this.updatePhysical(dt); return; }
     if (m === 'clip') { this.stepClip(dt); return; }
     // ---- animated / blending ----
-    const c = this.character;
-    for (const l of c.behaviours.layers) {
+    const c = this.character, layers = c.behaviours.layers;
+    for (let i = 0; i < layers.length; i++) {
+      const l = layers[i]!;
       if (l.status === 'running' && FALL_LAYERS.includes(l.behaviour)) { this.switchToPhysics('fall', c.rig.pelvis, false); this.setFallen('fall'); return; }
     }
     if (this.strength < this.stopStrength) { this.switchToPhysics('weak', c.rig.pelvis, true); return; }
@@ -324,7 +326,7 @@ export class AnimatedLocomotion {
     const blending = this._mode === 'blending';
     if (this.cmdDirect) { speed = this.direct[0]!; turn = this.direct[1]!; }
     else {
-      const vx = this.cmd[0]!, vz = this.cmd[1]!, sp = Math.hypot(vx, vz);
+      const vx = this.cmd[0]!, vz = this.cmd[1]!, sp = hypot2(vx, vz);
       const f = this.cmd[3]!;
       const h = this.solver.root[2]!;
       const want = f === f ? f : sp > 0.05 ? Math.atan2(vx, vz) : h;
@@ -353,8 +355,9 @@ export class AnimatedLocomotion {
 
   /** One step of 'clip': take-over checks on the last physics step, then the provider's next targets. */
   private stepClip(dt: number): void {
-    const c = this.character, prov = this.clipProv!;
-    for (const l of c.behaviours.layers) {
+    const c = this.character, prov = this.clipProv!, layers = c.behaviours.layers;
+    for (let i = 0; i < layers.length; i++) {
+      const l = layers[i]!;
       if (l.status === 'running' && FALL_LAYERS.includes(l.behaviour)) { this.switchToPhysics('fall', c.rig.pelvis, false); return; }
     }
     if (this.checkContacts()) return;
