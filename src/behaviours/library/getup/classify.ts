@@ -87,12 +87,15 @@ export function measureFeatures(
   f.chestLeftY = axisY(st, oc, rest, rc, 0);
   f.pelvisY = st[parts.pelvis * STATE_STRIDE + 1]! - groundY;
   f.chestY = st[oc + 1]! - groundY;
-  const F = (i: number): number => (force ? force[i] ?? 0 : 0);
-  f.hands = F(parts.handL) + F(parts.handR) + F(parts.forearmL) + F(parts.forearmR);
-  f.knees = F(parts.shinL) + F(parts.shinR);
-  f.feet = F(parts.footL) + F(parts.footR);
-  f.seat = F(parts.pelvis) + F(parts.thighL) + F(parts.thighR);
-  f.trunk = F(parts.chest) + F(parts.spineLower);
+  if (!force) {
+    f.hands = 0; f.knees = 0; f.feet = 0; f.seat = 0; f.trunk = 0;
+    return f;
+  }
+  f.hands = force[parts.handL]! + force[parts.handR]! + force[parts.forearmL]! + force[parts.forearmR]!;
+  f.knees = force[parts.shinL]! + force[parts.shinR]!;
+  f.feet = force[parts.footL]! + force[parts.footR]!;
+  f.seat = force[parts.pelvis]! + force[parts.thighL]! + force[parts.thighR]!;
+  f.trunk = force[parts.chest]! + force[parts.spineLower]!;
   return f;
 }
 

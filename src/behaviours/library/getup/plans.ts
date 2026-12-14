@@ -67,7 +67,7 @@ const LAT_FB = { hip_l: 150, hip_r: -150 } as const;
 const KNEEL_FB: FbSpec = { ref: ['shin_l', 'shin_r'], off: -0.02, vel: 0.25, fwd: { knee_l: 150, knee_r: 150, hip_l: -100, hip_r: -100 }, lat: LAT_FB };
 const SIT_FB: FbSpec = { ref: ['shin_l', 'shin_r'], off: 0, vel: 0.25, lat: LAT_FB };
 /** Half-kneel stance feedback on the right (stance) shin. */
-const STANCE_FB: FbSpec = { ref: ['shin_r'], off: 0.07, vel: 0.25, fwd: { knee_r: 60, hip_r: -40 } };
+const STANCE_FB: FbSpec = { ref: ['shin_r'], off: -0.02, vel: 0.25, fwd: { knee_r: 150, hip_r: -100 }, lat: { hip_r: -150 } };
 const SHIFT_POSE: PoseSpec = { ...KNEEL_POSE, lumbar: [-5, -15], thoracic: [0, -12], neck: [0, -10], hip_l: [-5, 25], hip_r: [-5, -5] };
 const SWING_TRUNK: PoseSpec = { ...SHIFT_POSE, lumbar: [-5, -7.5], thoracic: [0, -6] };
 
@@ -100,11 +100,11 @@ export const PRONE_PLAN: readonly StageSpec[] = [
   { name: 'kneel', blend: 0.7, minTime: 1.0, maxTime: 3, done: 'highKneel', fallY: 0.45, tone: T_KNEEL, pose: KNEEL_POSE, fb: KNEEL_FB },
   { name: 'shift', blend: 0.35, minTime: 0.5, maxTime: 3, done: 'shifted', fallY: 0.45, tone: T_KNEEL, pose: SHIFT_POSE, fb: KNEEL_FB },
   {
-    name: 'footUp', blend: 0.21, minTime: 0.3, maxTime: 1, done: 'swingFree', fallY: 0.45, tone: T_KNEEL,
+    name: 'footUp', blend: 0.21, minTime: 0.3, maxTime: 1, done: 'swingFree', fallY: 0.45, tone: T_KNEEL, fb: STANCE_FB,
     pose: { ...SWING_TRUNK, hip_l: [25, 12], knee_l: [140], ankle_l: [-45] },
   },
   {
-    name: 'kneeUp', blend: 0.35, minTime: 0.35, maxTime: 1, done: 'swingHigh', fallY: 0.45, tone: T_KNEEL,
+    name: 'kneeUp', blend: 0.35, minTime: 0.35, maxTime: 1, done: 'swingHigh', fallY: 0.45, tone: T_KNEEL, fb: STANCE_FB,
     pose: { ...SWING_TRUNK, hip_l: [100, 12], knee_l: [140], ankle_l: [-45] },
   },
   {

@@ -22,6 +22,24 @@ import { createWorld } from '../../../world/index.js';
 import { flatTerrain, slopeGround, type Terrain } from '../terrain.js';
 import { holdSpawnPose, spawnOnTerrain } from '../terrainSpawn.js';
 import type { World } from '../../../world/types.js';
+import { PRONE_PLAN, ROLL_PLAN, SEATED_PLAN, SIDE_PLAN, type StageSpec } from '../../../behaviours/library/getup/plans.js';
+
+/**
+ * Tuning sweeps under Node: P5_PATCH='{"kneelUp":{"minTime":3,"pose":{"hip_l":[0,10]}}}' merges into the named stages of
+ * the get-up plans (pose merged joint-wise) before any run; workers inherit the environment. No effect elsewhere.
+ */
+function applyPatch(): void {
+  const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.P5_PATCH;
+  if (!env) return;
+  const patch = JSON.parse(env) as Record<string, Record<string, unknown>>;
+  for (const st of new Set<StageSpec>([...PRONE_PLAN, ...ROLL_PLAN, ...SIDE_PLAN, ...SEATED_PLAN])) {
+    const p = patch[st.name];
+    if (!p) continue;
+    const m = st as unknown as Record<string, unknown>;
+    for (const [k, v] of Object.entries(p)) m[k] = k === 'pose' ? { ...(m.pose as object), ...(v as object) } : v;
+  }
+}
+applyPatch();
 
 export const PHASE5_SEEDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const;
 export const DURATION = 60;
@@ -104,6 +122,14 @@ function dirVector(degrees: number, heading: number): Vec3 {
 /** Run one scenario/seed; returns the analysis. */
 export async function runPhase5(s: Phase5Scenario, seed: number): Promise<Phase5Analysis> {
   const world: World = await createWorld({ seed });
+  try {
+    return runIn(world, s);
+  } finally {
+    world.dispose();
+  }
+}
+
+function runIn(world: World, s: Phase5Scenario): Phase5Analysis {
   const terrain: Terrain = s.slope ? slopeGround(world, s.slope) : flatTerrain(world);
   const heading = s.heading ?? 0;
   const c = spawnOnTerrain(world, terrain, { heading });

@@ -214,7 +214,7 @@ export class BodyGetUp implements Behaviour<GetUpParams> {
     // horizontal COM velocity change over the last ACC_WINDOW steps / that time (a shove changes it at once, the
     // get-up's own motion only gradually)
     const k = this.velIdx, W = ACC_WINDOW;
-    const acc = this.velN >= W ? Math.hypot(vx - this.velHist[2 * k]!, vz - this.velHist[2 * k + 1]!) / (W * ctx.dt) : 0;
+    const acc = this.velN >= W ? len2(vx - this.velHist[2 * k]!, vz - this.velHist[2 * k + 1]!) / (W * ctx.dt) : 0;
     this.velHist[2 * k] = vx; this.velHist[2 * k + 1] = vz;
     this.velIdx = (k + 1) % W; if (this.velN < W) this.velN++;
     if (this.mode === MODE_ACT && !this.relaxing && acc > this.debug.maxAccel) this.debug.maxAccel = acc;
@@ -374,11 +374,11 @@ export class BodyGetUp implements Behaviour<GetUpParams> {
   private heading(ctx: BehaviourContext): void {
     const s = ctx.sensors;
     let x = s.pelvisForward[0]!, z = s.pelvisForward[2]!;
-    if (Math.hypot(x, z) < 0.5) {
+    if (len2(x, z) < 0.5) {
       const st = s.states, ph = this.parts.head * STATE_STRIDE, pp = this.parts.pelvis * STATE_STRIDE;
       x = st[ph]! - st[pp]!; z = st[ph + 2]! - st[pp + 2]!;
     }
-    const l = Math.hypot(x, z);
+    const l = len2(x, z);
     if (l > 1e-6) { this.hx = x / l; this.hz = z / l; }
   }
 
@@ -427,7 +427,7 @@ export class BodyGetUp implements Behaviour<GetUpParams> {
       case 8: return this.partLoad(ctx, swing === 0 ? 2 : 5) > 120;
       case 9: return this.partLoad(ctx, swing === 0 ? 2 : 5) > 0.25 * mg && this.partLoad(ctx, stance === 0 ? 0 : 3) > 0.15 * mg && f.spineUp > 0.75 && v < 0.6;
       case 10: return f.pelvisY > 0.7 && f.feet > 0.85 * mg && f.knees < 30 && f.hands < 30;
-      case 11: return f.pelvisY > 0.8 && f.feet > 0.9 * mg && f.spineUp > 0.85 && Math.hypot(s.comVel[0]!, s.comVel[2]!) < 0.3 && s.comMargin > 0.02 && f.knees < 10 && f.hands < 10;
+      case 11: return f.pelvisY > 0.8 && f.feet > 0.9 * mg && f.spineUp > 0.85 && len2(s.comVel[0]!, s.comVel[2]!) < 0.3 && s.comMargin > 0.02 && f.knees < 10 && f.hands < 10;
       case 12: return f.spineUp > 0.55 && v < 1.0;
       case 13: return f.hands > 0.1 * mg && f.knees + f.feet > 0.2 * mg && f.chestFwdY < -0.3 && v < 1.0;
       case 15: return f.chestFwdY < -0.6 && v < 1.0;
@@ -457,7 +457,7 @@ export class BodyGetUp implements Behaviour<GetUpParams> {
       const sg = d < 0 ? -1 : 1;
       const a = S0[q]! + (sg * T[q]! - S0[q]!) * u, b = S0[q + 1]! + (sg * T[q + 1]! - S0[q + 1]!) * u;
       const c = S0[q + 2]! + (sg * T[q + 2]! - S0[q + 2]!) * u, e = S0[q + 3]! + (sg * T[q + 3]! - S0[q + 3]!) * u;
-      const l = Math.hypot(a, b, c, e) || 1;
+      const l = Math.sqrt(a * a + b * b + c * c + e * e) || 1;
       o.pose[q] = a / l; o.pose[q + 1] = b / l; o.pose[q + 2] = c / l; o.pose[q + 3] = e / l;
       o.poseWeight[j] = w;
       o.tone[j] = st.tone[j]! * toneK;
@@ -516,7 +516,7 @@ export class BodyGetUp implements Behaviour<GetUpParams> {
         const d = P[q]! * sv[q]! + P[q + 1]! * sv[q + 1]! + P[q + 2]! * sv[q + 2]! + P[q + 3]! * sv[q + 3]! < 0 ? -1 : 1;
         const a = P[q]! + (d * sv[q]! - P[q]!) * k, b = P[q + 1]! + (d * sv[q + 1]! - P[q + 1]!) * k;
         const c = P[q + 2]! + (d * sv[q + 2]! - P[q + 2]!) * k, e = P[q + 3]! + (d * sv[q + 3]! - P[q + 3]!) * k;
-        const l = Math.hypot(a, b, c, e) || 1;
+        const l = Math.sqrt(a * a + b * b + c * c + e * e) || 1;
         P[q] = a / l; P[q + 1] = b / l; P[q + 2] = c / l; P[q + 3] = e / l;
       }
     }
@@ -534,6 +534,11 @@ export class BodyGetUp implements Behaviour<GetUpParams> {
 }
 
 const REFUSED = ['', 'dying', 'unconscious', 'weak', 'legDisabled', 'armDisabled'];
+
+/** sqrt(x*x + z*z) (the variadic hypot allocates in V8 when it is not inlined). */
+function len2(x: number, z: number): number {
+  return Math.sqrt(x * x + z * z);
+}
 
 export function createBodyGetUp(params: GetUpParams, rig: RigInfo): BodyGetUp {
   return new BodyGetUp(params, rig);
