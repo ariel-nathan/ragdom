@@ -25,7 +25,9 @@
  * impact), 'impact' {part, speed, approach, direction} (speed: contact approach speed, or the part's speed when it was already
  * touching), 'settling' {posture} (the relax blend starts: the body may still be propped on hands / knees), 'lowered'
  * {posture} (once: the trunk is on the ground: "down" for a host), 'atRest' {...RestDescription}; start=descend also
- * 'descentStage' {stage} and 'descentAbandoned' {error}.
+ * 'descentStage' {stage}, 'descentAbandoned' {error} and, with descendAssist > 0, 'descentAssist' {share, maxN} (once).
+ * 'rollDone' {posture, after} (once): after the first impact every part stayed below rollDoneSpeed for rollDoneTime (the roll
+ * has finished: a trigger for a get-up).
  */
 import type { RigInfo } from '../../../rig/types.js';
 import { jointDofs, writeJointDofs } from '../../anatomy.js';
@@ -53,7 +55,7 @@ export interface FallParams {
   consciousness: number; passiveTone: number; start: 'balanceLost' | 'direct' | 'descend'; reactTime: number;
   strength: number; descendTime: number; descendTone: number; descendFallDistance: number;
   descendFeedback: number; descendAnkleGain: number; descendHipGain: number; descendLateralGain: number; descendLead: number;
-  descendTolerance: number; descendKneelTime: number; descendLoadN: number; descendHold: number; descendHandLead: number; descendWait: number; descendBeginTolerance: number; descendBeginSpeed: number; descendBeginTime: number; descendIntegral: number; descendHandShare: number; descendToeLead: number; descendHandTouchN: number; descendLeanTime: number; descendHandWeightN: number;
+  descendTolerance: number; descendKneelTime: number; descendLoadN: number; descendHold: number; descendHandLead: number; descendWait: number; descendBeginTolerance: number; descendBeginSpeed: number; descendBeginTime: number; descendIntegral: number; descendHandShare: number; descendToeLead: number; descendHandTouchN: number; descendLeanTime: number; descendHandWeightN: number; descendAssist: number; descendSide: 'none' | 'left' | 'right'; descendSideShift: number; descendSideAbd: number; rollDoneSpeed: number; rollDoneTime: number;
   braceTone: number; headTone: number; trunkTone: number; legTone: number;
   yieldTone: number; yieldDamping: number; trunkYieldTone: number; yieldTime: number;
   settleDelay: number; settleSpeed: number; settleTimeout: number; relaxTime: number;
@@ -221,6 +223,8 @@ export class BodyFall {
     this.spL = rig.partNames.indexOf('spine_lower');
     this.headPart = rig.partNames.indexOf('head');
     this.pelvisPart = rig.partNames.indexOf('pelvis');
+    let m = 0; for (let i = 0; i < rig.partMass.length; i++) m += rig.partMass[i]!;
+    this.massKg = m;
     this.spU = rig.partNames.indexOf('spine_upper');
     this.debug = { phase: PHASE_PROTECT, weights: this.w, dominant: 4, magnitude: 0, timeToImpact: Infinity, impactAt: Number.NaN, restClass: -1 };
   }
@@ -241,7 +245,7 @@ export class BodyFall {
     if (this.dcWait === 0) this.release();
     this.fbHip = 0; this.fbAnk = 0; this.fbAbd = 0; this.fbIF = 0; this.fbIL = 0; this.dcS3 = 0; this.dcLean = 0;
     this.dropK = 0;
-    this.lowered = 0;
+    this.lowered = 0; this.rollLow = 0; this.rollDone = 0; this.assistOn = 0;
     this.stallT = 0;
     this.stallAt = -1;
     {
@@ -340,6 +344,13 @@ export class BodyFall {
   private dropK = 0;
   /** 1 once 'lowered' was emitted. */
   private lowered = 0;
+  /** Roll-finished trigger: time (s) every part has stayed below rollDoneSpeed since the first impact; 1 once emitted. */
+  private rollLow = 0;
+  private rollDone = 0;
+  /** Descent hip helper force (optional assist): the force vector, total mass (kg), 1 once announced. */
+  private readonly assistF: [number, number, number] = [0, 0, 0];
+  private readonly massKg: number;
+  private assistOn = 0;
   private stallT = 0;
   private stallAt = -1;
   /** Time the rest hold was measured (REST entry). */
@@ -463,6 +474,11 @@ export class BodyFall {
         ctx.emit('settling', { posture: REST_CLASSES[S[6]!]! });
       }
     }
+    // roll finished (a future get-up trigger): after the first impact, every part slower than rollDoneSpeed for rollDoneTime
+    if (phase >= PHASE_IMPACT && this.rollDone === 0) {
+      this.rollLow = s.maxPartSpeed < p.rollDoneSpeed ? this.rollLow + dt : 0;
+      if (this.rollLow >= p.rollDoneTime) { this.rollDone = 1; ctx.emit('rollDone', { posture: REST_CLASSES[this.restClassNow(ctx)] ?? 'other', after: t - S[1]! }); }
+    }
     if (phase === PHASE_SETTLE || phase === PHASE_REST) {
       // the relax blend runs at 1/relaxTime once the trunk lies on the ground; while the body is still propped up (on hands,
       // knees, elbows) it runs at 1/lowerTime, so the arms let it down slowly instead of dropping the face onto the ground.
@@ -540,13 +556,14 @@ export class BodyFall {
       const rx = mx + fx * toe + h * (0.5 * (st[hl]! + st[hr]!) - mx - fx * toe), rz = mz + fz * toe + h * (0.5 * (st[hl + 2]! + st[hr + 2]!) - mz - fz * toe);
       const ex = s.capturePoint[0]! - rx, ez = s.capturePoint[2]! - rz;
       eF = ex * fx + ez * fz - p.descendLead;
-      eL = ex * fz - ez * fx;
+      eL = ex * fz - ez * fx - this.sideSign() * p.descendSideShift;
     }
     // balance feedback until both knees carry load; with both hands loaded (four-point support) the progress is no longer
     // gated by the balance error (the knees go down while the feedback keeps pushing the weight forward)
     const hL = f ? f[this.hands[0]!]! + f[this.forearms[0]!]! : 0, hR = f ? f[this.hands[1]!]! + f[this.forearms[1]!]! : 0;
     const fourPoint = this.dc === 2 && hL >= p.descendHandTouchN && hR >= p.descendHandTouchN;
-    if (this.dcSupported === 0 && this.dc === 3) this.dcSupported = 1;
+    // with the helper force on, the balance feedback stops once the lean starts (it would hold the body back over the feet)
+    if (this.dcSupported === 0 && (this.dc === 3 || (p.descendAssist > 0 && this.dcLean > 0))) this.dcSupported = 1;
     const err = Math.sqrt(eF * eF + eL * eL);
     if (this.dcSupported === 0 && hand < p.descendLoadN && err > p.descendFallDistance) { this.dc = 0; this.armK = 0; ctx.emit('descentAbandoned', { error: err }); return PHASE_PROTECT; }
     const gate = this.dcSupported === 1 || fourPoint ? 1 : Math.max(0, 1 - err / p.descendTolerance);
@@ -562,6 +579,14 @@ export class BodyFall {
     } else {
       const k = Math.min(1, dt / 0.3);
       this.fbAnk -= this.fbAnk * k; this.fbHip -= this.fbHip * k; this.fbAbd -= this.fbAbd * k;
+    }
+    // optional hip helper force (descendAssist, a share of body weight; off by default): forward along the held heading
+    // during stage 2, carrying the body over the toes onto the hands; gone once the knees carry load
+    if (p.descendAssist > 0 && this.dc === 2) {
+      const k = p.descendAssist * this.massKg * 9.81 * (this.dcLean > 0 ? 1 : minJerk(this.dcS2));
+      this.assistF[0] = fx * k; this.assistF[1] = 0; this.assistF[2] = fz * k;
+      ctx.out.assists.addForce(this.pelvisPart, this.assistF);
+      if (this.assistOn === 0) { this.assistOn = 1; ctx.emit('descentAssist', { share: p.descendAssist, maxN: p.descendAssist * this.massKg * 9.81 }); }
     }
     if (this.dc === 1) {
       this.dcS1 = Math.min(1, this.dcS1 + gate * dt / p.descendTime);
@@ -622,6 +647,8 @@ export class BodyFall {
     }
   }
 
+  /** descendSide as a sign along the character's left (+1 left, −1 right, 0 none). */
+  private sideSign(): number { const d = this.params.descendSide; return d === 'left' ? 1 : d === 'right' ? -1 : 0; }
   private readonly fbPose: Float32Array;
   private readonly fb3 = new Float64Array(3);
   /** pose[j] = pose[j] * F, F the hip (flexion, ab/adduction) or ankle (dorsiflexion) feedback rotation. Allocation-free. */
@@ -691,6 +718,9 @@ export class BodyFall {
     const rest = phase >= PHASE_SETTLE ? this.rest[this.S[6]!]! : this.rest[0]!;
     const impact = phase >= PHASE_IMPACT;
     const descending = (p.start === 'descend' && !impact) || this.dc > 0;
+    // descendSide on the open-loop descent: a hip ab/adduction lean toward that side (weight onto that leg)
+    const sideLean = !(this.dc > 0) && descending && this.sideSign() !== 0;
+    if (sideLean) { this.fbHip = 0; this.fbAnk = 0; this.fbAbd = this.sideSign() * p.descendSideAbd * ramp; }
     const staged = this.dc > 0;
     const u2 = staged ? minJerk(this.dcS2) : 0, u3 = staged ? minJerk(this.dcS3) : 0;
     const u1 = staged ? minJerk(this.dcS1) : 1;
@@ -741,7 +771,7 @@ export class BodyFall {
         }
         // descent balance feedback: added AFTER the start-pose blend (before, at stage progress 0 the blend returned the
         // measured start pose exactly and the feedback had no effect)
-        if (staged) this.applyDescentFeedback(j, out.pose);
+        if (staged || sideLean) this.applyDescentFeedback(j, out.pose);
       }
       const reg = this.region[j]!;
       const sd = this.side[j]!;
