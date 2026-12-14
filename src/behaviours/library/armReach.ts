@@ -123,9 +123,9 @@ import { armChain, createArmIKResult, fingerPadOffset, handContactPoint, solveAr
 import { ARM_DOFS, ArmSolver } from '../ik/armSolver.js';
 import { defineBehaviour } from '../params.js';
 import { clampJointInto } from '../poseKernels.js';
-import { conjInto, mulInto } from '../quat.js';
+import { angleBetween, conjInto, mulInto, slerpInto } from '../quat.js';
 import { KIND_HINGE, rigCache, type RigCache } from '../rigCache.js';
-import { TONE_MAX, type BehaviourContext } from '../types.js';
+import { TONE_MAX, type BehaviourContext, type BehaviourStatus, type ControlFrame } from '../types.js';
 import { addJointDofs, hingeD, normalize32, rateLimitJoint, shoulderD, trackDof, upperJoints } from './upperBody.js';
 
 /** Local (not imported): under module runners that wrap imports in getters (vitest), every read
@@ -171,7 +171,9 @@ const SINK = 0.004;
  * stops pulling along the normal, slides the hand along the surface toward the site, and eases its press into
  * the part down to HOLD_PUSH (at HOLD_EASE /s).
  */
-const HOLD_GAP = 0.03;
+/** (3 cm let a hand pressed on the side of the head, relaxed neck, push it away: at 20 solver iterations it
+ *  followed the yielding head 0.9 → 2.2 cm in the last 0.5 s of the table run; 2.5 cm holds it at 0.2 cm.) */
+const HOLD_GAP = 0.025;
 const HOLD_BAND = 0.006;
 const HOLD_PUSH = 0.005;
 const HOLD_EASE = 3;
@@ -201,8 +203,8 @@ function insideKeepOut(x: number, y: number, z: number): boolean {
  * from params inside: no double argument.
  */
 function goalAimInto(rig: RigInfo, st: ArrayLike<number>, chestPart: number, part: number, params: { readonly press: number },
-  W: Float64Array, NR: Float64Array, corr: Float64Array, h: number, W_27_30: Float64Array, W_4_7: Float64Array): void {
-  const pressDepth = part >= 0 ? 0.03 * params.press : 0;
+  W: Float64Array, NR: Float64Array, corr: Float64Array, h: number, W_27_30: Float64Array, W_4_7: Float64Array, RT: Float64Array): void {
+  const pressDepth = part >= 0 ? 0.03 * params.press - RT[1]! : 0;
   W[27] = W[0]! - pressDepth * NR[0]! + corr[3 * h]!;
   W[28] = W[1]! - pressDepth * NR[1]! + corr[3 * h + 1]!;
   W[29] = W[2]! - pressDepth * NR[2]! + corr[3 * h + 2]!;
@@ -302,9 +304,92 @@ function trunkTargetInto(
   TR[2] = fl + nx * th; TR[5] = ny * th; TR[8] = nz * th;
 }
 
+/**
+ * Release (finishOnReach, or params.release), measured with the reach table's release metrics:
+ * 1. a hand on the body lifts off it first: the aim backs REL_LIFT off the surface over REL_LIFT_TIME (eased
+ *    straight off the skin, friction held the hand and it slipped free at 4-6 m/s);
+ * 2. the layer's commands then ease into the frame below, so that when it succeeds (and the stack fades the
+ *    frozen frame out) nothing is left to snap. Driven joints (the tone below is kept) slerp to the pose
+ *    below on one minimum-jerk profile whose duration makes each arm's sum of angle × lever (joint centre to
+ *    the nearer hand, at rest), plus the trunk's, peak at REL_HAND_SPEED: a bound on the hand speed asked
+ *    for. Their tone reaches the tone below by REL_TONE_U of the way (a softer arm caught on the body slides
+ *    off slowly), and the arm's leashes shrink to REL_LEASH of the reach's (a lead built up while the body
+ *    holds the arm sprang it free at 3.4 m/s, elbow ~460°/s). Done when the arm's commands are within
+ *    REL_MET of the frame below, or REL_WAIT after the profile's end.
+ * A joint whose tone below is under REL_LIMP of the commanded tone (a limp layer below) keeps its pose and
+ * only its tone ramps to the tone below over REL_LETGO: the arm is let go (no drive toward rest).
+ */
+const REL_LIFT = 0.05, REL_LIFT_TIME = 0.3, REL_MET = 3 * DEG, REL_WAIT = 1, REL_TONE_U = 0.3, REL_LEASH = 0.4;
+const REL_HAND_SPEED = 2.2, REL_LETGO = 0.3, REL_MIN = 0.15, REL_LIMP = 0.2;
+
+interface ReleaseState { lever: Float32Array; side: Int8Array; pose: Float32Array; tone: Float32Array; pw: Float32Array; tw: Float32Array; limp: Uint8Array; T: Float64Array }
+
+function createRelease(rig: RigInfo): ReleaseState {
+  const n = rig.jointCount, lever = new Float32Array(n), P = rig.partRestPosition;
+  for (let j = 0; j < n; j++) {
+    const a = rig.def.parts[rig.jointChild[j]!]!.joint!.anchor;
+    let best = 1e9;
+    for (const hp of [rig.handL, rig.handR]) { const d = Math.hypot(P[3 * hp]! - a[0], P[3 * hp + 1]! - a[1], P[3 * hp + 2]! - a[2]); if (d < best) best = d; }
+    lever[j] = best;
+  }
+  const side = new Int8Array(n);
+  for (let j = 0; j < n; j++) side[j] = rig.jointRegion[j] === 'arm_l' ? 1 : rig.jointRegion[j] === 'arm_r' ? 2 : rig.jointRegion[j] === 'leg_l' || rig.jointRegion[j] === 'leg_r' ? 3 : 0;
+  return { lever, side, pose: new Float32Array(4 * n), tone: new Float32Array(n), pw: new Float32Array(n), tw: new Float32Array(n), limp: new Uint8Array(n), T: new Float64Array(3) };
+}
+
+/** Snapshot this update's output (already written) and plan the release; T = [elapsed, duration, active]. */
+function beginRelease(R: ReleaseState, out: ControlFrame, below: ControlFrame): void {
+  const n = R.tone.length;
+  let dur = REL_MIN, path = 0, pathL = 0, pathR = 0;
+  for (let j = 0; j < n; j++) {
+    const pw = out.poseWeight[j]!, tw = out.toneWeight[j]!;
+    R.pw[j] = pw; R.tw[j] = tw; R.tone[j] = out.tone[j]!;
+    for (let k = 0; k < 4; k++) R.pose[4 * j + k] = out.pose[4 * j + k]!;
+    const limp = tw > 0 && below.tone[j]! < REL_LIMP * out.tone[j]! ? 1 : 0;
+    R.limp[j] = limp;
+    if (limp) { if (REL_LETGO > dur) dur = REL_LETGO; }
+    else if (pw > 0) {
+      const d = angleBetween(R.pose, 4 * j, below.pose, 4 * j) * R.lever[j]!;
+      if (R.side[j] === 1) pathL += d; else if (R.side[j] === 2) pathR += d; else if (R.side[j] === 0) path += d; // (a lifted hand is not carried by the legs)
+    }
+  }
+  path += pathL > pathR ? pathL : pathR; // each hand moves by its own arm (and the trunk under both)
+  const t = 1.875 * path / REL_HAND_SPEED;
+  if (t > dur) dur = t;
+  R.T[0] = 0; R.T[1] = dur; R.T[2] = 1;
+}
+
+/** One release update: eased commands into out; 'succeeded' when the frame below is reached. */
+function releaseStep(R: ReleaseState, out: ControlFrame, below: ControlFrame, dt: number): BehaviourStatus {
+  R.T[0] = R.T[0]! + dt;
+  let u = R.T[0]! / R.T[1]!;
+  if (u > 1) u = 1;
+  const sm = u * u * u * (10 + u * (-15 + 6 * u));
+  // the tone goes first (by REL_TONE_U of the way): a softer arm caught on the body slides off it slowly
+  let ut = u / REL_TONE_U;
+  if (ut > 1) ut = 1;
+  const st = ut * ut * (3 - 2 * ut);
+  const n = R.tone.length;
+  for (let j = 0; j < n; j++) {
+    const pw = R.pw[j]!, tw = R.tw[j]!;
+    if (pw > 0) {
+      if (R.limp[j]) { for (let k = 0; k < 4; k++) out.pose[4 * j + k] = R.pose[4 * j + k]!; }
+      else slerpInto(out.pose, 4 * j, R.pose, 4 * j, below.pose, 4 * j, sm);
+      out.poseWeight[j] = pw;
+    }
+    if (tw > 0) {
+      const t0 = R.tone[j]!;
+      out.tone[j] = t0 + (below.tone[j]! - t0) * (R.limp[j] ? sm : st);
+      out.toneWeight[j] = tw;
+    }
+  }
+  if (u >= 1) { R.T[2] = 0; return 'succeeded'; }
+  return 'running';
+}
+
 export const armReach = defineBehaviour({
   id: 'armReach',
-  doc: 'Reach a hand (or both) to a world point, a named body site or a point on a body part, along a natural path round the trunk, with trunk assistance, and hold/press it there. Emits reached / unreachable / assistNeeded / lost.',
+  doc: 'Reach a hand (or both) to a world point, a named body site or a point on a body part, along a natural path round the trunk, with trunk assistance, and hold/press it there; release eases the arm back into the layers below. Emits reached / unreachable / assistNeeded / lost / releasing; every reach ends reached, unreachable or assistNeeded.',
   params: {
     target: { default: 'part', options: ['part', 'point'], doc: "'part': a point on the body (`site`, or `part` + offset x,y,z in the part's rest axes: X left, Y up, Z forward, from its centre of mass; projected onto the part's surface); 'point': x,y,z is a world point for the hand centre." },
     site: { default: '', options: ['', ...BODY_SITE_NAMES], doc: "Named body site (target = part), e.g. 'chest_l', 'lower_back', 'thigh_front_r'; overrides part and x,y,z. '' = use part + offset." },
@@ -326,7 +411,8 @@ export const armReach = defineBehaviour({
     contact: { default: 'site', options: ['site', 'palm', 'fingers'], doc: "Part of the hand that touches a part target: 'palm' (palm centre), 'fingers' (finger pads, the distal end of the hand), or 'site' (the site's own choice, palm by default)." },
     correction: { default: 2, min: 0, max: 10, unit: '1/s', doc: 'Closed-loop sag correction gain (0 = open loop).' },
     tolerance: { default: 0.04, min: 0.005, max: 0.2, unit: 'm', doc: "Hand-to-target distance counted as 'reached' (about one hand radius)." },
-    finishOnReach: { default: false, doc: 'Succeed when reached instead of holding.' },
+    finishOnReach: { default: false, doc: 'On reaching, release (see release) and then succeed, instead of holding.' },
+    release: { default: false, doc: 'Live: let the arm go. Its commands ease into the layers below (hand ≤ ~2.5 m/s; over limp the tone just ramps out, no drive toward rest), then the behaviour succeeds. Emits releasing.' },
     maxJointSpeed: { default: 450, min: 50, max: 2000, unit: 'deg/s', doc: 'Cap on the commanded rotation speed of each arm joint (guards against IK branch flips).' },
   },
   create(params, rig: RigInfo) {
@@ -349,6 +435,8 @@ export const armReach = defineBehaviour({
     };
     // event payloads: per instance, reused (the stack stores data by reference until the next update)
     const evReached: { hand: string; distance: number }[] = [{ hand: 'left', distance: 0 }, { hand: 'right', distance: 0 }];
+    const REL = createRelease(rig);
+    let releaseSent = false;
     const evUnreach: { hand: string; residual: number }[] = [{ hand: 'left', residual: 0 }, { hand: 'right', residual: 0 }];
     const evLost: { hand: string; distance: number }[] = [{ hand: 'left', distance: 0 }, { hand: 'right', distance: 0 }];
     const evAssist = { hand: 'left', residual: 0, leg: 'left', hipFlexion: 0, kneeFlexion: 0 };
@@ -426,6 +514,8 @@ export const armReach = defineBehaviour({
     const SC = Float64Array.of(0, 0, 0, 0, 1, 0);
     /** rateLimitJoint step (rad per update). */
     const RL = new Float64Array(1);
+    /** Release lift: RT[0] seconds into the lift-off (0 = not lifting), RT[1] the lift (m) the goal aim backs off the surface. */
+    const RT = new Float64Array(2);
     const VT = 100 * DEG, AT = 1200 * DEG, VL = 90 * DEG, AL = 900 * DEG;
     // the other arm, when it is the target, is brought forward to meet the reaching hand
     // (as people do): shoulder flexion, adduction, internal rotation, elbow flexion (rad)
@@ -945,7 +1035,7 @@ export const armReach = defineBehaviour({
       mulInto(dst, 4 * j, QM, 0, QM, 4);
     };
 
-    const goalAim = (st: ArrayLike<number>, h: number): void => { goalAimInto(rig, st, chestPart, part, params, W, NR, corr, h, W_27_30, W_4_7); };
+    const goalAim = (st: ArrayLike<number>, h: number): void => { goalAimInto(rig, st, chestPart, part, params, W, NR, corr, h, W_27_30, W_4_7, RT); };
     const setupSolver = (h: number): void => { setupSolverFor(solvers[h]!, padOffset, h, fingerContact, part, params); };
 
     /**
@@ -1078,13 +1168,29 @@ export const armReach = defineBehaviour({
 
     return {
       onStart(ctx) {
-        TR.fill(0); LG.fill(0); assistSent = false; legsPlanned = false; legsOn = false; autoPrefer = -1; replans = 0; declined = false; SC[4] = 1; SC[5] = 0;
+        TR.fill(0); LG.fill(0); leashLim.fill(LEASH); for (const e of elJ) if (e >= 0) leashLim[e] = LEASH_EL; REL.T[2] = 0; RT[0] = 0; RT[1] = 0; releaseSent = false; assistSent = false; legsPlanned = false; legsOn = false; autoPrefer = -1; replans = 0; declined = false; SC[4] = 1; SC[5] = 0;
         SC[2] = ctx.elapsed;
       },
       onParams() {
         resolveParams();
       },
       update(ctx) {
+        if (REL.T[2]! > 0) {
+          // release: eased commands, kept on the leash (an arm held up by the body does not wind up and then
+          // spring free); done when the arm's commands have met the frame below
+          const status = releaseStep(REL, ctx.out, ctx.below, ctx.dt);
+          const rst = ctx.sensors.states;
+          let met = true;
+          for (let i = 0; i < 8; i++) {
+            const j = JOINTS[i]!;
+            if (j < 0 || REL.pw[j]! <= 0 || REL.limp[j]) continue;
+            leash(rst, j, ctx.out.pose);
+            if (angleBetween(ctx.out.pose, 4 * j, ctx.below.pose, 4 * j) > REL_MET) met = false;
+          }
+          if (status === 'succeeded' && !met && REL.T[0]! < REL.T[1]! + REL_WAIT) { REL.T[2] = 1; return 'running'; }
+          return status;
+        }
+        if (RT[0]! > 0) { let u = RT[0]! / REL_LIFT_TIME; if (u > 1) u = 1; RT[1] = REL_LIFT * u * u * (3 - 2 * u); } else RT[1] = 0;
         const out = ctx.out, st = ctx.sensors.states, dt = ctx.dt;
         if (ownArm !== 0) {
           // the target arm comes forward to meet the hand (additive over the layers below); the
@@ -1234,7 +1340,7 @@ export const armReach = defineBehaviour({
           }
           evalPath(h, u);
           // aim: path point, pressed into the surface at the end, plus the sag correction
-          const pressNow = pressDepth * u;
+          const pressNow = pressDepth * u - RT[1]!; // (RT[1]: the release lift-off)
           W[27] = W[24]! - pressNow * NR[0]! + corr[3 * h]!;
           W[28] = W[25]! - pressNow * NR[1]! + corr[3 * h + 1]!;
           W[29] = W[26]! - pressNow * NR[2]! + corr[3 * h + 2]!;
@@ -1326,8 +1432,8 @@ export const armReach = defineBehaviour({
             legHeld = true;
             for (let i = 0; i < 5; i++) { const v = LG[3 * i + 1]!; LG[3 * i + 2] = LG[3 * i]! + v * Math.abs(v) / (2 * AL); }
           }
-          // events
-          if (tau >= 1) {
+          // events (not while the hand lifts off for a release)
+          if (tau >= 1 && RT[0]! === 0) {
             if (dist < params.tolerance) {
               nearTime[h] = nearTime[h]! + dt;
               if (!reached[h] && nearTime[h]! >= 0.1 - 1e-9) {
@@ -1389,7 +1495,7 @@ export const armReach = defineBehaviour({
           // no silent miss: the hand is judged from its first planned arrival on (a re-plan does not
           // restart this clock); stalled, or still off at the deadline, it reports 'unreachable'
           if (tau >= 1 && arriveT[h]! < 0) arriveT[h] = ctx.elapsed;
-          if (arriveT[h]! >= 0 && !unreachableSent[h]) {
+          if (arriveT[h]! >= 0 && !unreachableSent[h] && RT[0]! === 0) {
             const offLim = Math.min(0.5 * params.tolerance, BLOCK_DIST);
             if (dist > offLim) {
               if (dist < offBest[h]! - BLOCK_PROGRESS) { offBest[h] = dist; if (!reached[h]) offTime[h] = 0; }
@@ -1404,9 +1510,20 @@ export const armReach = defineBehaviour({
           }
           if (!reached[h]) allReached = false;
         }
-        if (params.finishOnReach && allReached && !finished) {
+        if ((params.finishOnReach && allReached && !finished) || (params.release && !releaseSent)) {
+          // release: a hand on the body first lifts off it (REL_LIFT along the surface normal over
+          // REL_LIFT_TIME: eased straight from the skin it would be held by friction and then slip free),
+          // then this update's commands ease into the frame below and the behaviour succeeds
           finished = true;
-          return 'succeeded';
+          releaseSent = true;
+          ctx.emit('releasing');
+          if (part >= 0 && (reached[0] || reached[1])) RT[0] = dt; // (a hand that never got there has nothing to lift off)
+          else beginRelease(REL, out, ctx.below);
+          // shorter leashes while letting go: a lead built up while the arm is held by the body springs it free
+          for (let j = 0; j < leashLim.length; j++) leashLim[j] = leashLim[j]! * REL_LEASH;
+        } else if (RT[0]! > 0) {
+          RT[0] = RT[0]! + dt;
+          if (RT[0]! >= REL_LIFT_TIME - 1e-9) { RT[0] = 0; beginRelease(REL, out, ctx.below); }
         }
         return 'running';
       },
