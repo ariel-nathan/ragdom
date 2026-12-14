@@ -578,6 +578,8 @@ function applyMask(f: ControlFrame, jointMask: Uint8Array, partMask: Uint8Array)
     f.torqueScale[j] = 1;
     f.dampingRatio[j] = 1;
   }
+  const gs = f.gravityScale;
+  if (gs !== undefined) for (let j = 0; j < gs.length && j < J; j++) if (!jointMask[j]) gs[j] = 1;
   const fs = f.frictionScale;
   if (fs !== undefined) for (let p = 0; p < fs.length && p < partMask.length; p++) if (!partMask[p]) fs[p] = 1;
   const a = f.assists;
