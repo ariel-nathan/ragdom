@@ -215,6 +215,9 @@ export class InjuryDirector {
   private legGoneLimb = -1;
   private legGoneEnd = 0;
   private legGoneDelay = 0;
+  /** The gone leg of the last legGone descent (limb index), and the side the last descent went down to. */
+  private legGoneSide = -1;
+  private fallSide: 'none' | 'left' | 'right' = 'none';
   private readonly opts: Required<Omit<InjuryDirectorOptions, 'config' | 'onEvent' | 'reachParams' | 'reactionParams' | 'conditionParams' | 'locomotion'>>;
   private readonly V = new Float64Array(12);
 
@@ -717,6 +720,8 @@ export class InjuryDirector {
 
   /** The fall layer (bodyFall) once the director handed over, else null. */
   get fall(): LayerHandle | null { return this.fallLayer; }
+  /** The side the last descent was sent toward (descendSide): the good leg's side, or 'none'. */
+  get descentSide(): 'none' | 'left' | 'right' { return this.fallSide; }
 
   /** Going down. 'falls': half-squat (sink) → startDescent when sinking; startFall at balanceLost or unconsciousness;
    *  strength / consciousness passed on live. 'limp': limp at unconscious / dead (placeholder). */
@@ -744,7 +749,13 @@ export class InjuryDirector {
         const p = { strength: str, consciousness: consc, capArmL: L[0]!, capArmR: L[1]!, capLegL: L[2]!, capLegR: L[3]! };
         this.fallCaps.set(L);
         // knocked out / killed while standing: startFall with consciousness 0 (fully passive: a loose neck stays loose)
-        this.fallLayer = cause === 'descent' || cause === 'legGone' ? startDescent(c, p) : startFall(c, p);
+        if (cause === 'descent' || cause === 'legGone') {
+          // down over the good leg: legGone's other leg; a bleed-out descent the clearly stronger leg (Δ ≥ 0.1), else straight
+          const ll = m.limb[2]!, lr = m.limb[3]!;
+          const side = cause === 'legGone' ? (this.legGoneSide === 2 ? 'right' : 'left') : ll - lr >= 0.1 ? 'left' : lr - ll >= 0.1 ? 'right' : 'none';
+          this.fallSide = side;
+          this.fallLayer = startDescent(c, { ...p, descendSide: side });
+        } else this.fallLayer = startFall(c, p);
         this.fallJointCaps.fill(1);
         this.passJointCaps();
         this.fallCause = cause;
@@ -829,6 +840,7 @@ export class InjuryDirector {
     }
     if (m.time < this.legGoneEnd) return false;
     this.events.push({ type: 'legGone', time: m.time, limb: this.legGoneLimb === 2 ? 'legL' : 'legR', phase: 'descent', delay: this.legGoneDelay });
+    this.legGoneSide = this.legGoneLimb;
     this.legGoneLimb = -1;
     return true;
   }

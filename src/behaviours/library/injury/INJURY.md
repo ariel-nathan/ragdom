@@ -124,6 +124,24 @@ Who reads the joints:
   value instead and the limb its standing summary (hip partly intact, knee 0). Today the handle does not offer it
   (bodyFall has the method on its instance only): the falls owner's.
 
+Host example (display: per-joint markers, the damage type on a wound label):
+
+```ts
+import { InjuryDirector, JOINT_SLOTS, JOINT_SLOT_RIG } from './src/behaviours/library/injury/index.js';
+
+const injury = new InjuryDirector(character, { onEvent: (e) => {
+  if (e.type === 'jointImpaired') log(`${e.joint} ${Math.round(100 * e.capability)}% (${e.damageType}${e.loose > 0 ? ', loose' : ''})`);
+} });
+// every frame, after injury.update():
+const caps = injury.jointCapabilities;             // Float64Array(12), JOINT_SLOTS order, 0 (lost) .. 1 (full)
+const loose = injury.model.jointLoose;             // structural part 0..1 (nerve / bone)
+for (let s = 0; s < JOINT_SLOTS.length; s++) {
+  if (caps[s] === 1) continue;
+  for (const name of JOINT_SLOT_RIG[s]) drawJointMarker(character.rig.jointIndex(name), caps[s], loose[s] > 0);
+}
+for (const w of injury.wounds) label(w, `${w.zone} · ${w.damageType} · ${w.bleedClass}`);
+```
+
 ## Walking (locomotion)
 
 `new InjuryDirector(character, { locomotion: controller })` or `injury.setLocomotion(controller)`: any object with
@@ -281,6 +299,9 @@ at 0.5 / s, so it comes in over ~1 s). Condition (`conditionParams`, layer `inju
   leg weakening, `staggerFatigue`, when the host turns it on); the director only times it, so the two compose: if the
   balance gives out first, `balanceLost` → `startFall` as always and the legGone event is `cancelled`. It is also
   cancelled if the leg comes back above the cap (a bruise fading), or the body goes down another way first.
+- Descents go down over the good leg: `startDescent(..., { descendSide })` with the other leg's side for a legGone
+  descent, and for a bleed-out descent the clearly stronger leg's side (capability difference ≥ 0.1), else 'none'.
+  `injury.descentSide` reads the last one.
 - From then on strength, consciousness and the four caps are passed on live, in steps of 0.02, by calling `startFall`
   again with the full set (idempotent on a running fall layer: it passes them on and cuts any remaining fade-in);
   `injury.fall` is the handle. The hand leaves the wound (a `hand` released event).
