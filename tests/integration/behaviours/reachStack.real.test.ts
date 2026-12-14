@@ -74,8 +74,8 @@ async function stackRun(site: string, seed: number, releaseTop: boolean): Promis
         handContactPoint(rig, h ? 'right' : 'left', st, 0, hc);
         place(st, h === top ? 1 : 0, a);
         const d = dist(hc, a);
-        if (h === top) { if (gap < 0.01 && d < 0.04) held[h]++; }
-        else { surfaceDistance(rig, st, part, hc, sd); if (sd[0]! < R + 0.01 && d < 0.04) held[h]++; }
+        if (h === top) { if (gap < 0.01 && d < 0.04) held[h] = held[h]! + 1; }
+        else { surfaceDistance(rig, st, part, hc, sd); if (sd[0]! < R + 0.01 && d < 0.04) held[h] = held[h]! + 1; }
       }
     }
     if (relK >= 0 && k > relK + 1) {
