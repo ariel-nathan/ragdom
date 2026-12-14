@@ -518,6 +518,18 @@ export const BALANCE_B_TUNING = {
   // physics substeps / solver velocity iterations requested for the step after each update
   // (ControlFrame.minSubsteps / minVelocityIterations; 0 = no request)
   substeps: 2, velIters: 40,
+  // movingStart (run-out; only with the param on, nothing here acts otherwise): the run-out starts when the horizontal COM speed at
+  // the start exceeds msVOn (m/s) and ends once it is below msVOff with a stance foot down (msEndT s in a row); meanwhile steps are
+  // planned without the reach table and the capturability test, at most msStepLen m from the stance foot, the accurate swing is
+  // used, the trunk leans back against the motion by msLean rad (full at msLeanV m/s) and the arms go out (msArms of the run-out pose)
+  msVOn: 1.6, msVOff: 0.9, msEndT: 0.1, msStepLen: 1.0, msLean: 0.3, msLeanV: 2, msArms: 1,
+  // run-out swings: horizontal travel ends at msTravB of the swing, continuing the lift-off velocity when it is above msV0 m/s;
+  // swing height at least msH m (msH1 > 0: the first swing's, when a foot was in the air at the start); duration at least msDur s
+  // (0 = none); the foot stays up until it has covered msGate of the way (see swingPoint); swing tone x msStiff.
+  // Measured (anim:report take-overs, 20 seeds of host 2.0 / 3.0 and push 30 at 2.0 / 3.0): msH 0.14 against 0.08 is the
+  // largest single effect (host 3.0 0 -> 10 of 10 seeds 1-10); msTravB 0.9, msGate 0.75 and msStiff 1.5 add 1-3 of 20 each;
+  // msH1 0.08 and msDur 0.28 / 0.32 do not help
+  msTravB: 0.9, msV0: 1, msH: 0.14, msH1: 0, msDur: 0, msGate: 0.75, msStiff: 1.5, msLow: 0.62,
 };
 
 
@@ -644,6 +656,13 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     clavicle: { elevation: -2 },
     shoulder: { flexion: 4, abduction: 8, rotation: 0 },
     elbow: { flexion: 15 },
+    wrist: { flexion: 5 },
+  });
+  // movingStart: the arms during a run-out (out to the sides and a little forward, elbows bent)
+  const runOutArms = definePose(rig, {
+    clavicle: { elevation: 6 },
+    shoulder: { flexion: 25, abduction: 55, rotation: 0 },
+    elbow: { flexion: 45 },
     wrist: { flexion: 5 },
   });
   const bodyParts: number[] = [];
@@ -977,6 +996,13 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
 
   // ---- planning ----------------------------------------------------------------------
   let warmA = false; // warmStart as read at the start
+  // movingStart: run-out active (msA); msS = [COM x, z at its start, its time (s), time slow enough to end (s), assist impulse
+  // given (N s), steps at its start]; msF the assist force
+  let msA = false;
+  const msS = new Float64Array(7); // [6]: arm blend toward the run-out pose (0..1)
+  const msF: [number, number, number] = [0, 0, 0];
+  // movingStart swing: [1 when this swing is a run-out swing, foot horizontal velocity at lift-off x, z]
+  const msSw = new Float64Array(3);
   const kfHip = new Float64Array(3);
   let fatK = 1; // staggerFatigue: the strength factor left (1 fresh)
   let fatig = 0; // staggerFatigue: accumulated leg fatigue (0 fresh .. FATIGUE_MAX)
@@ -1101,6 +1127,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   /** Accurate-swing regime (durScale/durFloor and the accurate swing options) unless the body moves faster than accSpeed. */
   function accRegime(): boolean {
     const T = BALANCE_B_TUNING;
+    if (msA) return true; // (movingStart: the accurate swing during the run-out)
     if (!(T.accSpeed <= 0 || v.speed < T.accSpeed)) return false;
     // backward falls keep the plain swing: the accurate swing's backward reach is short (hip extension limit)
     if (T.accBack > 0) {
@@ -1114,7 +1141,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     const u = Math.min(Math.max(Math.max(urg, v.desperation), 0), 1);
     const t = params.stepDuration + (params.minStepDuration - params.stepDuration) * u;
     const r = accRegime() && v.speed >= BALANCE_B_TUNING.durSpeedMin ? Math.max(BALANCE_B_TUNING.durFloor, t * BALANCE_B_TUNING.durScale) : t;
-    return firstShort() ? Math.min(r, BALANCE_B_TUNING.firstDur) : r;
+    const r2 = firstShort() ? Math.min(r, BALANCE_B_TUNING.firstDur) : r;
+    return msA && BALANCE_B_TUNING.msDur > 0 ? Math.max(r2, BALANCE_B_TUNING.msDur) : r2;
   }
 
   /** Planning or flying the first recovery step of the disturbance (recoverySteps counts lift-offs). */
@@ -1203,7 +1231,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     planIn.xix = xiP[0]!; planIn.xiz = xiP[1]!;
     // time to touchdown: with the touchdown model from the swing's commanded duration less tdLead and the time
     // already swung (measured: the foot lands about 0.05 s before the commanded end), otherwise tdFrac of T
-    const RM = BALANCE_B_TUNING.reachModel > 0;
+    // (movingStart: no reach table during the run-out: the long steps it needs are beyond the standing reach model)
+    const RM = BALANCE_B_TUNING.reachModel > 0 && !msA;
     const inSwing = v.mode === MODE_SWING && v.swingSide === sw;
     // tdModel 1: touchdown model before and during the swing, 2: only during the swing
     const TD = RM && (BALANCE_B_TUNING.tdModel === 1 || (BALANCE_B_TUNING.tdModel === 2 && inSwing));
@@ -1224,7 +1253,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     planIn.speed = v.speed; planIn.weakness = v.weakness;
     planIn.copMargin = COP_MARGIN; planIn.predMargin = BALANCE_B_TUNING.predMargin; planIn.tdFrac = TD ? 1 : BALANCE_B_TUNING.tdFrac;
     planIn.overshoot = params.stepOvershoot; planIn.overLat = BALANCE_B_TUNING.overLat;
-    planIn.maxStepLength = params.maxStepLength;
+    planIn.maxStepLength = msA ? Math.max(params.maxStepLength, BALANCE_B_TUNING.msStepLen) : params.maxStepLength;
     {
       // sustained external push (extObs): beyond a dead band, at most extMax m/s²
       const T = BALANCE_B_TUNING, al = Math.sqrt(v.exAx * v.exAx + v.exAz * v.exAz);
@@ -1242,7 +1271,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         planIn.exHold = T.efKeep;
       }
     }
-    planIn.capSteps = BALANCE_B_TUNING.capSteps; planIn.capT = params.minStepDuration; planIn.capMargin = BALANCE_B_TUNING.capMargin; planIn.capHull = BALANCE_B_TUNING.capHull; planIn.capDS = BALANCE_B_TUNING.capDS; planIn.capCmp = BALANCE_B_TUNING.capCmp;
+    planIn.capSteps = msA ? 0 : BALANCE_B_TUNING.capSteps; planIn.capT = params.minStepDuration; planIn.capMargin = BALANCE_B_TUNING.capMargin; planIn.capHull = BALANCE_B_TUNING.capHull; planIn.capDS = BALANCE_B_TUNING.capDS; planIn.capCmp = BALANCE_B_TUNING.capCmp;
     planFoothold(planIn, plan);
     if (plan.notCapturable === 1 && BALANCE_B_TUNING.ncAcc > 0 && planIn.Tswing > 0) {
       // not capturable: the one step that lands where it is announced (the accurate swing's reach), not the longest
@@ -1629,6 +1658,12 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     v.startYaw = Math.atan2(footFwd[2 * sw]!, footFwd[2 * sw + 1]!);
     driftAnc[0] = swingTarget[0]!; driftAnc[1] = swingTarget[2]!;
     if (!v.voluntary) v.swingHeight = params.stepHeight * (v.closing ? 0.75 : 1 - 0.3 * v.desperation);
+    // movingStart: a run-out swing continues the foot's velocity at lift-off (see swingPoint) and lifts higher
+    msSw[0] = msA && !v.closing && !v.voluntary && v.cross === 0 ? 1 : 0;
+    if (msSw[0] === 1) {
+      msSw[1] = footVel[3 * sw]!; msSw[2] = footVel[3 * sw + 2]!;
+      v.swingHeight = Math.max(v.swingHeight, warmFirst && BALANCE_B_TUNING.msH1 > 0 ? BALANCE_B_TUNING.msH1 : BALANCE_B_TUNING.msH);
+    }
     if (!v.closing && !v.voluntary) v.recoverySteps++;
     if (v.closing) v.closeSteps++;
     v.totalSteps++;
@@ -1939,6 +1974,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   function checkGiveUp(ctx: BehaviourContext): void {
     const s = ctx.sensors;
     if (!Number.isFinite(com[0]!) || !Number.isFinite(vel[0]!)) { startFail(ctx, 'invalidState'); return; }
+    // movingStart: the run-out's own budgets replace the tests that assume a planted flat foot (see params.movingStart)
+    if (msA) { msGiveUp(ctx); return; }
     // the planner found the capture point out of reach of the step sequence, and the step it still took has landed
     if (v.ncLanded) { v.ncLanded = false; startFail(ctx, 'notCapturable'); return; }
     // liftLeg: on one foot the only support is the stance sole: the capture point leaving it ends the stance
@@ -2016,6 +2053,53 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       // (gated on speed as well: the planner recovers 60-75 N·s pushes whose capture point is that far out)
       if (Math.sqrt(mx * mx + mz * mz) > BALANCE_B_TUNING.hopelessDist * (0.7 + 0.3 * w) && v.speed > BALANCE_B_TUNING.hopelessSpeed * (0.7 + 0.3 * w)) startFail(ctx, 'captureUnreachable');
     }
+  }
+
+  /** movingStart: give-up tests during the run-out (pelvis height, lean abort at runOutTilt, feet off the ground, body
+   *  contact, and the run-out budgets: runOutSteps, runOutDistance, balanceLost reason runOutBudget). */
+  function msGiveUp(ctx: BehaviourContext): void {
+    const s = ctx.sensors;
+    if (!Number.isFinite(com[0]!) || !Number.isFinite(vel[0]!)) { startFail(ctx, 'invalidState'); return; }
+    v.ncLanded = false;
+    const pelvisH = P[1]! - Math.min(footPos[1]!, footPos[4]!);
+    const lowK = BALANCE_B_TUNING.msLow > 0 ? BALANCE_B_TUNING.msLow : Math.min(0.92, params.giveUpHeight + 0.08 * (1 - v.weakness));
+    if (pelvisH < standPelvisH * lowK) { startFail(ctx, 'pelvisLow'); return; }
+    if (s.tilt > params.runOutTilt * Math.PI / 180) { startFail(ctx, 'tooMuchLean'); return; }
+    if (v.totalSteps - msS[5]! > params.runOutSteps) { startFail(ctx, 'runOutBudget'); return; }
+    if (hypot2(com[0]! - msS[0]!, com[2]! - msS[1]!) > params.runOutDistance) { startFail(ctx, 'runOutBudget'); return; }
+    if (contact[0] === 0 && contact[1] === 0) v.bothOff += ctx.dt; else v.bothOff = 0;
+    if (v.bothOff > 0.25) { startFail(ctx, 'feetOffGround'); return; }
+    let body = false;
+    for (let i = 0; i < bodyPartList.length; i++) if (s.partContact[bodyPartList[i]!] === 1) { body = true; break; }
+    if (body) v.bodyT += ctx.dt; else v.bodyT = 0;
+    if (v.bodyT > 0.05) startFail(ctx, 'bodyContact');
+  }
+
+  /** movingStart runOutAssist: an explicit external braking force on the pelvis, horizontal and against the COM velocity, at
+   *  most runOutAssist N and never more than would stop the body this frame, for the first runOutAssistTime s of the run-out;
+   *  its impulse is summed in msS[4] (debug.assistImpulse, the runOutEnd event) and reported by a runOutAssist event when the
+   *  window closes. */
+  function msAssist(ctx: BehaviourContext): void {
+    const t0 = msS[2]!, tw = params.runOutAssistTime;
+    if (t0 > tw) return;
+    if (t0 + ctx.dt > tw) ctx.emit('runOutAssist', { impulse: msS[4]!, cap: params.runOutAssist, time: tw });
+    if (v.speed < 1e-3) return;
+    const f = Math.min(params.runOutAssist, M * v.speed / ctx.dt);
+    msF[0] = -f * vel[0]! / v.speed; msF[1] = 0; msF[2] = -f * vel[2]! / v.speed;
+    ctx.out.assists.addForce(pelvis, msF);
+    msS[4] = msS[4]! + f * ctx.dt;
+  }
+
+  /** movingStart: run-out bookkeeping each frame (before the give-up tests): its end, and the re-arming of the ordinary tests
+   *  from the measured state (step counters and running tests restart from here). */
+  function msUpdate(ctx: BehaviourContext): void {
+    msS[2] = msS[2]! + ctx.dt;
+    const down = (contact[0] === 1 && stance[0] === 1) || (contact[1] === 1 && stance[1] === 1);
+    msS[3] = v.speed < BALANCE_B_TUNING.msVOff && down ? msS[3]! + ctx.dt : 0;
+    if (msS[3]! < BALANCE_B_TUNING.msEndT) return;
+    msA = false;
+    v.recoverySteps = 0; v.staggerT = 0; v.resRun = 0; v.mgRun = 0; v.resPrev = 0; v.mgPrev = v.marginNow; v.ncLanded = false;
+    ctx.emit('runOutEnd', { steps: v.totalSteps - msS[5]!, distance: hypot2(com[0]! - msS[0]!, com[2]! - msS[1]!), time: msS[2]!, assistImpulse: msS[4]! });
   }
 
   // ---- mode logic --------------------------------------------------------------------
@@ -2747,6 +2831,11 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       lx = amp * vel[0]! / v.speed; lz = amp * vel[2]! / v.speed;
     }
     const T = BALANCE_B_TUNING;
+    // movingStart: during the run-out the trunk leans back against the motion (msLean, full at msLeanV)
+    if (msA && v.speed > 0.05) {
+      const amp = -T.msLean * Math.min(1, v.speed / T.msLeanV);
+      lx = amp * vel[0]! / v.speed; lz = amp * vel[2]! / v.speed;
+    }
     if (T.efLean > 0 && v.efSus > 0) {
       // under a sustained push lean into it (the stagger lean toward the velocity would give way to it)
       const g = T.efLean / (M * G), su = v.efSus;
@@ -3034,6 +3123,15 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       const cx = 2 * crossV[0]! - 0.5 * (swingStart[0]! + swingTarget[0]!), cz = 2 * crossV[1]! - 0.5 * (swingStart[2]! + swingTarget[2]!);
       const a = (1 - hs) * (1 - hs), b = 2 * hs * (1 - hs), c = hs * hs;
       x = a * swingStart[0]! + b * cx + c * swingTarget[0]!; z = a * swingStart[2]! + b * cz + c * swingTarget[2]!;
+    } else if (msSw[0] === 1 && v.swingHold === 0) {
+      // movingStart: cubic Hermite from the lift-off point and velocity to the target at rest, over [0, msTravB] of the swing
+      // (a foot already moving fast at lift-off is not first held back: there is no lift-first delay for it)
+      const T = BALANCE_B_TUNING, v0 = hypot2(msSw[1]!, msSw[2]!);
+      const a0 = v0 > T.msV0 ? 0 : T.swingTravelA, D = Math.max(0.05, (T.msTravB - a0) * v.swingDur);
+      const u = Math.min(Math.max((Math.min(Math.max(s, 0), 1) - a0) / (T.msTravB - a0), 0), 1);
+      const u2 = u * u, u3 = u2 * u, h10 = (u3 - 2 * u2 + u) * D * (v0 > T.msV0 ? 1 : 0), h01 = 3 * u2 - 2 * u3;
+      x = swingStart[0]! + (swingTarget[0]! - swingStart[0]!) * h01 + msSw[1]! * h10;
+      z = swingStart[2]! + (swingTarget[2]! - swingStart[2]!) * h01 + msSw[2]! * h10;
     } else {
       x = swingStart[0]! + (swingTarget[0]! - swingStart[0]!) * hs;
       z = swingStart[2]! + (swingTarget[2]! - swingStart[2]!) * hs;
@@ -3051,6 +3149,16 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       }
     }
     let y = swingStart[1]! + (swingTarget[1]! - swingStart[1]!) * vs + v.swingHeight * bump;
+    if (msSw[0] === 1 && v.swingHold === 0 && s < 1 && BALANCE_B_TUNING.msGate > 0) {
+      // movingStart: the foot comes down only as it arrives: past its time peak it stays up until the measured foot has covered
+      // msGate of the way to the target (a lagging foot is not put down short, behind the body)
+      const dx = swingTarget[0]! - swingStart[0]!, dz = swingTarget[2]! - swingStart[2]!, dd = dx * dx + dz * dz;
+      if (dd > 1e-4) {
+        const p = ((footPos[3 * sw]! - swingStart[0]!) * dx + (footPos[3 * sw + 2]! - swingStart[2]!) * dz) / dd;
+        const g = 1 - smooth01((p - BALANCE_B_TUNING.msGate) / (1 - BALANCE_B_TUNING.msGate));
+        if (g > bump) y += v.swingHeight * (g - bump);
+      }
+    }
     if (profN > 0 && v.swingHold === 0 && !v.air && s < 1) {
       let g = profileAt(hs);
       if (BALANCE_B_TUNING.profSole > 0) {
@@ -3371,10 +3479,19 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   function writeArms(ctx: BehaviourContext): void {
     const out = ctx.out;
     const t = params.armTone;
+    // movingStart: toward the run-out arms while the run-out lasts (msS[6], 0.25 s in and out)
+    const ma = msS[6]!;
     for (let i = 0; i < armJoints.length; i++) {
       const j = armJoints[i]!;
       const o = 4 * j;
       out.pose[o] = relaxed[o]!; out.pose[o + 1] = relaxed[o + 1]!; out.pose[o + 2] = relaxed[o + 2]!; out.pose[o + 3] = relaxed[o + 3]!;
+      if (ma > 0) {
+        let x = relaxed[o]! + (runOutArms[o]! - relaxed[o]!) * ma, y = relaxed[o + 1]! + (runOutArms[o + 1]! - relaxed[o + 1]!) * ma;
+        let z = relaxed[o + 2]! + (runOutArms[o + 2]! - relaxed[o + 2]!) * ma, w = relaxed[o + 3]! + (runOutArms[o + 3]! - relaxed[o + 3]!) * ma;
+        const n = 1 / Math.sqrt(x * x + y * y + z * z + w * w);
+        x *= n; y *= n; z *= n; w *= n;
+        out.pose[o] = x; out.pose[o + 1] = y; out.pose[o + 2] = z; out.pose[o + 3] = w;
+      }
       out.poseWeight[j] = 1;
       out.tone[j] = t;
       out.toneWeight[j] = 1;
@@ -3394,7 +3511,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       const g = ik[k]!;
       const hip = g.hipJoint, knee = g.kneeJoint, ankle = g.ankleJoint;
       if (swingNow) {
-        const tone = Math.min(Math.max(params.swingStiffness * sc * (0.6 + 0.4 * v.legDecay), 0), TONE_MAX);
+        // (movingStart: a run-out swing is msStiff times stiffer)
+        const tone = Math.min(Math.max(params.swingStiffness * sc * (0.6 + 0.4 * v.legDecay) * (msSw[0] === 1 ? T.msStiff : 1), 0), TONE_MAX);
         const s = v.swingT / (v.swingDur + v.swingHold);
         const z = T.swingZeta + (T.landZeta - T.swingZeta) * smooth01((s - 0.7) / 0.25);
         // lift-off: the light shank answers the knee faster than the thigh answers the hip, so the foot kicks back
@@ -3507,8 +3625,10 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       v.heading = ctx.sensors.heading;
       v.mode = MODE_STAND;
       // warmStart: a foot in the air at the start counts as knocked off (replanted on the first frame)
-      warmA = params.warmStart;
+      warmA = params.warmStart || params.movingStart;
       warmFirst = false; hdT = NaN; fatig = 0; fatK = 1;
+      msA = params.movingStart && v.speed > BALANCE_B_TUNING.msVOn;
+      msS[0] = com[0]!; msS[1] = com[2]!; msS[2] = 0; msS[3] = 0; msS[4] = 0; msS[5] = 0; msS[6] = 0;
       if (warmA) for (let k = 0; k < 2; k++) if (touching[k] === 0) { touchOff[k] = 2; warmFirst = true; }
       noiseX = new SmoothNoise(ctx.rng.fork(1), 0.25, params.swayAmplitude);
       noiseZ = new SmoothNoise(ctx.rng.fork(2), 0.2, params.swayAmplitude * 1.3);
@@ -3566,6 +3686,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       if (liftRel) { liftRelT += ctx.dt; if (v.mode !== MODE_SWING || liftRelT >= BALANCE_B_TUNING.liftRelT) lowerLift(); }
       countAir();
       for (let k = 0; k < 2; k++) if (contact[k] === 1) stRamp[k] = Math.min(1, stRamp[k]! + ctx.dt / BALANCE_B_TUNING.stanceRamp);
+      if (msA && v.mode !== MODE_FAIL) msUpdate(ctx);
+      if (msA || msS[6]! > 0) msS[6] = msA ? Math.min(BALANCE_B_TUNING.msArms, msS[6]! + ctx.dt / 0.25) : Math.max(0, msS[6]! - ctx.dt / 0.25);
       if (v.mode !== MODE_FAIL) checkGiveUp(ctx);
       if (v.mode === MODE_STAND) standLogic(ctx);
       else if (v.mode === MODE_SHIFT) shiftLogic(ctx);
@@ -3580,6 +3702,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         writeTones(ctx);
         feedForward(ctx);
         writeArms(ctx);
+        if (msA && params.runOutAssist > 0) msAssist(ctx);
         lastPose.set(ctx.out.pose);
         lastTone.set(ctx.out.tone);
       } else {

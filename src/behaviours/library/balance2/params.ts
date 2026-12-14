@@ -156,6 +156,30 @@ export const BALANCE_B_PARAMS = {
     default: false,
     doc: 'Start on a body that is already moving (handed over by a walking layer mid-stride or when disturbed): no settling window after the start, and a foot that is in the air at the start is stepped down at once (a recovery step planned on the first frame). Read at the start.',
   },
+  movingStart: {
+    default: false,
+    doc: 'Run-out from a moving start (read at the start; implies warmStart): a body handed over at speed (walking or running, any direction, mid-stride) is brought to a stop by a sequence of long, quick steps in the direction of travel, alternating feet, the first by the leg that is in the air, with the trunk leaning back against the motion and the arms out. While the run-out lasts the give-up tests that assume a planted flat foot (foot roll, capture point out of reach, not capturable, step count) are replaced by the run-out budgets below; once the body is slower than about 0.9 m/s with a foot down they are re-armed from the measured state, the ordinary recovery takes over and a runOutEnd event reports the run-out (steps, distance, time, assistImpulse). Only acts when the body moves faster than about 1.3 m/s at the start.',
+  },
+  runOutSteps: {
+    default: 7, min: 1, max: 20,
+    doc: 'movingStart: give up (balanceLost reason runOutBudget) when the run-out takes more steps than this.',
+  },
+  runOutDistance: {
+    default: 4, min: 0.5, max: 10, unit: 'm',
+    doc: 'movingStart: give up (balanceLost reason runOutBudget) when the centre of mass has travelled further than this since the start without the run-out ending.',
+  },
+  runOutTilt: {
+    default: 40, min: 15, max: 80, unit: 'deg',
+    doc: 'movingStart: lean abort: during the run-out give up (balanceLost reason tooMuchLean) when the trunk leans further than this from vertical (giveUpTilt applies again after it).',
+  },
+  runOutAssist: {
+    default: 0, min: 0, max: 400, unit: 'N',
+    doc: 'movingStart: cap of an explicit EXTERNAL braking force on the pelvis during the first runOutAssistTime seconds of a run-out (0 = none, the default: the run-out is then made by the legs alone). Horizontal, against the centre-of-mass velocity, at most this magnitude, never more than would stop the body; it goes through the assist buffer (recorded like every assist), its impulse (N s) is reported by a runOutAssist event when its window closes and in the runOutEnd event. Not a muscle force: an aid for hosts that accept it.',
+  },
+  runOutAssistTime: {
+    default: 0.5, min: 0, max: 2, unit: 's',
+    doc: 'movingStart: how long runOutAssist may act after the start of a run-out.',
+  },
   headingLive: {
     default: false,
     doc: 'Take the facing from the heading param instead of the feet (rate-limited to 90 deg/s): standing, closing and recovery steps use that facing. Off: the facing set at the start, then following the feet while undisturbed.',
