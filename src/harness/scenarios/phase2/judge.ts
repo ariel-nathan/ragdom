@@ -389,44 +389,69 @@ export function impulseBounds(rec: Recording, part: string, J: number, base: num
   return out;
 }
 
+/** One push as recorded in `meta.pushes` (JSON): start and end time (s; end > start for a sustained push), struck part, total impulse (N·s). */
+export interface RecordedPush { readonly t0: number; readonly t1: number; readonly part: string; readonly J: number }
+
 /**
- * Peak part speed of character 0, relative to the limit `base`: the recorded `maxPartSpeed` track outside the impulse window, and inside it
- * (first push .. last push + SANITY.impulseWindow) every body is held to its `impulseBounds` (from pose differences). Returns a speed (m/s)
- * directly comparable with `base`: a body's speed is scaled by base / its bound.
+ * Every push of the run. New recordings carry `meta.pushes` (a JSON string, one entry per push); older ones only the strongest push in
+ * `J` / `part` with `tFirst` / `tLast`, which is read as one push spanning that time (the previous behaviour).
+ */
+export function recordedPushes(rec: Recording): RecordedPush[] {
+  const raw = rec.meta?.pushes;
+  if (typeof raw === 'string') {
+    try {
+      const list = JSON.parse(raw) as { t: number; end?: number; part: string; J: number }[];
+      return list.map((p) => ({ t0: p.t, t1: p.end ?? p.t, part: p.part, J: p.J }));
+    } catch {
+      /* fall through to the single-push reading */
+    }
+  }
+  const part = typeof rec.meta?.part === 'string' ? rec.meta.part : '';
+  return [{ t0: metaNum(rec, 'tFirst', 0), t1: metaNum(rec, 'tLast', 0), part, J: metaNum(rec, 'J', 0) }];
+}
+
+/**
+ * Peak part speed of character 0, relative to the limit `base`: the recorded `maxPartSpeed` track, except that each push excuses ITS OWN struck
+ * body and chain (`impulseBounds` for that push's part and J): the struck body from the push to its end + SANITY.impulseWindow, the bodies jointed
+ * to it for SANITY.whipWindow after its start and after its end. Inside those windows the per-body pose speeds are judged against the bounds
+ * (scaled by base / bound); everywhere else the raw maximum. A push whose struck body is too heavy to be flung (spine, pelvis, thigh ...) excuses
+ * nothing. Returns a speed (m/s) directly comparable with `base`.
  */
 export function peakPartSpeed(rec: Recording, base: number): number {
   const n = rec.steps;
   const dt = rec.dt;
   // NOT aligned: an impulse applied before step i is already in the velocities the sensors read at the start of step i, so the spike sits at the
-  // impulse's own index (the push window below is in those indices), unlike position-derived quantities.
+  // impulse's own index (the push windows below are in those indices), unlike position-derived quantities.
   const track = rec.tracks.maxPartSpeed;
-  const J = metaNum(rec, 'J', 0);
-  const part = typeof rec.meta?.part === 'string' ? rec.meta.part : '';
-  const bounds = impulseBounds(rec, part, J, base);
-  // A struck body too heavy for the impulse to raise its bound (spine, pelvis, thigh ...) excuses nothing: the raw recorded maximum is judged for
-  // the whole run, as before. Only a struck limb end (a light body that the impulse really can fling) opens the window and its distal chain.
-  if (!((bounds.get(findPart(rec, part)) ?? base) > base) || rec.poses.length === 0) return maxOf(track);
-  const w0 = Math.max(1, Math.round(metaNum(rec, 'tFirst', 0) / dt));
-  const w1 = Math.min(n - 1, Math.round((metaNum(rec, 'tLast', 0) + SANITY.impulseWindow) / dt));
-  let peak = Number.NEGATIVE_INFINITY;
-  for (let i = 0; i < n; i++) if ((i < w0 || i > w1) && track[i]! > peak) peak = track[i]!;
-  const struck = findPart(rec, part);
-  const wLast = Math.max(1, Math.round(metaNum(rec, 'tLast', 0) / dt));
   const whipFrames = Math.round(SANITY.whipWindow / dt);
-  for (let i = w0; i <= w1; i++) {
+  const pushes = recordedPushes(rec)
+    .map((p) => {
+      const bounds = impulseBounds(rec, p.part, p.J, base);
+      const struck = findPart(rec, p.part);
+      return { bounds, struck, w0: Math.max(1, Math.round(p.t0 / dt)), w1: Math.min(n - 1, Math.round((p.t1 + SANITY.impulseWindow) / dt)), e0: Math.max(1, Math.round(p.t0 / dt)), e1: Math.max(1, Math.round(p.t1 / dt)) };
+    })
+    .filter((p) => (p.bounds.get(p.struck) ?? base) > base);
+  if (pushes.length === 0 || rec.poses.length === 0) return maxOf(track);
+  let peak = Number.NEGATIVE_INFINITY;
+  for (let i = 0; i < n; i++) if (!pushes.some((p) => i >= p.w0 && i <= p.w1) && track[i]! > peak) peak = track[i]!;
+  for (let i = 1; i < n; i++) {
+    const active = pushes.filter((p) => i >= p.w0 && i <= p.w1);
+    if (active.length === 0) continue;
     if (track[i]! <= base) {
       peak = Math.max(peak, track[i]!);
       continue;
     }
-    // the bodies jointed to the struck one only get their raised bound while the whip travels: SANITY.whipWindow after the first and the last push
-    const whip = (i >= w0 && i <= w0 + whipFrames) || (i >= wLast && i <= wLast + whipFrames);
-    for (const [k0, bound0] of bounds) {
-      const bound = k0 === struck || whip ? bound0 : base;
-      const k = k0;
+    for (let k = 0; k < rec.bodies.length; k++) {
+      const bd = rec.bodies[k]!;
+      if (bd.role !== 'character' || bd.character !== 0) continue;
+      let bound = base;
+      for (const p of active) {
+        const whip = (i >= p.e0 && i <= p.e0 + whipFrames) || (i >= p.e1 && i <= p.e1 + whipFrames);
+        if (k === p.struck || whip) bound = Math.max(bound, p.bounds.get(k) ?? base);
+      }
       const a = pos(rec, k, i);
       const b = pos(rec, k, i - 1);
-      const v = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) / dt;
-      peak = Math.max(peak, (v * base) / bound);
+      peak = Math.max(peak, (Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) / dt * base) / bound);
     }
   }
   return peak;

@@ -104,7 +104,9 @@ function make(spec: Spec): AfterStepScenario {
   if (spec.terrain) TERRAIN_OF.set(spec.name, spec.terrain);
   const tFirst = spec.pushes.length ? Math.min(...spec.pushes.map((p) => p.t)) : 0;
   const tLast = spec.pushes.length ? Math.max(...spec.pushes.map((p) => p.t + (p.sustain ?? 0))) : 0;
-  const meta: Meta = { ...spec.meta, sensorLagStd: SENSOR_LAG, sensorLagExtra: SENSOR_LAG, tFirst, tLast, J: spec.impulse ?? 0, part: spec.part ?? '', heading: spec.heading ?? 0 };
+  // every push (start, end, part, impulse) for the judge's impulse-aware speed bounds; J / part stay as the strongest one for older readers
+  const pushList = JSON.stringify(spec.pushes.map((p) => ({ t: p.t, end: p.t + (p.sustain ?? 0), part: p.part, J: Math.hypot(p.impulse[0], p.impulse[1], p.impulse[2]) * (p.sustain ? Math.round(p.sustain / FIXED_DT) : 1) })));
+  const meta: Meta = { ...spec.meta, pushes: pushList, sensorLagStd: SENSOR_LAG, sensorLagExtra: SENSOR_LAG, tFirst, tLast, J: spec.impulse ?? 0, part: spec.part ?? '', heading: spec.heading ?? 0 };
   return {
     name: spec.name,
     description: spec.description,
