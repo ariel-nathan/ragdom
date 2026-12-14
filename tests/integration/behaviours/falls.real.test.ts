@@ -10,6 +10,7 @@ import { armsCounterbalance } from '../../../src/behaviours/library/armsCounterb
 import { breathe } from '../../../src/behaviours/library/breathe.js';
 import { flinch } from '../../../src/behaviours/library/flinch.js';
 import { relax } from '../../../src/behaviours/library/relax.js';
+import { InjuryDirector } from '../../../src/behaviours/library/injury/index.js';
 import { PRIORITY } from '../../../src/behaviours/types.js';
 import { flatTerrain } from '../../../src/harness/scenarios/terrain.js';
 import { holdSpawnPose, spawnOnTerrain } from '../../../src/harness/scenarios/terrainSpawn.js';
@@ -141,4 +142,29 @@ describe('bodyFall entry points (real world)', () => {
     for (let j = 0; j < c.rig.jointCount; j++) expect(c.control.tone[j]! * c.control.toneScale[j]!).toBe(0);
     w.dispose();
   });
+
+  it('bleed-out through the injury director to unconscious: the fall releases (no tone) and the body sleeps within 6 s, through death', async () => {
+    // the phase 4 bleed-thigh case (femoral, damage 0.5, timeScale 16, pressure off): unconscious at ~22 s, dead at ~27 s
+    const w = await createWorld({ seed: 1 });
+    const c = spawnOnTerrain(w, flatTerrain(w), { heading: 0 });
+    c.behaviours.start(bodyBalanceB);
+    holdSpawnPose(c);
+    const d = new InjuryDirector(c, { config: { timeScale: 16, pressureFactor: 0 } });
+    let kU = -1, maxTone = 0, dead = false;
+    for (let k = 0; k < 60 * 32; k++) {
+      if (k === 60) d.applyHit({ part: 'thigh_l', direction: [0, 0, -1], impulse: 12, kind: 'bullet', damage: 0.5 });
+      w.step(); d.update();
+      if (kU < 0 && (d.stage === 'unconscious' || d.stage === 'dead')) kU = k;
+      if (kU >= 0 && k >= kU + 6) for (let j = 0; j < c.rig.jointCount; j++) maxTone = Math.max(maxTone, c.control.tone[j]! * c.control.toneScale[j]!);
+      if (d.stage === 'dead') dead = true;
+    }
+    expect(kU).toBeGreaterThan(0);
+    expect(kU).toBeLessThan(60 * 25);
+    expect(dead).toBe(true);
+    expect(maxTone).toBe(0);
+    let v = 0;
+    for (let p = 0; p < c.rig.partCount; p++) for (let q = 7; q < 13; q++) v = Math.max(v, Math.abs(c.sensors.states[p * 13 + q]!));
+    expect(v).toBe(0);
+    d.dispose();
+  }, 120_000);
 });
