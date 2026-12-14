@@ -82,7 +82,7 @@ import {
   hypot2,
 } from '../core/math.js';
 import { SHAPE_BOX, SHAPE_CAPSULE, SHAPE_SPHERE, inertiaDiag, shapeParams, soleParams } from './shapes.js';
-import { chestBodiesOf, chestPointInto } from '../rig/variants.js';
+import { chestPointInto } from '../rig/variants.js';
 
 /** Hoisted config constant (a namespace access in the step path can allocate under some transforms). */
 const LYING_MAX_INCLINE = C.LYING_MAX_INCLINE;
@@ -316,18 +316,15 @@ export const createSensorSystem: (rig: RigInfo) => CompleteSensorSystem = (rig: 
   for (let s = 0; s < 2; s++) thighIdx[s] = kneeIdx[s] !== footIdx[s] ? (rig.partParent[kneeIdx[s]!] ?? -1) : -1;
   const kq = new Float64Array(12);
   const handIdx = new Int32Array([rig.handL, rig.handR]);
-  /** Prediction parts: 0 head, 1 chest, 2 pelvis; on the spine4 variant 3 = the bottom half of today's chest body (the
-   * chest's time to impact is the earlier of its two halves, as for today's single body). */
-  const chestB = chestBodiesOf(rig);
-  const predIdx = new Int32Array(chestB.length === 2 ? [rig.head, rig.chest, rig.pelvis, chestB[0]!] : [rig.head, rig.chest, rig.pelvis]);
-  const NPRED = predIdx.length;
+  /** Prediction parts: 0 head, 1 chest, 2 pelvis. */
+  const predIdx = new Int32Array([rig.head, rig.chest, rig.pelvis]);
   /** Today's chest point (position, velocity): the chest body's own on today's rig, the halves' centre on the spine4 variant. */
   const chestPt = new Float64Array(6);
   /** Per prediction part: last vertical velocity and smoothed downward acceleration (m/s², g until measured). */
-  const predPrevVy = new Float64Array(NPRED);
-  const predAccDown = new Float64Array(NPRED);
+  const predPrevVy = new Float64Array(3);
+  const predAccDown = new Float64Array(3);
   /** Per prediction part: the downward acceleration the last prediction used (m/s²). */
-  const predAcc = new Float64Array(NPRED);
+  const predAcc = new Float64Array(3);
   const ttiAccAlpha = C.TTI_ACC_SMOOTHING;
   const ttiAccFloor = C.TTI_SUPPORTED_ACC_MIN * GRAVITY;
   const cosFootContactTilt = Math.cos(C.FOOT_CONTACT_MAX_TILT);
@@ -378,7 +375,7 @@ export const createSensorSystem: (rig: RigInfo) => CompleteSensorSystem = (rig: 
   const footProbeVelOk = new Uint8Array(2);
   const footProbePoint = new Float64Array(6);
   const comProbeVel = new Float64Array(3);
-  const predGround = new Float64Array(NPRED);
+  const predGround = new Float64Array(3);
   const pt2 = new Float64Array(2);
 
   // ---- per-step flags (integers / booleans only) ------------------------------
@@ -1181,7 +1178,7 @@ export const createSensorSystem: (rig: RigInfo) => CompleteSensorSystem = (rig: 
     const tti = frame.timeToImpact;
     // Airborne counts as falling only in (measured) free fall, or before any acceleration is known.
     const falling = frame.airborne && (!accInit || frame.comAcc[1]! < -C.TTI_FREEFALL_MIN_DOWN_ACC * g);
-    for (let k = 0; k < NPRED; k++) {
+    for (let k = 0; k < 3; k++) {
       const p = predIdx[k]!;
       const o = p * STATE_STRIDE;
       const vy = st[o + 8]!;
@@ -1203,9 +1200,7 @@ export const createSensorSystem: (rig: RigInfo) => CompleteSensorSystem = (rig: 
         t = d <= 0 ? 0 : (vy + Math.sqrt(vy * vy + 2 * a * d)) / a;
         if (!(t <= C.TTI_HORIZON)) t = Infinity;
       }
-      // spine4 variant: k = 3 is the bottom half of today's chest body, whose time to impact counts for the chest too
-      if (k < 3) tti[k] = t;
-      else if (t < tti[1]!) tti[1] = t;
+      tti[k] = t;
     }
     // today's chest point (the chest body's own centre on today's rig; the centre of its two halves on the spine4 variant)
     chestPointInto(rig, st, chestPt, 0);
