@@ -55,6 +55,27 @@ describe('phase 3 judge', () => {
     expect(a.postureStable).toBe(true);
   });
 
+  it('a staged descent judges time to rest from its touchdown and bounds the whole descent', () => {
+    // call at step 10, pelvis down at step 400, every part still from step 500: 8.2 s from the call, 1.67 s from touchdown
+    const events = [...fallAt(10, 'descend'), { step: 200, type: 'descentStage', source: 'bodyFall', data: { stage: 'crouch' } }];
+    const tracks = { comHeight: () => 0.2, maxPartSpeed: (i: number) => (i < 500 ? 0.5 : 0.01) };
+    const rec = makeRecording({ steps: 700, dt: DT, events, tracks, extra: { pelvisForce: (i) => (i >= 400 ? 300 : 0) }, posture: () => 'supine' });
+    const a = analyseFall(rec);
+    expect(a.stagedDescent).toBe(true);
+    expect(a.timeToRest).toBeCloseTo(490 * DT, 9);
+    expect(a.timeToRestFromTouchdown).toBeCloseTo(100 * DT, 9);
+    const names = fallChecks(rec, a).map((c) => [c.name, c.pass] as const);
+    expect(names.some(([n]) => n === 'time to rest (all parts < 0.1 m/s)')).toBe(false);
+    expect(names.find(([n]) => n.startsWith('time to rest after touchdown'))?.[1]).toBe(true);
+    expect(names.find(([n]) => n.startsWith('staged descent duration'))?.[1]).toBe(true);
+    // an unstaged fall keeps the fallStart rule
+    const plain = makeRecording({ steps: 700, dt: DT, events: fallAt(10), tracks, posture: () => 'supine' });
+    const b = analyseFall(plain);
+    expect(b.stagedDescent).toBe(false);
+    expect(Number.isNaN(b.timeToRestFromTouchdown)).toBe(true);
+    expect(fallChecks(plain, b).find((c) => c.name === 'time to rest (all parts < 0.1 m/s)')?.pass).toBe(false);
+  });
+
   it('report helpers parse names and group push directions', () => {
     expect(parseName('p3-push150-045@limp')).toEqual({ family: 'push150', variant: '045', mode: 'limp' });
     expect(directionGroup('push150', '045')).toBe('push-forward');

@@ -88,6 +88,12 @@ export interface LocomotionDebug {
   readonly assistF: Float64Array;
   readonly assistT: Float64Array;
   assistFrac: number;
+  /** Pelvis-height correction removed by ffPendulumCap this step (N, signed). */
+  ffResidual: number;
+  /** Hip pose targets written this step (D_j quaternion xyzw, left then right). */
+  hipPose: Float64Array;
+  /** Hip feed-forward by source (world N·m, per leg 3 terms × xyz: stance support force, trunk attitude, gravity / swing). */
+  hipFF: Float64Array;
   assistGate: number;
   /** Feed-forward request / limit per joint before the clamp (1 = at the limit; the emit clamps above 1). */
   readonly ffRatio: Float64Array;
@@ -192,6 +198,10 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
   const swingRef = new Float64Array(3), swingCmd = new Float64Array(3), swingAcc = new Float64Array(3), sA = new Float64Array(3), sB = new Float64Array(3);
   const pelvisCmd = new Float64Array(3), pSw = new Float64Array(3);
   const wsplit = new Float64Array(2);
+  /** The split before the contact gate (the trunk torque may keep it while a stance foot rolls off its contact). */
+  const wsplitPhase = new Float64Array(2);
+  /** Hip pose targets written last step (xyzw per leg), for swingHipRate. */
+  const hipPrev = new Float64Array(8); let hipPrevOk = false;
   const nrm = new Float64Array(3), fwd = new Float64Array(3), mat = new Float64Array(9), footQ = new Float64Array(4), kneeDir = new Float64Array(3);
   const rayO: [number, number, number] = [0, 0, 0];
   const rayD: [number, number, number] = [0, -1, 0];
@@ -207,7 +217,7 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
   const nom = new Float64Array(2), xiRef = new Float64Array(2), copCmd = new Float64Array(2), tmp2 = new Float64Array(2);
   const debug: LocomotionDebug = {
     phase: 0, swingSide: -1, swingS: 0, gait: 0, stridePhase: 0, vCmd, heading: 0, turnRate: 0, xi, target, shortfall: 0, standing: false,
-    steps: 0, swingTime: 0, dsTime: 0, ffClamp: 1, predXi: new Float64Array(2), omega: 0, h: 0, xiRef, copCmd, swingRef: new Float64Array(3), swingRefVel: new Float64Array(3), assistF: new Float64Array(3), assistT: new Float64Array(3), assistFrac: 0, assistGate: 0, ffRatio: new Float64Array(rig.jointCount),
+    steps: 0, swingTime: 0, dsTime: 0, ffClamp: 1, predXi: new Float64Array(2), omega: 0, h: 0, xiRef, copCmd, swingRef: new Float64Array(3), swingRefVel: new Float64Array(3), assistF: new Float64Array(3), assistT: new Float64Array(3), assistFrac: 0, assistGate: 0, ffResidual: 0, hipPose: new Float64Array(8), hipFF: new Float64Array(18), ffRatio: new Float64Array(rig.jointCount),
   };
 
   // ---- helpers -------------------------------------------------------------------------------------------
@@ -491,7 +501,7 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
         // deliberate first foot (params.firstFoot 0 left / 1 right), else the trailing foot, else the left
         v.sw = params.firstFoot >= 0 ? (params.firstFoot > 0.5 ? 1 : 0) : dl < -0.03 ? 0 : dl > 0.03 ? 1 : 0;
       }
-      if (v.t >= v.dsDur && (load[v.sw]! < 0.35 || v.t >= v.dsDur + 0.25)) beginSwing(ctx);
+      if (v.t >= v.dsDur && (load[v.sw]! < 0.35 || v.t >= v.dsDur + params.dsHoldMax)) beginSwing(ctx);
       return;
     }
     if (v.phase === PHASE_SWING) {
@@ -626,6 +636,28 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
       }
     }
     for (let i = 0; i < 6; i++) out.poseWeight[legJ[i]!] = 1;
+    // swingHipRate: the swing hip's target turns at most this fast (deg/s) from the last written one (no jumps at
+    // lift-off or from a replanned foothold); the stance hip is written as solved
+    const rate = params.swingHipRate * Math.PI / 180 * ctx.dt;
+    for (let k = 0; k < 2; k++) {
+      const o = 4 * ik[k]!.hipJoint, p = 4 * k;
+      if (rate > 0 && hipPrevOk && v.phase === PHASE_SWING && k === v.sw) {
+        let ax = out.pose[o]!, ay = out.pose[o + 1]!, az = out.pose[o + 2]!, aw = out.pose[o + 3]!;
+        const bx = hipPrev[p]!, by = hipPrev[p + 1]!, bz = hipPrev[p + 2]!, bw = hipPrev[p + 3]!;
+        let d = ax * bx + ay * by + az * bz + aw * bw;
+        if (d < 0) { ax = -ax; ay = -ay; az = -az; aw = -aw; d = -d; }
+        const ang = 2 * Math.acos(Math.min(1, d));
+        if (ang > rate) { // nlerp by the allowed fraction
+          const u = rate / ang;
+          let x = bx + (ax - bx) * u, y = by + (ay - by) * u, z = bz + (az - bz) * u, w = bw + (aw - bw) * u;
+          const n = 1 / Math.sqrt(x * x + y * y + z * z + w * w); x *= n; y *= n; z *= n; w *= n;
+          out.pose[o] = x; out.pose[o + 1] = y; out.pose[o + 2] = z; out.pose[o + 3] = w;
+        }
+      }
+      for (let i = 0; i < 4; i++) hipPrev[p + i] = out.pose[o + i]!;
+    }
+    hipPrevOk = true;
+    for (let k = 0; k < 2; k++) { const o = 4 * ik[k]!.hipJoint; for (let i = 0; i < 4; i++) debug.hipPose[4 * k + i] = out.pose[o + i]!; }
   }
 
   function writeTones(ctx: BehaviourContext): void {
@@ -728,13 +760,26 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
       dsOff[0] = eF * fx; dsOff[1] = eF * fz;
       if (v.standT > 0 || v.standingSent) { wl = 0.5; wr = 0.5; dsOff[0] = 0; dsOff[1] = 0; }
     }
+    wsplitPhase[0] = wl; wsplitPhase[1] = wr;
     if (contact[0] === 0) wl = 0;
     if (contact[1] === 0) wr = 0;
     wsplit[0] = wl; wsplit[1] = wr;
   }
 
+  /** Debug: the hip feed-forward added since the previous snapshot, as term `term` (0 stance, 1 trunk, 2 rest). */
+  function hipSnap(term: number): void {
+    const h = debug.hipFF, J = tq.joint;
+    for (let k = 0; k < 2; k++) {
+      const j = 3 * ik[k]!.hipJoint, o = 9 * k + 3 * term;
+      let px = 0, py = 0, pz = 0;
+      for (let t = 0; t < term; t++) { px += h[9 * k + 3 * t]!; py += h[9 * k + 3 * t + 1]!; pz += h[9 * k + 3 * t + 2]!; }
+      h[o] = J[j]! - px; h[o + 1] = J[j + 1]! - py; h[o + 2] = J[j + 2]! - pz;
+    }
+  }
+
   function feedForward(ctx: BehaviourContext): void {
     tq.clear();
+    debug.hipFF.fill(0);
     const ff = params.feedForward;
     if (!(ff > 0)) return;
     const h = Math.max(0.3, com[1]! - v.groundY);
@@ -742,7 +787,26 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
     const ws = wl + wr;
     if (ws > 1e-3) {
       const mg = M * G * ff;
-      const fyT = mg + ff * (12000 * Math.min(Math.max(pelvisCmd[1]! - P[1]!, -0.05), 0.05) - 1500 * pelVel[1]!);
+      let hT = pelvisCmd[1]!, vyT = 0;
+      if (params.ffHeightMode > 0.5 && !(v.standT > 0 || v.standingSent) && !v.firstStep) {
+        // inverted-pendulum arc of the pelvis over the supporting foot: z = sqrt(Lp² − d²), ż = −d·ḋ / z
+        const kf = 1 - v.sw; // single support: the stance foot; double: the leading foot
+        const dx = P[0]! - planted[3 * kf]!, dz = P[2]! - planted[3 * kf + 2]!, d = Math.sqrt(dx * dx + dz * dz);
+        const Lp = standPelvisH - gp.pelvisDrop, z = Math.sqrt(Math.max(Lp * Lp - d * d, 0.64 * Lp * Lp));
+        hT = planted[3 * kf + 1]! + z;
+        vyT = d > 1e-4 ? -(dx * pelVel[0]! + dz * pelVel[2]!) / z : 0;
+      }
+      let dF = ff * params.ffHeightGain * (12000 * Math.min(Math.max(hT - P[1]!, -0.05), 0.05) - 1500 * (pelVel[1]! - vyT));
+      const spC = Math.sqrt(vCmd[0]! * vCmd[0]! + vCmd[1]! * vCmd[1]!);
+      const fast = !(v.standT > 0 || v.standingSent) && spC > params.ffFastSpeed;
+      debug.ffResidual = 0;
+      if (fast && params.ffPendulumCap > 0) {
+        const vh = Math.sqrt(vel[0]! * vel[0]! + vel[2]! * vel[2]!), cap = params.ffPendulumCap * M * ff * vh * vh / Math.max(0.5, standPelvisH);
+        const c = dF > cap ? cap : dF < -cap ? -cap : dF;
+        debug.ffResidual = dF - c; dF = c;
+      }
+      const fyT = mg + dF;
+      const axial = fast && params.ffDsAxial > 0.5 && v.phase === PHASE_DOUBLE && !v.firstStep;
       // pressure point: the sole centres, moved against the speed error (ankle strategy: a centre of pressure behind
       // the COM accelerates it), within the sole
       // (fore-aft only: the speed error along the heading; lateral balance is the foot placement's job)
@@ -765,16 +829,31 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
           const bx = footPos[3 * k]! + hx * footHZ * SOLE_USE, bz = footPos[3 * k + 2]! + hz2 * footHZ * SOLE_USE;
           px = px + (bx - px) * u; pz = pz + (bz - pz) * u;
         }
-        const fy = w * fyT;
-        const fx = fy * (com[0]! - px) / h, fz = fy * (com[2]! - pz) / h;
-        tq.arg[0] = px; tq.arg[1] = com[1]! - h; tq.arg[2] = pz; tq.arg[3] = fx; tq.arg[4] = fy; tq.arg[5] = fz;
+        let fy = w * fyT, fx = fy * (com[0]! - px) / h, fz = fy * (com[2]! - pz) / h, py = com[1]! - h;
+        if (axial) {
+          if (k === v.sw) { // trailing: along the leg from the ball of the foot to the hip, vertical part w·m·g
+            const hy = Math.sin(plantedYaw[k]!), hz3 = Math.cos(plantedYaw[k]!);
+            px = footPos[3 * k]! + hy * footHZ * SOLE_USE; pz = footPos[3 * k + 2]! + hz3 * footHZ * SOLE_USE; py = footPos[3 * k + 1]!;
+            const jp = kin.jointPos, hj = 3 * ik[k]!.hipJoint;
+            const lx = jp[hj]! - px, ly = Math.max(0.2, jp[hj + 1]! - py), lz = jp[hj + 2]! - pz;
+            fy = w * mg; fx = fy * lx / ly; fz = fy * lz / ly;
+          } else { // leading: its share of m·g plus the whole height correction
+            fy = w * mg + dF; fx = fy * (com[0]! - px) / h; fz = fy * (com[2]! - pz) / h;
+          }
+        }
+        tq.arg[0] = px; tq.arg[1] = py; tq.arg[2] = pz; tq.arg[3] = fx; tq.arg[4] = fy; tq.arg[5] = fz;
         tq.addForceArg(kin, stanceChain[k]!, -1);
       }
     }
+    hipSnap(0);
     // trunk attitude (SIMBICON-style, in the world frame): a torque on the pelvis toward the commanded orientation,
     // reacted by the stance thigh(s) in proportion to their load: the stance hip holds the trunk upright however the
     // leg under it is inclined
-    if (ws > 1e-3) {
+    // trunkNoContact: the stance hip keeps holding the trunk while its foot is off contact (rolling onto the toe late
+    // in stance, a bounce): the weights come from the phase, not the contact
+    const keep = params.trunkNoContact > 0.5 && v.phase !== PHASE_LOST;
+    const tl = keep ? wsplitPhase[0]! : wl, tr = keep ? wsplitPhase[1]! : wr, tw = tl + tr;
+    if (tw > 1e-3) {
       // rotation vector of Qdes·conj(Q) (world)
       const ax = Qdes[0]!, ay = Qdes[1]!, az = Qdes[2]!, aw = Qdes[3]!;
       const bx = -Q[0]!, by = -Q[1]!, bz = -Q[2]!, bw = Q[3]!;
@@ -783,14 +862,15 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
       const sg = ew < 0 ? -2 : 2;
       ex *= sg; ey *= sg; ez *= sg;
       const po = pelvis * S, st = ctx.sensors.states;
-      const kp = TORSO_KP * ff, kd = TORSO_KD * ff;
+      const kp = TORSO_KP * ff * params.ffTrunkGain, kd = TORSO_KD * ff * params.ffTrunkGain;
       const tx = kp * ex - kd * st[po + 10]!, ty = 0.5 * (kp * ey - kd * st[po + 11]!), tz = kp * ez - kd * st[po + 12]!;
       for (let k = 0; k < 2; k++) {
-        const w = (k === 0 ? wl : wr) / ws;
+        const w = (k === 0 ? tl : tr) / tw;
         if (w < 1e-3) continue;
         tq.add(ik[k]!.hipJoint, -w * tx, -w * ty, -w * tz);
       }
     }
+    hipSnap(1);
     tq.gravityScale = ff; tq.addGravityS(kin, lumbar);
     tq.gravityScale = ff; tq.addGravityS(kin, thoracic);
     tq.gravityScale = ff; tq.addGravityS(kin, neck);
@@ -805,6 +885,7 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
       tq.arg[3] = m * swingAcc[0]!; tq.arg[4] = m * swingAcc[1]!; tq.arg[5] = m * swingAcc[2]!;
       tq.addForceArg(kin, swingChain[k]!, 1);
     }
+    hipSnap(2);
     const str = 0.4 + 0.6 * params.strength;
     for (let j = 0; j < J; j++) {
       const ts = Math.max(0, ctx.below.torqueScale[j]!);

@@ -32,6 +32,15 @@ interface SkinSource {
   dispose(): void;
 }
 
+/** A body-local point on the drawn skin, found for the body-local physics point `phys` (see SkinLayer.skinPoint). */
+interface SurfaceHit {
+  readonly phys: THREE.Vector3;
+  readonly skin: THREE.Vector3;
+}
+
+/** How far past the physics surface the drawn skin is searched for (m). */
+const SKIN_REACH = 0.12;
+
 interface CharacterSkin {
   readonly character: number;
   readonly bodyOfPart: Int32Array;
@@ -138,6 +147,15 @@ export class SkinLayer implements ViewLayer {
   private readonly identity = new THREE.Matrix4();
   /** Last frame seen (the recording player only sends frames on seek): re-applied after a rebuild. */
   private lastFrame: Float32Array | undefined;
+  /** skinPoint cache (key → body-local points), cleared on every rebuild (style or body list change). */
+  private readonly surface = new Map<string, SurfaceHit>();
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly hits: THREE.Intersection[] = [];
+  private readonly tq = new THREE.Quaternion();
+  private readonly tp = new THREE.Vector3();
+  private readonly tl = new THREE.Vector3();
+  private readonly ta = new THREE.Vector3();
+  private readonly td = new THREE.Vector3();
   /** Mean milliseconds spent in update() over the last frames (pose mapping + bone copies). */
   updateMs = 0;
 
@@ -185,6 +203,7 @@ export class SkinLayer implements ViewLayer {
 
   private rebuild(): void {
     this.clear();
+    this.surface.clear();
     this.warmKey.visible = this.style === 'ivory';
     this.warmFill.visible = this.style === 'ivory';
     const src = this.source();
@@ -242,6 +261,82 @@ export class SkinLayer implements ViewLayer {
       const w = c.fit.boneWorld;
       for (let i = 0; i < c.bones.length; i++) c.bones[i]!.matrixWorld.fromArray(w, i * 16);
     }
+  }
+
+  /** Body index of a character's rig part, while that character is drawn as a skin (else -1). */
+  bodyOf(character: number, part: number): number {
+    const c = this.chars.find((x) => x.character === character);
+    return c ? (c.bodyOfPart[part] ?? -1) : -1;
+  }
+
+  /**
+   * Put a point of a body (world `p`, e.g. a wound on the physics shape) on the drawn skin of the shown style: a ray
+   * from the shape's axis (a capsule's local Y segment, a box's long axis, a sphere's centre) outward through the point, to where
+   * it leaves the skin nearest the point. Writes the world point to `out`; false when no skin is drawn for that body
+   * (shapes style) or the frame is missing, `out` untouched. The result is kept per `key` in the body's frame and
+   * found again only when the body-local point moves (> 1 mm) or the style changes: one raycast per wound, not per frame.
+   */
+  skinPoint(key: string, body: number, p: ArrayLike<number>, out: Float64Array): boolean {
+    const f = this.lastFrame;
+    const c = this.chars.find((x) => body <= x.maxBody && Array.prototype.includes.call(x.bodyOfPart, body));
+    if (!f || !c || f.length < (body + 1) * 7) return false;
+    const o = body * 7;
+    const q = this.tq.set(f[o + 3]!, f[o + 4]!, f[o + 5]!, f[o + 6]!);
+    const l = this.tl.set(p[0]! - f[o]!, p[1]! - f[o + 1]!, p[2]! - f[o + 2]!).applyQuaternion(q.clone().invert());
+    let hit = this.surface.get(key);
+    if (!hit || hit.phys.distanceToSquared(l) > 1e-6) {
+      hit = { phys: l.clone(), skin: this.castToSkin(c, body, l, q, f, o) };
+      this.surface.set(key, hit);
+    }
+    this.tp.copy(hit.skin).applyQuaternion(q);
+    out[0] = this.tp.x + f[o]!; out[1] = this.tp.y + f[o + 1]!; out[2] = this.tp.z + f[o + 2]!;
+    return true;
+  }
+
+  /** The body-local skin point for body-local physics point `l` (or `l` itself when no ray finds the skin). */
+  private castToSkin(c: CharacterSkin, body: number, l: THREE.Vector3, q: THREE.Quaternion, f: Float32Array, o: number): THREE.Vector3 {
+    const shape = this.bodies.find((b) => b.id === body)?.shape;
+    const a = new THREE.Vector3();
+    if (shape?.kind === 'capsule') a.y = Math.max(-shape.halfHeight, Math.min(shape.halfHeight, l.y));
+    else if (shape?.kind === 'box') {
+      // the box's long axis: Y (torso pieces), unless another extent is far longer (a foot: Z)
+      const h = shape.halfExtents;
+      const k = h[2] > 2.5 * h[1] && h[2] >= h[0] ? 2 : h[0] > 2.5 * h[1] && h[0] > h[2] ? 0 : 1;
+      a.setComponent(k, Math.max(-h[k], Math.min(h[k], l.getComponent(k))));
+    }
+    let hit = this.castFrom(c, a, l, q, f, o);
+    // past the end of the drawn piece (a toe beyond the drawn foot): from the body's centre instead
+    if (!hit && a.lengthSq() > 0) hit = this.castFrom(c, a.set(0, 0, 0), l, q, f, o);
+    return hit ?? l.clone();
+  }
+
+  /** Ray from body-local `a` through `l`: where it leaves the skin (a face turned along the ray) nearest `l`, or null. */
+  private castFrom(c: CharacterSkin, a: THREE.Vector3, l: THREE.Vector3, q: THREE.Quaternion, f: Float32Array, o: number): THREE.Vector3 | null {
+    const d = this.td.subVectors(l, a);
+    const r = d.length();
+    if (r < 1e-4) return null;
+    d.divideScalar(r);
+    // into world (the skins' meshes sit at the origin with identity transforms)
+    const origin = this.ta.copy(a).applyQuaternion(q).add(this.tp.set(f[o]!, f[o + 1]!, f[o + 2]!));
+    const dir = d.clone().applyQuaternion(q);
+    this.raycaster.set(origin, dir);
+    this.raycaster.near = 0;
+    this.raycaster.far = r + SKIN_REACH;
+    this.hits.length = 0;
+    for (const m of c.meshes) {
+      m.computeBoundingSphere(); // the posed (skinned) bounds: the cached one is from another pose
+      const mats = Array.isArray(m.material) ? m.material : [m.material];
+      const sides = mats.map((x) => x.side);
+      for (const x of mats) x.side = THREE.DoubleSide; // the ray starts inside the body
+      try { m.raycast(this.raycaster, this.hits); } finally { mats.forEach((x, i) => { x.side = sides[i]!; }); }
+    }
+    let best = -1, bestErr = Infinity;
+    for (const h of this.hits) {
+      if (!h.face || h.face.normal.dot(dir) <= 0) continue;
+      const err = Math.abs(h.distance - r);
+      if (err < bestErr) { bestErr = err; best = h.distance; }
+    }
+    return best < 0 ? null : a.clone().addScaledVector(d, best);
   }
 
   /** Character count currently drawn as skins. */

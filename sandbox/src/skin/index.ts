@@ -23,8 +23,16 @@ function bindSelect(sel: HTMLSelectElement, layer: SkinLayer): void {
   (sel as HTMLSelectElement & { refill?: () => void }).refill = fill;
 }
 
+const installed = new WeakMap<View, SkinLayer>();
+
+/** The skin layer installed on a View, if any (the wound dots sit on its drawn surface). */
+export function skinLayerOf(view: View): SkinLayer | undefined {
+  return installed.get(view);
+}
+
 export function installBodySkins(view: View): SkinLayer {
   const layer = new SkinLayer(view.scene);
+  installed.set(view, layer);
   view.addLayer(layer);
   const selects = ['sel-body', 'rp-body'].map((id) => document.getElementById(id)).filter((e): e is HTMLSelectElement => e instanceof HTMLSelectElement);
   for (const s of selects) bindSelect(s, layer);

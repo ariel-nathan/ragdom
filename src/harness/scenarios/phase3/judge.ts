@@ -43,6 +43,10 @@ export interface FallAnalysis {
   readonly limitViolationDeg: number;
   /** Seconds from t0 until every part stays below FALL.restSpeed to the end; Infinity when never. */
   readonly timeToRest: number;
+  /** A staged (controlled) descent: the recording has descentStage events. Its time to rest is judged from the touchdown. */
+  readonly stagedDescent: boolean;
+  /** Staged descent: time from the first pelvis / knee / trunk contact until every part stays below restSpeed, s (NaN otherwise). */
+  readonly timeToRestFromTouchdown: number;
   readonly residualSpeed: number;
   readonly finalPosture: string;
   /** Lying class from the chest axes ('' when not lying by that rule); used by the lying check alongside the sensor posture. */
@@ -182,6 +186,9 @@ export function analyseFall(rec: Recording, heightAt: (x: number, z: number) => 
   let last = -1;
   for (let i = N - 1; i >= i0; i--) if (mps[i]! > FALL.restSpeed) { last = i; break; }
   const timeToRest = !fell ? Number.NaN : last < 0 ? 0 : last >= N - 1 ? Infinity : (last + 1 - i0) * dt;
+  const stagedDescent = rec.events.some((e) => e.type === 'descentStage');
+  const iTouch = [iPelvis, iKnee, iTrunk].filter((i) => i >= 0).reduce((m, i) => Math.min(m, i), Infinity);
+  const timeToRestFromTouchdown = !fell || !stagedDescent ? Number.NaN : !Number.isFinite(iTouch) || last >= N - 1 ? Infinity : last < 0 ? 0 : Math.max(0, (last + 1 - iTouch) * dt);
   const rw = Math.max(1, Math.round(FALL.restWindow / dt));
   const r0 = Math.max(i0, N - rw);
   const residual = maxIn(mps, r0, N);
@@ -222,6 +229,8 @@ export function analyseFall(rec: Recording, heightAt: (x: number, z: number) => 
     elbowAtLoad: elbow,
     limitViolationDeg: maxIn(rec.tracks.maxLimitViolationDeg, i0, N),
     timeToRest,
+    stagedDescent,
+    timeToRestFromTouchdown,
     residualSpeed: residual,
     finalPosture: fp,
     chestLying,
@@ -251,7 +260,12 @@ export function fallChecks(_rec: Recording, a: FallAnalysis): Check[] {
     expectAtMost(`head impact impulse (max over ${FALL.impulseWindow} s)`, a.headImpulse, FALL.headImpulse, 'N·s'),
     expectTrue(`hands/knees/pelvis took load (>= ${FALL.loadN} N) before head and trunk touched`, a.protectedFirst),
     expectAtMost('peak joint-limit violation during the fall', a.limitViolationDeg, FALL.limitViolationDeg, 'deg'),
-    expectAtMost('time to rest (all parts < 0.1 m/s)', a.timeToRest, FALL.timeToRest, 's'),
+    ...(a.stagedDescent
+      ? [
+          expectAtMost('time to rest after touchdown (staged descent: from the first pelvis/knee/trunk contact)', a.timeToRestFromTouchdown, FALL.timeToRest, 's'),
+          expectAtMost('staged descent duration (call to rest)', a.timeToRest, FALL.descentDuration, 's'),
+        ]
+      : [expectAtMost('time to rest (all parts < 0.1 m/s)', a.timeToRest, FALL.timeToRest, 's')]),
     expectAtMost('residual motion (max part speed, last 1 s)', a.residualSpeed, FALL.residualSpeed, 'm/s'),
     expectTrue(`final posture lying (${a.finalPosture}${a.chestLying && !(LYING as readonly string[]).includes(a.finalPosture) ? `, chest axes: ${a.chestLying}` : ''})`, (LYING as readonly string[]).includes(a.finalPosture) || a.chestLying !== ''),
     expectTrue('final posture stable over the last 1 s', a.postureStable),
