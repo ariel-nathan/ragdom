@@ -147,6 +147,8 @@ export const BALANCE_B_TUNING = {
   splitSettle: 0,
   // splitToeShare: share of the weight the reference puts on a commanded foot standing on its toes
   splitToeShare: 0.15,
+  // splitToeSink: added to splitToeShare per unit of applied sink (a deep split loads the rear toe)
+  splitToeSink: 0,
   // slideLoad > 0: in double support a planted foot sliding faster than slideV m/s keeps at least slideLoad of the load (an unloaded
   // foot has no friction: on a slope it slides downhill and the reference chases it)
   slideLoad: 0.15, slideV: 0.15,
@@ -901,7 +903,9 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       const swingNow = v.mode === MODE_SWING && v.swingSide === k;
       const T = BALANCE_B_TUNING;
       const dragged = T.trailSup > 0 && load[k]! < T.trailSupLoad && footVel[3 * k]! ** 2 + footVel[3 * k + 2]! ** 2 > T.trailSupV * T.trailSupV;
-      if (contact[k] === 1 && !swingNow && ftilt[k]! < 0.6 && !dragged) { if (a < 0) a = k; else b = k; }
+      // (splitFoot: the toe-standing foot is tilted on purpose; it counts while not tilted much past its heel-up pitch)
+      const tMax = k === cmdFoot && splitHold ? Math.max(0.6, hrTh[k]! + 0.35) : 0.6;
+      if (contact[k] === 1 && !swingNow && ftilt[k]! < tMax && !dragged) { if (a < 0) a = k; else b = k; }
     }
     if (a < 0) { polyN = 0; realN = 0; return; }
     polyN = hullOfRects(rect[a]!, b >= 0 ? rect[b]! : null, poly, hullScratch, hullUsed);
@@ -960,7 +964,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       x += planted[3 * k]! - footFwd[2 * k]! * ankleBack; z += planted[3 * k + 2]! - footFwd[2 * k + 1]! * ankleBack; n++;
     }
     // (the toe strip carries splitToeShare of the weight, the flat foot the rest)
-    if (tn > 0) { if (n > 0) { const w = BALANCE_B_TUNING.splitToeShare; x = x * (1 - w) + tx * w; z = z * (1 - w) + tz * w; } else { x = tx; z = tz; } n = 1; }
+    if (tn > 0) { if (n > 0) { const w = Math.min(0.6, BALANCE_B_TUNING.splitToeShare + BALANCE_B_TUNING.splitToeSink * sinkA); x = x * (1 - w) + tx * w; z = z * (1 - w) + tz * w; } else { x = tx; z = tz; } n = 1; }
     if (n === 0) { xiRef[0] = com[0]!; xiRef[1] = com[2]!; return; }
     xiRef[0] = x / n + hfx() * (params.comForward + BALANCE_B_TUNING.sinkFwd * sinkA);
     xiRef[1] = z / n + hfz() * (params.comForward + BALANCE_B_TUNING.sinkFwd * sinkA);
@@ -2925,7 +2929,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     const T = BALANCE_B_TUNING;
     // (splitFoot: the commanded foot's heel is held up at cmdToe while the split is held, then comes down at hrRate)
     const cmdK = k === cmdFoot;
-    if (!(T.heelRise > 0 || cmdK) || stance[k] !== 1 || contact[k] !== 1) return;
+    if (!(T.heelRise > 0 || cmdK) || stance[k] !== 1 || (contact[k] !== 1 && !(cmdK && splitHold))) return;
     // foot forward axis in the sole plane
     const dn = fwd[0]! * nrm[0]! + fwd[1]! * nrm[1]! + fwd[2]! * nrm[2]!;
     let fx = fwd[0]! - nrm[0]! * dn, fy = fwd[1]! - nrm[1]! * dn, fz = fwd[2]! - nrm[2]! * dn;
@@ -3021,7 +3025,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         } else {
           stanceSolve(k, pelvisCmd, Qs, ctx.dt, out.pose);
         }
-        if (stance[k] !== 1 || contact[k] !== 1) { hrTh[k] = 0; hrW[k] = 0; }
+        // (splitFoot: the toe-standing foot keeps its heel up through a contact flicker)
+        if ((stance[k] !== 1 || contact[k] !== 1) && !(k === cmdFoot && splitHold && stance[k] === 1)) { hrTh[k] = 0; hrW[k] = 0; }
       } else if (BALANCE_B_TUNING.hopPose > 0 && hopActive()) {
         // hopThrust: the pushing leg holds its sole and straightens (the swing rise starts after the thrust)
         hrTh[k] = 0; hrW[k] = 0;
