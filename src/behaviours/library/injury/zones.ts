@@ -1,0 +1,117 @@
+/**
+ * Body zones of the injury model: which zone a hit on a part (and where on it) falls in, and per zone the
+ * physiology (bleed rate, clotting, pain, stun, instant-kill threshold) and which functions it impairs.
+ *
+ * Numbers are plausible orders of magnitude, not medicine (sources summarised in injury/README section of
+ * index.ts): a femoral or carotid bleed is lethal within minutes unless compressed; distal limb wounds bleed
+ * slowly and clot; head hits stun and can knock out; heart / brain / high-neck hits can kill outright.
+ */
+
+export type HitKind = 'bullet' | 'blunt' | 'blade' | 'blast';
+export const HIT_KINDS: readonly HitKind[] = ['bullet', 'blunt', 'blade', 'blast'];
+
+export type Zone =
+  | 'head' | 'neck' | 'chest' | 'upperBack' | 'abdomen' | 'lowerBack' | 'pelvis' | 'buttock'
+  | 'shoulder' | 'upperArm' | 'forearm' | 'hand' | 'thigh' | 'knee' | 'shin' | 'foot';
+export const ZONES: readonly Zone[] = [
+  'head', 'neck', 'chest', 'upperBack', 'abdomen', 'lowerBack', 'pelvis', 'buttock',
+  'shoulder', 'upperArm', 'forearm', 'hand', 'thigh', 'knee', 'shin', 'foot',
+];
+
+/** Limb index used by capability arrays: 0 left arm, 1 right arm, 2 left leg, 3 right leg. */
+export const LIMB_ARM_L = 0, LIMB_ARM_R = 1, LIMB_LEG_L = 2, LIMB_LEG_R = 3;
+
+export interface ZoneSpec {
+  /** Bleed rate (litres / s) of a severity-1 bullet wound, before clotting and pressure. */
+  readonly bleed: number;
+  /** Clotting time constant (s): the bleed decays toward 0 with this tau; Infinity = does not clot (arterial / internal). */
+  readonly clotTau: number;
+  /** Pain added by a severity-1 wound (0..1 scale, decays to a floor). */
+  readonly pain: number;
+  /** Stun (consciousness loss, recovers) per unit severity × kind stun factor. */
+  readonly stun: number;
+  /** Severity at or above which a bullet / blade / blast wound kills outright (Infinity = never). */
+  readonly lethal: number;
+  /** Severity at or above which the stun is a knockout (Infinity = never). */
+  readonly knockout: number;
+  /** Which limb loses capability (-1 none; for midline zones the side decides nothing). */
+  readonly limb: 'arm' | 'leg' | null;
+  /** Capability lost by that limb per unit severity (capability = 1 − k·severity, floored at 0). */
+  readonly impair: number;
+  /** Midline torso zone (side from the hit point) vs a limb zone (side from the part). */
+  readonly reach: boolean;
+}
+
+export const ZONE_SPECS: Readonly<Record<Zone, ZoneSpec>> = Object.freeze({
+  head: { bleed: 0.004, clotTau: 90, pain: 0.6, stun: 1.2, lethal: 0.75, knockout: 0.35, limb: null, impair: 0, reach: true },
+  neck: { bleed: 0.025, clotTau: Infinity, pain: 0.7, stun: 0.4, lethal: 0.85, knockout: Infinity, limb: null, impair: 0, reach: true },
+  chest: { bleed: 0.012, clotTau: Infinity, pain: 0.7, stun: 0.15, lethal: 0.9, knockout: Infinity, limb: null, impair: 0, reach: true },
+  upperBack: { bleed: 0.010, clotTau: Infinity, pain: 0.6, stun: 0.1, lethal: 0.95, knockout: Infinity, limb: null, impair: 0, reach: true },
+  abdomen: { bleed: 0.010, clotTau: Infinity, pain: 0.9, stun: 0.1, lethal: Infinity, knockout: Infinity, limb: null, impair: 0, reach: true },
+  lowerBack: { bleed: 0.008, clotTau: Infinity, pain: 0.8, stun: 0.1, lethal: Infinity, knockout: Infinity, limb: 'leg', impair: 0.3, reach: true },
+  pelvis: { bleed: 0.010, clotTau: Infinity, pain: 0.8, stun: 0.05, lethal: Infinity, knockout: Infinity, limb: 'leg', impair: 0.6, reach: true },
+  buttock: { bleed: 0.005, clotTau: 120, pain: 0.5, stun: 0, lethal: Infinity, knockout: Infinity, limb: 'leg', impair: 0.4, reach: true },
+  shoulder: { bleed: 0.007, clotTau: 150, pain: 0.6, stun: 0.05, lethal: Infinity, knockout: Infinity, limb: 'arm', impair: 1.2, reach: true },
+  upperArm: { bleed: 0.006, clotTau: 120, pain: 0.5, stun: 0, lethal: Infinity, knockout: Infinity, limb: 'arm', impair: 1.4, reach: true },
+  forearm: { bleed: 0.003, clotTau: 60, pain: 0.4, stun: 0, lethal: Infinity, knockout: Infinity, limb: 'arm', impair: 1.2, reach: true },
+  hand: { bleed: 0.0015, clotTau: 40, pain: 0.5, stun: 0, lethal: Infinity, knockout: Infinity, limb: 'arm', impair: 1.6, reach: true },
+  thigh: { bleed: 0.012, clotTau: Infinity, pain: 0.6, stun: 0, lethal: Infinity, knockout: Infinity, limb: 'leg', impair: 1.0, reach: true },
+  knee: { bleed: 0.004, clotTau: 90, pain: 0.8, stun: 0, lethal: Infinity, knockout: Infinity, limb: 'leg', impair: 1.6, reach: true },
+  shin: { bleed: 0.004, clotTau: 60, pain: 0.5, stun: 0, lethal: Infinity, knockout: Infinity, limb: 'leg', impair: 1.0, reach: true },
+  foot: { bleed: 0.0015, clotTau: 40, pain: 0.5, stun: 0, lethal: Infinity, knockout: Infinity, limb: 'leg', impair: 0.9, reach: true },
+});
+
+export interface KindSpec {
+  /** Impulse (N·s) that maps to severity 1 when the host gives no `damage`. */
+  readonly refImpulse: number;
+  /** Multiplier on the zone bleed rate. */
+  readonly bleed: number;
+  /** Multiplier on the zone stun. */
+  readonly stun: number;
+  /** Can this kind kill outright (penetrating)? */
+  readonly penetrating: boolean;
+  /** Multiplier on the physical reaction intensity (a blast throws, a blade barely pushes). */
+  readonly reaction: number;
+}
+
+export const KIND_SPECS: Readonly<Record<HitKind, KindSpec>> = Object.freeze({
+  bullet: { refImpulse: 30, bleed: 1, stun: 0.6, penetrating: true, reaction: 1 },
+  blunt: { refImpulse: 80, bleed: 0.08, stun: 1.4, penetrating: false, reaction: 1.1 },
+  blade: { refImpulse: 20, bleed: 1.4, stun: 0.2, penetrating: true, reaction: 0.5 },
+  blast: { refImpulse: 120, bleed: 0.8, stun: 1.5, penetrating: true, reaction: 1.4 },
+});
+
+/**
+ * Zone of a hit on `partName` at `local` (point in the part's rest axes, from its centre of mass: X left, Y up,
+ * Z forward) and its side (+1 left, -1 right, 0 midline).
+ */
+export function zoneOf(partName: string, local: ArrayLike<number>): { zone: Zone; side: number } {
+  const suffix = partName.endsWith('_l') ? 1 : partName.endsWith('_r') ? -1 : 0;
+  const base = suffix !== 0 ? partName.slice(0, -2) : partName;
+  const x = local[0]!, y = local[1]!, z = local[2]!;
+  const mid = Math.abs(x) < 0.025 ? 0 : x > 0 ? 1 : -1;
+  switch (base) {
+    case 'head': return { zone: 'head', side: mid };
+    case 'neck': return { zone: 'neck', side: mid };
+    case 'spine_upper': return { zone: z < -0.02 ? 'upperBack' : 'chest', side: mid };
+    case 'spine_lower': return { zone: z < -0.02 ? 'lowerBack' : 'abdomen', side: mid };
+    case 'pelvis': return { zone: z < -0.03 ? 'buttock' : 'pelvis', side: mid };
+    case 'clavicle': return { zone: 'shoulder', side: suffix };
+    case 'upperarm': return { zone: y > 0.08 ? 'shoulder' : 'upperArm', side: suffix };
+    case 'forearm': return { zone: 'forearm', side: suffix };
+    case 'hand': return { zone: 'hand', side: suffix };
+    case 'thigh': return { zone: 'thigh', side: suffix };
+    case 'shin': return { zone: y > 0.14 ? 'knee' : 'shin', side: suffix };
+    case 'foot': return { zone: 'foot', side: suffix };
+    default: return { zone: 'chest', side: mid };
+  }
+}
+
+/** Limb index (LIMB_*) a zone on `side` impairs, or -1. Midline leg zones (pelvis, lower back) impair the side hit, or both when midline (-2). */
+export function limbOf(zone: Zone, side: number): number {
+  const l = ZONE_SPECS[zone].limb;
+  if (l === null) return -1;
+  if (side === 0) return -2;
+  if (l === 'arm') return side > 0 ? LIMB_ARM_L : LIMB_ARM_R;
+  return side > 0 ? LIMB_LEG_L : LIMB_LEG_R;
+}
