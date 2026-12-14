@@ -353,6 +353,11 @@ export const BALANCE_B_TUNING = {
   // (round 20 default dragGo 3: push 60 pass 63 -> 76 of 80, lift-offs without step event 140 -> 119 in the decide set; dragGo 1/2
   // close too early: double-push-opposite loses 20 of 20, the second push lands in the closing swing; dragSpd 0 = no limit)
   dragGo: 3, dragLoad: 0.1, dragV: 0.1, dragSpd: 0,
+  // dorsiCap (deg, 0 = off): the pelvis height target is raised until no supporting ankle needs more dorsiflexion than its limit
+  // minus dorsiCap (facing uphill on 10 deg the stance ankles sit on the 25 deg hard stop, which pins the CoP at the toes, uphill
+  // of the COM: slope-up creep). The model: shank tilt = hip-ankle line angle + the knee triangle's ankle angle, plus the slope
+  // along the foot; capped by the leg's reach (0.98 LEG).
+  dorsiCap: 0, dorsiModes: 7, dorsiSw: 1, dorsiSlope: 4, dorsiReach: 0, // (dorsiReach 1: in a swing never above the swing foot's touchdown reach height; (dorsiSlope: deg, only feet on ground rising forward by more than this; dorsiModes: bitmask of the modes it acts in, 1 << mode: STAND 1, SHIFT 2, SWING 4; dorsiSw: in a swing only up to this phase)
   closeEarly: 0.03, closeOff: 0, // (round 8, level ground only: push 30 pass 70 -> 80, push 75 7 -> 18; on slopes it cost slope-up pass) closeOff: closeOff: s off the ground (0 = off)
   // planner capturability test: longest step sequence (0 = off); see planner.ts and BalanceBDebug.notCapturable
   // capMargin (m): notCapturable only beyond this residual (push 60-75 recoveries miss by <= 1.1 m in the model, falls at
@@ -2291,6 +2296,40 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     Qdes[3] = tw * hw;
   }
 
+  /** Ankle dorsiflexion (rad) a leg needs with the hip hf ahead, hl aside and hy above the ankle on a slope sig rising forward. */
+  function dorsiNeed(hf: number, hl: number, hy: number, sig: number): number {
+    const D = Math.sqrt(hf * hf + hl * hl + hy * hy);
+    const c = (D * D + L2 * L2 - L1 * L1) / (2 * D * L2);
+    return Math.atan2(hf, hy) + Math.acos(c > 1 ? 1 : c < -1 ? -1 : c) + sig;
+  }
+
+  /** dorsiCap: the lowest pelvis height (pose target) at which no supporting ankle exceeds its dorsiflexion limit minus dorsiCap. */
+  function dorsiFloor(): number {
+    const lim = ANKLE_DORSI - BALANCE_B_TUNING.dorsiCap * Math.PI / 180;
+    let need = -Infinity, top = Infinity;
+    for (let k = 0; k < 2; k++) {
+      if (stance[k] !== 1 || contact[k] !== 1 || (v.mode === MODE_SWING && v.swingSide === k)) continue;
+      ik[k]!.hipWorld(pelvisCmd, 0, Qdes, 0, hipW, 0);
+      const fx = footFwd[2 * k]!, fz = footFwd[2 * k + 1]!;
+      const ax = planted[3 * k]! - fx * ankleBack, az = planted[3 * k + 2]! - fz * ankleBack, ay = planted[3 * k + 1]! + ankleUp;
+      const dx = hipW[0]! - ax, dz = hipW[2]! - az;
+      const hf = dx * fx + dz * fz, hl = dz * fx - dx * fz;
+      const sn = -(sNrm[3 * k]! * fx + sNrm[3 * k + 2]! * fz);
+      const sig = Math.asin(sn > 1 ? 1 : sn < -1 ? -1 : sn);
+      if (sig < BALANCE_B_TUNING.dorsiSlope * Math.PI / 180) continue;
+      const off = pelvisCmd[1]! - hipW[1]!;
+      const r = 0.98 * LEG;
+      const hiY = Math.sqrt(Math.max(0.01, r * r - hf * hf - hl * hl));
+      if (ay + hiY + off < top) top = ay + hiY + off;
+      if (dorsiNeed(hf, hl, hiY, sig) > lim) { if (ay + hiY + off > need) need = ay + hiY + off; continue; }
+      let lo = 0.3, hi = hiY;
+      if (dorsiNeed(hf, hl, lo, sig) <= lim) continue;
+      for (let it = 0; it < 14; it++) { const m = 0.5 * (lo + hi); if (dorsiNeed(hf, hl, m, sig) > lim) lo = m; else hi = m; }
+      if (ay + hi + off > need) need = ay + hi + off;
+    }
+    return need < top ? need : top;
+  }
+
   function computePelvisCmd(ctx: BehaviourContext): void {
     const dt = ctx.dt;
     // horizontal: follow the measured pelvis (balance comes from the feed-forward forces), with a
@@ -2306,7 +2345,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     computeQdes();
     const knee = (params.kneeBend * Math.PI) / 180 + 0.1 * v.desperation + 0.08 * (1 - v.weakness);
     const span = legSpan(knee);
-    let hipY = Infinity, descHip = NaN;
+    let hipY = Infinity, descHip = NaN, swReachY = Infinity;
     for (let k = 0; k < 2; k++) {
       if (stance[k] !== 1) continue;
       ik[k]!.hipWorld(pelvisCmd, 0, Qdes, 0, hipW, 0);
@@ -2323,6 +2362,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       const dh2 = (hx - swingTarget[0]!) ** 2 + (hz - swingTarget[2]!) ** 2;
       const reach = BALANCE_B_TUNING.swingReach * LEG;
       const y = swingTarget[1]! + ankleUp + Math.sqrt(Math.max(0.04, reach * reach - dh2)) + (pelvisCmd[1]! - hipW[1]!);
+      swReachY = y;
       const s = Math.min(Math.max(v.swingT / v.swingDur, 0), 1);
       const cur = hipY === Infinity ? y : hipY;
       if (y < cur) hipY = cur + (y - cur) * smooth01((s - 0.2) / 0.5);
@@ -2391,6 +2431,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     const floor = gy + standPelvisH - (v.mode === MODE_SWING && v.swingHold === 0 ? BALANCE_B_TUNING.maxDropSwing : BALANCE_B_TUNING.maxDrop) - 0.04 * v.desperation;
     if (hipY < floor) hipY = floor;
     if (descHip === descHip) hipY = Math.max(descHip, BALANCE_B_TUNING.descDrive > 0 ? floor - BALANCE_B_TUNING.descFloor : floor);
+    if (BALANCE_B_TUNING.dorsiCap > 0 && (BALANCE_B_TUNING.dorsiModes & (1 << v.mode)) !== 0
+      && (v.mode !== MODE_SWING || v.swingT < BALANCE_B_TUNING.dorsiSw * v.swingDur)) { const yd = Math.min(dorsiFloor(), BALANCE_B_TUNING.dorsiReach > 0 ? swReachY : Infinity); if (yd > hipY) hipY = yd; }
     // desired height for the feed-forward height servo (rate-limited), and the pose-target height
     let dropRate = 0.6;
     if (BALANCE_B_TUNING.hangDrop > 0 && (BALANCE_B_TUNING.hangStand !== 1 || (v.mode === MODE_STAND && !v.disturbed))) {
