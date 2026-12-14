@@ -14,6 +14,11 @@ import { InjuryDirector } from '../../../src/behaviours/library/injury/index.js'
 import { PRIORITY } from '../../../src/behaviours/types.js';
 import { flatTerrain } from '../../../src/harness/scenarios/terrain.js';
 import { holdSpawnPose, spawnOnTerrain } from '../../../src/harness/scenarios/terrainSpawn.js';
+import { runScenario, type AfterStepScenario } from '../../../src/harness/runner.js';
+import type { ScenarioContext } from '../../../src/harness/types.js';
+import { PHASE3_SCENARIOS } from '../../../src/harness/scenarios/phase3/index.js';
+import { measurePose } from '../../../src/behaviours/library/falls/fall.js';
+import { easeModes, easePose } from '../../../src/behaviours/library/falls/ease.js';
 
 describe('bodyFall entry points (real world)', () => {
   it('a second startFall on a falling character returns the running layer and only updates live params', async () => {
@@ -166,5 +171,36 @@ describe('bodyFall entry points (real world)', () => {
     for (let p = 0; p < c.rig.partCount; p++) for (let q = 7; q < 13; q++) v = Math.max(v, Math.abs(c.sensors.states[p * 13 + q]!));
     expect(v).toBe(0);
     d.dispose();
+  }, 120_000);
+
+  it('rest ease: a fall that ends with joints at their limits eases them off (restEase default) and the body still comes to rest', async () => {
+    // phase 3 push100-315 seed 6: without the ease the right elbow and both wrists end at their limits (strain probe)
+    const base = PHASE3_SCENARIOS.find((s) => s.name === 'p3-push100-315@protective') as AfterStepScenario;
+    const atLimit = async (fall: string): Promise<{ joints: string[]; endSpeed: number; restPhase: boolean }> => {
+      process.env.P3_FALL = fall;
+      let step = 0, endSpeed = 0, joints: string[] = [], restPhase = false;
+      const N = Math.round(base.duration * 60);
+      try {
+        const sc: AfterStepScenario = { ...base, onAfterStep(ctx: ScenarioContext) {
+          base.onAfterStep?.(ctx); step++;
+          const c = ctx.character, rig = c.rig;
+          if (step > N - 60) endSpeed = Math.max(endSpeed, c.sensors.maxPartSpeed);
+          if (step !== N) return;
+          const fl = c.behaviours.layers.find((l: { behaviour: string }) => l.behaviour === 'bodyFall') as { impl?: unknown } | undefined;
+          restPhase = (fl?.impl as { debug: { phase: number } } | undefined)?.debug.phase === 4;
+          const P = new Float32Array(4 * rig.jointCount), E = new Float32Array(P.length), mv = new Uint8Array(rig.jointCount);
+          measurePose(rig, c.sensors.states, P);
+          easePose(rig, easeModes(rig), Math.PI / 180, P, E, mv);
+          joints = rig.jointNames.filter((_n: string, j: number) => mv[j] === 1);
+        } };
+        await runScenario(sc, (s) => createWorld({ seed: s }), { seeds: [6] });
+      } finally { delete process.env.P3_FALL; }
+      return { joints, endSpeed, restPhase };
+    };
+    const off = await atLimit('{"restEase":0}'), on = await atLimit('{}');
+    expect(off.joints.length, off.joints.join(',')).toBeGreaterThan(0);
+    expect(on.joints, on.joints.join(',')).toEqual([]);
+    expect(on.restPhase).toBe(true);
+    expect(on.endSpeed).toBeLessThan(0.1); // the phase 3 residual-motion limit (max part speed over the last 1 s)
   }, 120_000);
 });

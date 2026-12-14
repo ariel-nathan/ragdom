@@ -19,7 +19,7 @@
  *             restDamping.
  *  4 REST     after the blend, once the sensors report restDwell s at rest: `atRest` is emitted (once) with the
  *             `describeRest` description; the layer keeps holding the relaxed pose and runs until stopped (a get-up takes over).
- *             restEase > 0 (off by default): after the hold blend the hold eases over restEaseTime to the same pose with
+ *             restEase > 0 (10 by default): after the hold blend the hold eases over restEaseTime to the same pose with
  *             every joint restEase deg off its limits (ease.ts; those joints at restEaseTone), then the measured pose is
  *             held again once still. Impaired joints stay passive (the capability blend pulls their target to the measured pose).
  * Consciousness c: every tone is passive + c·(active − passive) and the pose weight is scaled by c. Injured limbs: passive
