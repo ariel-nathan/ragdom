@@ -3,6 +3,7 @@
  * drive gains and assist forces. Owned by the core physics layer.
  */
 import type { ControlFrame } from '../behaviours/types.js';
+import type { PartContacts } from '../sensors/types.js';
 
 /**
  * Default passive joint friction (fraction of each joint's peak torque): 0.1 %, i.e. 0.22 N·m at the
@@ -36,6 +37,26 @@ export const DEFAULT_PASSIVE_FRICTION = 0.001;
  */
 export const DEFAULT_PASSIVE_DAMPING = 0.4;
 
+/**
+ * Passive end-range band (degrees): within this distance of a joint limit the end-range tissue
+ * torque acts (src/muscles/endRange.ts). Per side it is capped at half the distance from the rest pose
+ * to that limit, so limits at the rest pose (knee and elbow extension) keep only the hard stop.
+ */
+export const DEFAULT_END_RANGE_BAND_DEG = 5;
+/**
+ * Passive end-range stiffness: the spring torque at the limit, as a multiple of the joint's peak torque
+ * (quadratic in the penetration into the band, critically damped while moving into the limit, not
+ * limited by maxTorque, acting whether the motor is on or off). 0 disables it.
+ * Applied as an implicit step on the two links' own inertias, so on a light link (hand, foot) the
+ * effective stiffness is capped near I/dt² and the torque stays small; the hard limit is the backstop.
+ * A limp character (all motors off, no assist) gets only the damping of fast arrivals (> 0.3 rad/s into
+ * the limit), no static spring: any torque applied every step would keep its bodies from sleeping.
+ * Effect at 1 (vs 0): max joint-limit violation over the ten-seed B set 4.89° -> 4.29° on the previous
+ * worst run (runs above 4°: 13 -> 7; one new single-frame wrist spike of 7.5° from a hand-ground impact);
+ * a drive pushing 12° past a limit stops 0.3–0.6° inside it; limp folds unchanged.
+ */
+export const DEFAULT_END_RANGE_STIFFNESS = 1;
+
 export interface MuscleOptions {
   /**
    * Passive joint friction torque when the motor is off (tone ~ 0), as a fraction of
@@ -48,6 +69,10 @@ export interface MuscleOptions {
    * (velocity-proportional, zero at rest). Default DEFAULT_PASSIVE_DAMPING. 0 disables it.
    */
   readonly passiveDamping?: number;
+  /** End-range band in degrees. Default DEFAULT_END_RANGE_BAND_DEG. */
+  readonly endRangeBandDeg?: number;
+  /** End-range torque at the limit as a multiple of peak torque. Default DEFAULT_END_RANGE_STIFFNESS; 0 disables. */
+  readonly endRangeStiffness?: number;
   /** Effective tone below which the motor is switched off. Default 1e-3. */
   readonly minTone?: number;
 }
@@ -62,9 +87,12 @@ export interface MuscleSystem {
    *   torque   τ   = jointMaxTorque_j · max(0, torqueScale_j)
    * then applies every assist force/torque of the frame and sums their magnitudes.
    * `states` (optional, STATE_STRIDE floats per part, this step's) enables the passive damping of
-   * motor-off joints; the world always passes them.
+   * motor-off joints; the world always passes them. With `states` and `dt` it also applies the
+   * passive end-range torques (src/muscles/endRange.ts); `contacts` tells it which sides are planted.
    */
-  apply(frame: ControlFrame, states?: Float32Array): void;
+  apply(frame: ControlFrame, states?: Float32Array, contacts?: PartContacts, dt?: number): void;
+  /** Per joint, the passive end-range torque magnitude (N·m) applied in the last `apply`. */
+  readonly endRangeTorque?: Float64Array;
   /** Joint targets sent in the last `apply` (4 floats per joint, q = parent⁻¹·child). */
   readonly targets: Float32Array;
   /** Drives sent in the last `apply` (stiffness, damping, maxTorque per joint). */
