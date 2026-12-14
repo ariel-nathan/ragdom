@@ -9,7 +9,8 @@
 import type { Check } from '../../src/harness/types';
 import { formatCheck } from '../../src/harness/report';
 import type { OverlayFlags } from './overlays';
-import { TOOLS, groundWord, type CharacterState } from './words';
+import { KIND_WORDS, TOOLS, groundWord, type CharacterState, type ToolDef } from './words';
+import { HIT_KINDS, KIND_SPECS, type HitKind } from '../../src/behaviours/library/injury/index';
 
 function el<T extends HTMLElement>(id: string): T {
   const e = document.getElementById(id);
@@ -45,7 +46,11 @@ export interface UiHandlers {
   onRunScenario(name: string, seed: number): void;
   onTerrain(preset: string): void;
   onBalance(choice: string): void;
-  onTool?(id: string): void;
+  onTool?(id: ToolDef['id']): void;
+  onBandage(): void;
+  onHeal(): void;
+  onBleedTimeScale(x: number): void;
+  onFreezeInjury(on: boolean): void;
 }
 
 export interface HudData {
@@ -58,6 +63,7 @@ export interface HudData {
   timings: string;
   diagnostics: string;
   events: string;
+  injury: string;
 }
 
 /** Non-default settings named next to the state, so nobody watches a different setup by accident. */
@@ -94,7 +100,12 @@ export class Ui {
   private lastState = '';
   private lastConditions = '';
   private lastFlags = '';
-  tool = TOOLS[0]!.id;
+  tool: ToolDef['id'] = TOOLS[0]!.id;
+  /** Weapon of the Hit tool. */
+  kind: HitKind = 'bullet';
+  private readonly injuryRow = el<HTMLElement>('injury');
+  private readonly bloodFill = el<HTMLElement>('blood-fill');
+  private lastInjury = '';
 
   constructor(handlers: UiHandlers, scenarios: readonly { name: string; description: string }[], terrains: readonly string[] = [], currentTerrain = 'flat', currentBalance = 'B', openDev = false) {
     const click = (id: string, fn: () => void): void => {
@@ -116,6 +127,7 @@ export class Ui {
     const tools = el('tools');
     if (TOOLS.length > 1) {
       tools.hidden = false;
+      el('tools-sep').hidden = false;
       tools.replaceChildren(...TOOLS.map((t) => {
         const b = document.createElement('button');
         b.textContent = t.label;
@@ -125,6 +137,21 @@ export class Ui {
       }));
       this.setTool(this.tool);
     }
+    const kinds = el('kinds');
+    kinds.replaceChildren(...HIT_KINDS.map((k) => {
+      const b = document.createElement('button');
+      b.textContent = KIND_WORDS[k];
+      b.dataset.kind = k;
+      b.addEventListener('click', () => { this.setKind(k); b.blur(); });
+      return b;
+    }));
+    this.setKind(this.kind);
+    click('btn-bandage', () => handlers.onBandage());
+    click('btn-heal', () => handlers.onHeal());
+    const bleed = el<HTMLInputElement>('rng-bleed');
+    bleed.addEventListener('input', () => { el('val-bleed').textContent = bleed.value; handlers.onBleedTimeScale(Number(bleed.value)); });
+    const freeze = el<HTMLInputElement>('chk-freeze');
+    freeze.addEventListener('change', () => { handlers.onFreezeInjury(freeze.checked); freeze.blur(); });
 
     // --- corner: help and developer ---
     click('btn-help', () => this.toggleHelp());
@@ -197,6 +224,47 @@ export class Ui {
     return Math.sqrt(Math.min(1, this.clickImpulse / Number(this.maxPushRng.value)));
   }
 
+  // ---- hit strength --------------------------------------------------------------------------------------------
+
+  /**
+   * Impulse (N·s) of a hit of the current kind, scaled to the kind's reference impulse (the one that gives
+   * severity 1): a click is half of it (a serious wound), a drag goes from a tenth to one and a half times
+   * (quadratic in the drag strength t). The developer override wins.
+   */
+  hitImpulse(t: number | undefined): number {
+    const o = el<HTMLInputElement>('inp-hit-impulse').value.trim();
+    if (o !== '' && Number.isFinite(Number(o))) return Math.max(0, Number(o));
+    const ref = KIND_SPECS[this.kind].refImpulse;
+    const j = t === undefined ? 0.5 * ref : Math.max(0.1 * ref, 1.5 * ref * t * t);
+    return Math.round(j * 10) / 10;
+  }
+
+  /** Developer severity override (0..1), or undefined. */
+  get hitDamage(): number | undefined {
+    const o = el<HTMLInputElement>('inp-hit-damage').value.trim();
+    return o !== '' && Number.isFinite(Number(o)) ? Math.min(1, Math.max(0, Number(o))) : undefined;
+  }
+
+  /** Severity the module will give a hit of `impulse` with the current kind (its rule: impulse / reference, capped). */
+  severityOf(impulse: number): number {
+    return this.hitDamage ?? Math.min(1, impulse / KIND_SPECS[this.kind].refImpulse);
+  }
+
+  setKind(k: HitKind): void {
+    this.kind = k;
+    for (const b of el('kinds').querySelectorAll<HTMLButtonElement>('button')) b.classList.toggle('on', b.dataset.kind === k);
+  }
+
+  /** Blood indicator and recovery buttons: shown only once hurt. `blood` is the share of a fatal loss. */
+  setInjury(show: boolean, blood: number): void {
+    const key = show ? (Math.round(blood * 200) / 200).toFixed(3) : '-';
+    if (key === this.lastInjury) return;
+    this.lastInjury = key;
+    this.injuryRow.hidden = !show;
+    this.bloodFill.style.width = `${(100 * blood).toFixed(1)}%`;
+    this.bloodFill.className = blood >= 0.64 ? 'bad' : blood >= 0.3 ? 'warn' : '';
+  }
+
   // ---- state ----------------------------------------------------------------------------------------------------
 
   setState(state: CharacterState | undefined): void {
@@ -248,8 +316,9 @@ export class Ui {
     for (const b of this.speedBtns) b.classList.toggle('on', Number(b.dataset.speed) === scale);
   }
 
-  setTool(id: string): void {
+  setTool(id: ToolDef['id']): void {
     this.tool = id;
+    el('subbar').hidden = id !== 'hit';
     for (const b of el('tools').querySelectorAll<HTMLButtonElement>('button')) b.classList.toggle('on', b.dataset.tool === id);
     const t = TOOLS.find((x) => x.id === id);
     if (t) this.hint.textContent = t.hint;
@@ -329,6 +398,7 @@ export class Ui {
     el('hud-timings').textContent = d.timings;
     el('hud-diag').textContent = d.diagnostics;
     el('hud-events').textContent = d.events;
+    el('hud-injury').textContent = d.injury;
   }
 
   showTooltip(text: string, x: number, y: number): void {

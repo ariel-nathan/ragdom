@@ -20,7 +20,8 @@ import { TERRAIN_PRESETS } from '../../src/harness/scenarios/terrain';
 import type { TerrainPreset } from '../../src/harness/scenarios/terrain';
 import { Overlays } from './overlays';
 import { SPEEDS, Ui } from './ui';
-import { partWord, strengthWord } from './words';
+import { KIND_WORDS, TOOLS, partWord, severityWord, strengthWord } from './words';
+import { WoundMarkers } from './woundMarkers';
 import { View } from './view';
 import { ReplayApp, installDropTarget, liveUrl, loadRecording } from './replay';
 import type { LoadedRecording, ReplaySource } from './replay';
@@ -126,6 +127,10 @@ async function main(): Promise<void> {
       onSelect: (i) => { selected = i; },
       onOverlay: (f) => Object.assign(overlays.flags, f),
       onFootsteps: (on) => { markers.visible = on; },
+      onBandage: () => { if (!stopped) session.bandage(selected); },
+      onHeal: () => { if (!stopped) session.heal(selected); },
+      onBleedTimeScale: (x) => session.setBleedTimeScale(x),
+      onFreezeInjury: (on) => session.setInjuryFrozen(on),
       onRecordToggle: () => toggleRecording(),
       onRecordReplay: () => { if (lastRecording) showReplay(canvas, view, { recording: lastRecording, label: 'live session', approximatedBodies: [] }, stopLive); },
       onRecordDownload: () => { if (lastRecording) download('live-session.rec', encodeRecording(lastRecording)); },
@@ -167,6 +172,7 @@ async function main(): Promise<void> {
   const markers = new FootMarkers(view.scene);
   const strip = new StripChart(document.getElementById('strip') as HTMLCanvasElement, LIVE_SERIES);
   const push = new PushTool(view);
+  const wounds = new WoundMarkers(view.scene);
   const restored = ui.overlayChoice;
   Object.assign(overlays.flags, restored.flags);
   markers.visible = restored.steps;
@@ -214,6 +220,7 @@ async function main(): Promise<void> {
     overlays.update(undefined);
     markers.dispose();
     push.dispose();
+    wounds.dispose();
     session.dispose();
   };
 
@@ -268,9 +275,15 @@ async function main(): Promise<void> {
   const sustainedVector = (dir: THREE.Vector3): [number, number, number] => { const f = holdForceNow(); return [dir.x * f, dir.y * f, dir.z * f]; };
   /** Impulse the current aim would apply on release. */
   const impulseNow = (): number => (push.state?.dragged ? ui.dragImpulse(push.state.strength) : ui.clickImpulse);
+  /** Hit tool: impulse of the current aim (click: the kind's typical hit; drag: scaled by the drag). */
+  const hitImpulseNow = (): number => ui.hitImpulse(push.state?.dragged ? push.state.strength : undefined);
   const aimLabel = (): string => {
     const s = push.state;
     if (!s) return '';
+    if (ui.tool === 'hit') {
+      const j = hitImpulseNow();
+      return `${KIND_WORDS[ui.kind].toLowerCase()} \u00b7 ${severityWord(ui.severityOf(j))} \u00b7 ${j} N\u00b7s`;
+    }
     if (s.sustained) return `hold ${holdForceNow()} N`;
     const m = impulseNow();
     return `${strengthWord(m)} push \u00b7 ${m} N\u00b7s`;
@@ -287,9 +300,10 @@ async function main(): Promise<void> {
     view.controls.enabled = false;
     const point = new THREE.Vector3(hit.point[0], hit.point[1], hit.point[2]);
     aiming = { owner, shotPoint: [point.x, point.y, point.z] };
-    const sustained = e.shiftKey;
+    const sustained = e.shiftKey && ui.tool === 'push';
+    push.hitStyle = ui.tool === 'hit';
     push.begin(c.body, point, c.dir, e.clientX, e.clientY, sustained);
-    canvas.style.cursor = 'grabbing';
+    canvas.style.cursor = ui.tool === 'hit' ? 'crosshair' : 'grabbing';
     if (sustained) session.setSustained({ character: owner.character, part: owner.part, vector: sustainedVector(c.dir) });
     canvas.setPointerCapture(e.pointerId);
   });
@@ -300,6 +314,7 @@ async function main(): Promise<void> {
     view.controls.enabled = true;
     session.setSustained(null);
     const mag = impulseNow();
+    const hitJ = hitImpulseNow();
     const aim = push.end();
     ui.hideTooltip();
     canvas.style.cursor = '';
@@ -310,10 +325,15 @@ async function main(): Promise<void> {
     }
     const d = aim.direction;
     ui.pushed();
-    a.owner.character.applyImpulse(a.owner.part, [d.x * mag, d.y * mag, d.z * mag], a.shotPoint);
-    view.addMarker(aim.point, d, mag);
     selected = a.owner.character.id;
     ui.setSelected(selected);
+    if (ui.tool === 'hit') {
+      // The exact surface point under the pointer, travelling along the camera ray (click) or the drag.
+      session.hit(selected, a.owner.part as number, a.shotPoint, [d.x, d.y, d.z], hitJ, ui.kind, ui.hitDamage);
+      return;
+    }
+    a.owner.character.applyImpulse(a.owner.part, [d.x * mag, d.y * mag, d.z * mag], a.shotPoint);
+    view.addMarker(aim.point, d, mag);
     session.mark('shot', { character: a.owner.character.id, part: a.owner.character.rig.partNames[a.owner.part as number] ?? String(a.owner.part), magnitude: mag, aimed: aim.dragged });
   };
   canvas.addEventListener('pointerup', (e) => { if (e.button === 0) finishAim(e, false); });
@@ -342,8 +362,13 @@ async function main(): Promise<void> {
       case 'f': case 'F': view.followEnabled = !view.followEnabled; ui.setFollow(view.followEnabled); break;
       case '1': case '2': case '3': case '4': setSpeed(SPEEDS[Number(e.key) - 1]!); break;
       case '`': case '~': ui.toggleDev(); break;
-      case '?': case 'h': case 'H': ui.toggleHelp(); break;
+      case '?': ui.toggleHelp(); break;
+      case 'b': case 'B': session.bandage(selected); break;
       case 'Escape': ui.toggleHelp(false); break;
+      default: {
+        const t = TOOLS.find((x) => x.key === e.key.toLowerCase());
+        if (t) ui.setTool(t.id);
+      }
     }
   });
 
@@ -376,7 +401,9 @@ async function main(): Promise<void> {
     for (const fe of session.takeFootEvents()) markers.add(fe);
     markers.update(session.world.time);
     if (ui.devOpen) strip.draw();
-    if (push.state) push.show(ui.clickShare);
+    if (push.state) push.show(ui.tool === 'hit' ? 0.58 : ui.clickShare);
+    wounds.update(session.injuries);
+    ui.setInjury(session.injured(selected), session.bloodShare(selected));
     if (aiming && push.state?.sustained) session.setSustained({ character: aiming.owner.character, part: aiming.owner.part, vector: sustainedVector(push.state.direction) });
     // Follow the selected character's root rather than always character 0.
     view.follow();
@@ -387,7 +414,7 @@ async function main(): Promise<void> {
       const b = c && session.world.partOf(c.body) ? bodyById.get(c.body) : undefined;
       if (b) ui.showTooltip(ui.devOpen ? `${partWord(b.name)}  \u00b7  ${b.name}  \u00b7  ${b.mass.toFixed(2)} kg` : partWord(b.name), hoverX, hoverY);
       else ui.hideTooltip();
-      canvas.style.cursor = b ? 'grab' : '';
+      canvas.style.cursor = b ? (ui.tool === 'hit' ? 'crosshair' : 'grab') : '';
     }
 
     ui.setState(session.stateOf(selected));
@@ -409,6 +436,7 @@ async function main(): Promise<void> {
         timings: session.timingsText(),
         diagnostics: session.diagnosticsText(selected, now),
         events: session.eventLog.join('\n'),
+        injury: session.injuryText(selected),
       });
       behaviours.refresh();
       lastHud = now;
@@ -421,7 +449,7 @@ async function main(): Promise<void> {
   requestAnimationFrame(frameFn);
 
   // Exposed for debugging from the console.
-  (window as unknown as Record<string, unknown>).sandbox = { session, loop, view, overlays, markers, strip, push, behaviours };
+  (window as unknown as Record<string, unknown>).sandbox = { session, loop, view, overlays, markers, strip, push, behaviours, ui, wounds };
 }
 
 main().catch((err) => {

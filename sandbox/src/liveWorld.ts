@@ -16,7 +16,20 @@ import { LIMP_NUDGE, createToneController, createToneOverride, spawnStanding } f
 import { buildTerrain, type Terrain, type TerrainPreset } from '../../src/harness/scenarios/terrain';
 import type { Recording } from '../../src/harness/types';
 import type { FootEvent } from './footMarkers';
-import { characterState, type CharacterState } from './words';
+import { characterState, conditionWords, type CharacterState } from './words';
+import { InjuryDirector, type HitKind, type InjuryEvent, type Wound } from '../../src/behaviours/library/injury/index';
+import type { Vec3 } from '../../src/core/types';
+
+/** Bleed speed-up for the playground: a serious wound bleeds out in tens of seconds, not many minutes. */
+export const DEFAULT_BLEED_TIMESCALE = 10;
+
+/** Settings of the injury directors that the developer drawer can change. */
+export interface InjurySettings {
+  /** Multiplier on bleed rates of new wounds (InjuryConfig.timeScale). */
+  timeScale: number;
+  /** Physiology frozen (no bleeding, no recovery). */
+  frozen: boolean;
+}
 
 const SPACING = 1.6;
 const EVENT_LOG = 60;
@@ -88,6 +101,9 @@ export class LiveSession {
   private sustained: { character: Character; part: number | string; vector: readonly [number, number, number] } | undefined;
   /** Per character, from the balance behaviour's events: gave up (balanceLost) and time of the last step. */
   private track: { lost: boolean; lastStep: number }[] = [];
+  /** One InjuryDirector per character (recreated on reset). Unwounded, it changes nothing. */
+  injuries: InjuryDirector[] = [];
+  readonly injurySettings: InjurySettings = { timeScale: DEFAULT_BLEED_TIMESCALE, frozen: false };
 
   private constructor(readonly world: World, readonly seed: number, private readonly opts: LiveOptions) {}
 
@@ -98,6 +114,7 @@ export class LiveSession {
     for (let i = 0; i < opts.characters; i++) spawnStanding(world, { position: s.terrain.spawnAt(i * SPACING, 0) });
     s.tone.tone = opts.tone;
     s.startBase();
+    s.startInjuries();
     if (opts.pin) s.setPinned(true);
     return s;
   }
@@ -134,16 +151,24 @@ export class LiveSession {
       balanceOn: this.opts.balance,
       balanceLost: t.lost,
       sinceStep: this.world.time - t.lastStep,
+      ...(this.injuries[ci] ? { injuryStage: this.injuries[ci]!.stage } : {}),
     });
   }
 
   /**
-   * Conditions to show next to the state (e.g. 'Wounded', 'Bleeding', 'Unconscious'). Empty today:
-   * the injury behaviours (src/behaviours/library/injury/) will report them, read them here.
+   * Conditions to show next to the state, in plain words, from the character's InjuryDirector
+   * (Wounded / Weakening / Going down, Bleeding, Hand on wound, Bandaged).
    */
   conditionsOf(ci: number): string[] {
-    void ci;
-    return [];
+    const d = this.injuries[ci];
+    if (!d) return [];
+    const held = d.heldWound;
+    return conditionWords({
+      stage: d.stage,
+      bleeding: d.wounds.some((w) => w.bleeding),
+      handOnWound: held >= 0 && d.wounds.some((w) => w.id === held && w.pressure),
+      bandaged: d.wounds.length > 0 && d.wounds.every((w) => w.bandaged),
+    });
   }
 
   private startBase(): void {
@@ -155,6 +180,96 @@ export class LiveSession {
       h.setWeight(this.tone.tone === 1 ? 0 : 1);
       this.toneLayers.push(h);
     }
+  }
+
+  // ---- injuries -------------------------------------------------------------------------------------------------------
+
+  /** A fresh director per character (after the base layers, as in the phase 4 scenarios). */
+  private startInjuries(): void {
+    const st = this.injurySettings;
+    this.injuries = this.characters.map((c) => {
+      const d = new InjuryDirector(c, { config: { timeScale: st.timeScale } });
+      d.setFrozen(st.frozen);
+      return d;
+    });
+  }
+
+  /** Hit a part at a world point. Returns the wound (its severity is what the hit did). */
+  hit(ci: number, part: number, point: Vec3, direction: Vec3, impulse: number, kind: HitKind, damage?: number): Wound | undefined {
+    const d = this.injuries[ci];
+    if (!d) return undefined;
+    const w = d.applyHit({ part, point, direction, impulse, kind, ...(damage !== undefined ? { damage } : {}) });
+    this.mark('hit', { character: ci, part: w.part, zone: w.zone, kind, impulse, severity: w.severity });
+    return w;
+  }
+
+  bandage(ci: number): void { this.injuries[ci]?.bandage(); }
+
+  /** Close every wound and restore the blood (also brings the dead back; it does not stand the body up). */
+  heal(ci: number): void { this.injuries[ci]?.heal({ blood: Infinity, closeWounds: true, revive: true, pain: true }); }
+
+  setBleedTimeScale(x: number): void {
+    this.injurySettings.timeScale = x;
+    for (const d of this.injuries) d.model.config.timeScale = x; // applies to wounds inflicted from now on
+  }
+
+  setInjuryFrozen(on: boolean): void {
+    this.injurySettings.frozen = on;
+    for (const d of this.injuries) d.setFrozen(on);
+  }
+
+  /** Blood lost as a share of the fatal loss (0..1), for the one-glance indicator; 0 when unhurt. */
+  bloodShare(ci: number): number {
+    const d = this.injuries[ci];
+    if (!d) return 0;
+    return Math.min(1, d.bloodLoss / d.model.config.deathLoss);
+  }
+
+  /** Anything to show about injuries at all (wounds, lost blood, or not healthy). */
+  injured(ci: number): boolean {
+    const d = this.injuries[ci];
+    return !!d && (d.wounds.length > 0 || d.bloodLoss > 0 || d.stage !== 'healthy');
+  }
+
+  /** Raw injury numbers for the developer drawer. */
+  injuryText(ci: number): string {
+    const d = this.injuries[ci];
+    if (!d) return '';
+    const m = d.model;
+    const lines = [
+      `stage          ${d.stage}`,
+      `consciousness  ${fmt(d.consciousness)}`,
+      `strength       ${fmt(d.strength)}`,
+      `blood loss     ${(100 * d.bloodLoss).toFixed(1)} %  (${fmt(m.bleedRate * 1000)} ml/s)`,
+      `pain / stun    ${fmt(m.pain)} / ${fmt(m.stun)}`,
+      `limbs          L arm ${fmt(m.limb[0]!, 2)}  R arm ${fmt(m.limb[1]!, 2)}  L leg ${fmt(m.limb[2]!, 2)}  R leg ${fmt(m.limb[3]!, 2)}`,
+      `hand           ${d.heldWound >= 0 ? `${d.heldHand} on #${d.heldWound}` : '-'}`,
+    ];
+    for (const w of d.wounds) {
+      lines.push(`#${w.id} ${w.kind} ${w.part} (${w.zone}) sev ${fmt(w.severity, 2)}  ${fmt(w.bleedRate * 1000)} ml/s${w.pressure ? ' pressed' : ''}${w.bandaged ? ' bandaged' : ''}${w.bleeding ? '' : ' stopped'}`);
+    }
+    return lines.join('\n');
+  }
+
+  private logInjury(ci: number, e: InjuryEvent): void {
+    let d = '';
+    switch (e.type) {
+      case 'hit': d = `${e.kind} ${e.part} (${e.zone}) sev=${fmt(e.severity, 2)} J=${fmt(e.impulse)}`; break;
+      case 'wound': d = `#${e.wound.id} ${e.wound.part} bleed=${fmt(e.wound.bleedRate0 * 1000)} ml/s`; break;
+      case 'limbImpaired': d = `${e.limb} capability=${fmt(e.capability, 2)}`; break;
+      case 'bleedStart': d = `#${e.woundId} ${e.part} ${fmt(e.rate * 1000)} ml/s`; break;
+      case 'bleedStop': d = `#${e.woundId} ${e.reason}`; break;
+      case 'pressure': d = `#${e.woundId} ${e.on ? 'on' : 'off'}`; break;
+      case 'stun': d = `level=${fmt(e.level, 2)}`; break;
+      case 'knockout': d = `${fmt(e.duration)} s`; break;
+      case 'stageChanged': d = `${e.from} -> ${e.to} (blood ${(100 * e.bloodLoss).toFixed(0)} %)`; break;
+      case 'unconscious': d = e.cause; break;
+      case 'conscious': d = ''; break;
+      case 'dead': d = e.cause; break;
+    }
+    // world time, like the behaviour events (the injury model's own clock restarts with each director)
+    this.eventLog.push(`${this.world.time.toFixed(2)}s c${ci} injury: ${e.type}${d ? ' ' + d : ''}`);
+    if (this.eventLog.length > EVENT_LOG) this.eventLog.shift();
   }
 
   // ---- behaviour layers (the behaviours panel) ------------------------------------------------------------
@@ -226,6 +341,7 @@ export class LiveSession {
     this.sustained = undefined;
     this.characters.forEach((c, i) => c.reset(this.terrain.spawnAt(i * SPACING, 0), 0));
     this.startBase();
+    this.startInjuries();
     if (this.pinnedFlag) for (const c of this.characters) c.setPinned('pelvis', true);
     this.eventLog.length = 0;
     this.foot.length = 0;
@@ -249,6 +365,15 @@ export class LiveSession {
 
   /** Called after every world.step(): record, collect behaviour events. */
   afterStep(): void {
+    // InjuryDirector.update() once after every world step (before anything reads the step's results).
+    for (let i = 0; i < this.injuries.length; i++) {
+      const d = this.injuries[i]!;
+      d.update();
+      for (const e of d.events) {
+        this.logInjury(i, e);
+        if (e.type !== 'hit') this.mark(`injury:${e.type}`, { character: i });
+      }
+    }
     this.recorder?.capture();
     for (const c of this.characters) {
       const evs = c.behaviours.events;

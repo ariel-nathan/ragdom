@@ -12,6 +12,8 @@ export const AIM_SLOP_PX = 6;
 const WEAK = new THREE.Color(0xffe066);
 const STRONG = new THREE.Color(0xff4b3a);
 const HOLD = new THREE.Color(0xff7f50);
+const HIT_WEAK = new THREE.Color(0xf4f1ec);
+const HIT_STRONG = new THREE.Color(0xd0101a);
 
 export interface AimState {
   readonly bodyId: number;
@@ -32,6 +34,8 @@ function fullDragPx(): number {
 export class PushTool {
   private readonly arrow = new THREE.ArrowHelper(new THREE.Vector3(0, 0, 1), new THREE.Vector3(), 0.3, 0xffe066, 0.08, 0.05);
   state: AimState | undefined;
+  /** Hit tool: white-to-red arrow instead of the push's yellow-to-red. */
+  hitStyle = false;
   private startX = 0;
   private startY = 0;
   private readonly right = new THREE.Vector3();
@@ -82,7 +86,7 @@ export class PushTool {
     this.arrow.position.copy(s.point);
     this.arrow.setDirection(s.direction);
     this.arrow.setLength(0.12 + 0.75 * t, 0.08, 0.05);
-    this.arrow.setColor(s.sustained ? HOLD : this.colour.copy(WEAK).lerp(STRONG, t));
+    this.arrow.setColor(s.sustained ? HOLD : this.hitStyle ? this.colour.copy(HIT_WEAK).lerp(HIT_STRONG, t) : this.colour.copy(WEAK).lerp(STRONG, t));
     this.arrow.visible = true;
   }
 

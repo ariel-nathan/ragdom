@@ -53,7 +53,7 @@ button.active { background: #7a5a1c; border-color: #b98a2c; }
   z-index: 10;
   white-space: pre-wrap;
 }
-#banner:not([hidden]) ~ #replay-panel, #banner:not([hidden]) ~ #live #status { top: 64px; }
+#banner:not([hidden]) ~ #replay-panel, #banner:not([hidden]) ~ #live #topleft { top: 64px; }
 #banner[hidden],#tooltip[hidden] { display: none; }
 #banner small { display: block; font-weight: 400; opacity: 0.9; }
 
@@ -69,7 +69,7 @@ button.active { background: #7a5a1c; border-color: #b98a2c; }
 }
 
 /* ---- replay mode ---- */
-#live[hidden], #dev[hidden], #help[hidden], #tools[hidden], #replay-panel[hidden], #replay-bar[hidden], #drop-overlay[hidden] { display: none; }
+#live[hidden], #tools-sep[hidden], #injury[hidden], #subbar[hidden], #dev[hidden], #help[hidden], #tools[hidden], #replay-panel[hidden], #replay-bar[hidden], #drop-overlay[hidden] { display: none; }
 
 #replay-panel {
   position: fixed;
@@ -171,10 +171,18 @@ button.active { background: #7a5a1c; border-color: #b98a2c; }
   --accent: #e8c15a;
 }
 
-#status {
+#topleft {
   position: fixed;
   top: 14px;
   left: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: calc(100% - 200px);
+  pointer-events: none;
+}
+#status {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -195,13 +203,14 @@ button.active { background: #7a5a1c; border-color: #b98a2c; }
   font-weight: 600;
   letter-spacing: 0.01em;
 }
-.pill .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); transition: background 0.2s; }
+.pill .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
 .state-ok .dot { background: #5fd08a; }
 .state-busy .dot { background: #f2b544; }
 .state-bad .dot { background: #ff5a4e; }
 .state-down .dot { background: #9aa3b2; }
 .state-idle .dot, .state-starting .dot { background: #59616e; }
 .chip {
+  white-space: nowrap;
   padding: 3px 9px;
   border-radius: 999px;
   font-size: 12px;
@@ -288,9 +297,11 @@ body.dev-open #toolbar { left: calc(50% - 170px); }
 #toolbar .sep { width: 1px; height: 20px; background: var(--line); margin: 0 2px; }
 #toolbar label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
 .seg { display: inline-flex; border: 1px solid #424b59; border-radius: 7px; overflow: hidden; }
-#toolbar .seg button { border: 0; border-radius: 0; padding: 0 9px; background: #2a313c; color: var(--muted); }
-#toolbar .seg button + button { border-left: 1px solid #424b59; }
-#toolbar .seg button.on { background: #434c5a; color: var(--ink); }
+#subbar .seg button { height: 28px; font-size: 12.5px; }
+#toolbar .seg button, #subbar .seg button { border: 0; border-radius: 0; padding: 0 9px; background: #2a313c; color: var(--muted); }
+#toolbar .seg button + button, #subbar .seg button + button { border-left: 1px solid #424b59; }
+#toolbar .seg button.on, #subbar .seg button.on { background: #434c5a; color: var(--ink); }
+#tools button.on[data-tool="hit"] { background: #6a2a2a; color: #ffe3df; }
 #toolbar button.active { background: #5a4a1e; border-color: #a8852e; }
 
 /* Developer drawer */
@@ -348,7 +359,7 @@ body.dev-open #toolbar { left: calc(50% - 170px); }
   #toolbar .lbl { display: none; }
   #toolbar button, #toolbar select { padding: 0 9px; }
   #toolbar .seg button { padding: 0 7px; }
-  #status { max-width: calc(100% - 150px); }
+  #topleft { max-width: calc(100% - 150px); }
   .pill { font-size: 14px; }
   #hint { bottom: 64px; font-size: 12px; }
 }
@@ -358,3 +369,41 @@ body.dev-open #toolbar { left: calc(50% - 170px); }
   #dev { width: min(340px, 100%); }
   body.dev-open #corner { visibility: hidden; }
 }
+
+/* Injury: blood indicator + recovery actions (top left), weapon picker (above the toolbar) */
+#injury { display: flex; align-items: center; gap: 6px; pointer-events: auto; }
+#blood {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--glass);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+}
+#blood .bar { width: 90px; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.1); overflow: hidden; }
+#blood .bar i { display: block; height: 100%; width: 0; background: #c9a227; }
+#blood .bar i.warn { background: #e0662a; }
+#blood .bar i.bad { background: #e0201c; }
+#injury button { height: 26px; padding: 0 10px; border-radius: 999px; font-size: 12px; }
+#subbar {
+  position: fixed;
+  left: 50%;
+  bottom: 62px;
+  transform: translateX(-50%);
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--glass);
+  border: 1px solid var(--line);
+  backdrop-filter: blur(6px);
+}
+#subbar:not([hidden]) ~ #hint { bottom: 108px; }
+body.dev-open #subbar { left: calc(50% - 170px); }
+@media (max-width: 900px) { body.dev-open #subbar { left: 50%; } }
+@media (max-width: 720px) { #subbar { bottom: 56px; } #subbar:not([hidden]) ~ #hint { bottom: 98px; } }
+/* Drawer open: the toolbar shares the remaining width, so it drops its text labels. */
+body.dev-open #toolbar .lbl { display: none; }
+#dev { overflow-x: hidden; }
+#dev input[type="number"] { width: 64px; min-width: 0; background: #2a313c; color: inherit; border: 1px solid #424b59; border-radius: 4px; padding: 2px 4px; font: inherit; }

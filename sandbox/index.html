@@ -15,12 +15,20 @@
       On demand: the keyboard help (?) and the developer drawer (`).
     -->
     <div id="live">
+      <div id="topleft">
       <div id="status" aria-live="polite">
         <span id="st-state" class="pill state-starting"><i class="dot"></i><span id="st-text">Starting</span></span>
-        <!-- Condition chips (wounded, bleeding, unconscious, ...) appear here when the injury behaviours report them. -->
+        <!-- Condition chips from the injury module (Wounded, Bleeding, Hand on wound, ...). -->
         <span id="st-conditions"></span>
         <!-- Anything that is not the default (paused, slow motion, old balance controller, ...) is named here. -->
         <span id="st-flags"></span>
+      </div>
+      <!-- Shown only once the character has been hurt: blood lost at a glance, and the two recovery actions. -->
+      <div id="injury" hidden>
+        <span id="blood" title="Blood lost (the bar is full at a fatal loss)"><span class="lbl">Blood lost</span><span class="bar"><i id="blood-fill"></i></span></span>
+        <button id="btn-bandage" class="ghost" title="Bandage every wound: slows the bleeding a lot (B)">Bandage</button>
+        <button id="btn-heal" class="ghost" title="Close all wounds and restore the blood. It does not get up: Reset for that.">Heal</button>
+      </div>
       </div>
 
       <div id="corner">
@@ -31,8 +39,10 @@
       <div id="help" class="card" hidden>
         <table>
           <tr><td>Drag a body part</td><td>push it that way; a longer drag pushes harder</td></tr>
-          <tr><td>Click a body part</td><td>a quick tap, straight in</td></tr>
+          <tr><td>Click a body part</td><td>a quick tap (or hit), straight in</td></tr>
           <tr><td>Shift + drag</td><td>keep pushing while the button is held</td></tr>
+          <tr><td><kbd>P</kbd> / <kbd>H</kbd></td><td>Push or Hit tool (Hit: click to wound, drag to aim and hit harder)</td></tr>
+          <tr><td><kbd>B</kbd></td><td>bandage the wounds</td></tr>
           <tr><td>Drag empty space</td><td>orbit &middot; right-drag pan &middot; wheel zoom</td></tr>
           <tr><td><kbd>R</kbd></td><td>reset</td></tr>
           <tr><td><kbd>Space</kbd></td><td>pause / play</td></tr>
@@ -43,11 +53,17 @@
         </table>
       </div>
 
+      <!-- Weapon of the Hit tool; only shown while Hit is the tool. -->
+      <div id="subbar" hidden>
+        <div id="kinds" class="seg" title="What hits it"></div>
+      </div>
+
       <div id="hint">Drag a body part to push it &mdash; the longer the drag, the harder the push</div>
 
       <div id="toolbar">
         <!-- Tools (push now; hit / shoot with a weapon later). Only shown when there is more than one. -->
         <div id="tools" class="seg" hidden></div>
+        <span class="sep" id="tools-sep" hidden></span>
         <button id="btn-reset" title="Reset (R)"><span class="ico">&#8634;</span><span class="lbl">Reset</span></button>
         <span class="sep"></span>
         <button id="btn-pause" title="Pause / play (Space)"><span class="ico" id="pause-ico">&#10074;&#10074;</span><span class="lbl" id="pause-lbl">Pause</span></button>
@@ -137,6 +153,25 @@
           <pre id="hud-timings" class="mono"></pre>
           <pre id="hud-diag" class="mono"></pre>
           <pre id="hud-events" class="mono"></pre>
+        </details>
+
+        <details open>
+          <summary>Injury</summary>
+          <div class="row">
+            <label for="rng-bleed">Bleed speed</label>
+            <input type="range" id="rng-bleed" min="1" max="40" step="1" value="10" title="InjuryConfig.timeScale: multiplier on the bleed rate of wounds inflicted from now on (1 = physiological)" />
+            <span id="val-bleed" class="val">10</span><span class="unit">&times;</span>
+          </div>
+          <div class="row">
+            <label for="inp-hit-impulse">Hit impulse</label>
+            <input type="number" id="inp-hit-impulse" min="0" step="1" placeholder="from gesture" title="Override the hit impulse (N·s); empty = from the click / drag" />
+            <label for="inp-hit-damage" class="inline">damage</label>
+            <input type="number" id="inp-hit-damage" min="0" max="1" step="0.05" placeholder="auto" title="Override the severity 0..1; empty = from impulse and kind" />
+          </div>
+          <div class="row wrap">
+            <label class="inline"><input type="checkbox" id="chk-freeze" /> Freeze physiology</label>
+          </div>
+          <pre id="hud-injury" class="mono"></pre>
         </details>
 
         <details>
