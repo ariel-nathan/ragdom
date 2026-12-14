@@ -101,6 +101,13 @@ export const BALANCE_B_TUNING = {
   // proportion; each foot's CoP is its centre plus the common offset), 0 = from the nearest points of the soles
   // (a CoP command inside one sole unloads the other completely)
   loadLaw: 1,
+  // copSplit > 0: in double support (outside the quiet-stand load law) the two feet's COP points and the load split are solved so
+  // that their weighted mean IS the desired COP wherever it lies in the hull of the two soles (alternating minimisation over the
+  // two sole rectangles and the split, copSplit iterations); off, each foot takes its nearest point to the desired COP and the
+  // split is the projection on the segment between them, which falls inside the hull when the desired COP is on a diagonal edge
+  copSplit: 0,
+  // copSplitMin: with copSplit, each foot keeps at least this share of the load (a fully unloaded planted foot lifts)
+  copSplitMin: 0,
   // standing undisturbed, a planted foot carrying less than lowLoad of the weight: ankle tone x lowAnkle (it lies flat on the ground
   // instead of being rocked onto a corner by the ankle drive); 1 = off
   lowLoad: 0.15, lowAnkle: 0.3,
@@ -2019,6 +2026,14 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         const lx = v2b[0]! - v2[0]!, lz = v2b[1]! - v2[1]!;
         const l2 = lx * lx + lz * lz;
         wb = l2 > 1e-6 ? Math.min(Math.max(((copDes[0]! - v2[0]!) * lx + (copDes[1]! - v2[1]!) * lz) / l2, 0), 1) : 0.5;
+        for (let it = 0; it < BALANCE_B_TUNING.copSplit; it++) {
+          // each foot's point given the other's and the split, then the split given both points
+          if (wb < 1 - 1e-3) (ga[0] = (copDes[0]! - wb * v2b[0]!) / (1 - wb), ga[1] = (copDes[1]! - wb * v2b[1]!) / (1 - wb), ga[2] = COP_MARGIN, clampToRectA(rect[a]!, ga, v2));
+          if (wb > 1e-3) (ga[0] = (copDes[0]! - (1 - wb) * v2[0]!) / wb, ga[1] = (copDes[1]! - (1 - wb) * v2[1]!) / wb, ga[2] = COP_MARGIN, clampToRectA(rect[b]!, ga, v2b));
+          const mx = v2b[0]! - v2[0]!, mz = v2b[1]! - v2[1]!, m2 = mx * mx + mz * mz;
+          if (m2 > 1e-6) wb = Math.min(Math.max(((copDes[0]! - v2[0]!) * mx + (copDes[1]! - v2[1]!) * mz) / m2, 0), 1);
+        }
+        if (BALANCE_B_TUNING.copSplit > 0) wb = Math.min(Math.max(wb, BALANCE_B_TUNING.copSplitMin), 1 - BALANCE_B_TUNING.copSplitMin);
       }
       if (b >= 0) {
         // a foot that has just touched down takes its share of the weight over stanceRamp seconds (a step change
