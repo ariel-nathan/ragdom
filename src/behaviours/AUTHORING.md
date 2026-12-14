@@ -125,7 +125,9 @@ failed and removed (an `error` event carries the message); others carry on.
      Measure it with a second instance after the first has run a few thousand
      updates. Check that `update` still inlines what it did before: each small
      helper inlined into a large `update` uses TurboFan's inlining budget and can
-     push out another one that then boxes its double arguments.
+     push out another one that then boxes its double arguments. Better still, give
+     shared helpers no double arguments at all: `rateLimitJoint` takes its step in a
+     `Float64Array` slot, so it costs nothing whether it is inlined or not.
    - Do not read imported numeric constants in hot code: under module runners that
      wrap imports in getters (vitest) each read is a call whose result is boxed.
      Copy them to a module-local `const`.
@@ -143,6 +145,18 @@ failed and removed (an `error` event carries the message); others carry on.
    Use per-joint weights < 1 for partial influence and `toneWeight` separately
    from `poseWeight` (e.g. stiffen without moving). The stack fades your whole
    layer in/out (smoothstep, defaults 0.15 s / 0.25 s): don't fade yourself.
+   That fade blends your last frame into the frame below at the caller's rate: an
+   arm held far from where the layers below put it swings there at up to 6.5 m/s
+   (hand) in a 0.3 s fade. A behaviour that holds a limb away from rest should end
+   itself by easing its commands into `ctx.below` before it succeeds: see
+   `armReach's` release (`release` / `finishOnReach`): lift off the body, minimum-jerk
+   ease bounded by hand speed, tone first, short leashes; over a limp layer only the
+   tone ramps out.
+   Its limit is on what the release adds: a hand at most 0.5 m/s (relative to the
+   chest) when the release starts stays ≤ 2.5 m/s; a hand already moving faster
+   (the reach still under way) must not be sped up, peak ≤ start speed + 0.5 m/s,
+   the start being when the release's own commands begin to act
+   (`tests/integration/behaviours/reachTable.real.test.ts`, checkRelease).
 6. **Assists sparingly.** `ctx.out.assists.addForce(part, f, point?)` /
    `addTorque` are recorded, non-physical help (scaled by layer weight). Use
    them only where muscles cannot do the job (e.g. a fading lift during a
