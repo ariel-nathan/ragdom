@@ -79,6 +79,9 @@ export interface LocomotionDebug {
   /** Stance capture-point reference (x, z; single support) and the commanded centre of pressure. */
   readonly xiRef: Float64Array;
   readonly copCmd: Float64Array;
+  /** Swing sole reference position and velocity (world; swing only). */
+  readonly swingRef: Float64Array;
+  readonly swingRefVel: Float64Array;
   omega: number;
   h: number;
 }
@@ -103,7 +106,7 @@ const TORSO_KP = 900, TORSO_KD = 90;
 /** Leg shortening per unit of load share below one half in double support (m). */
 const SPLIT_LEN = 0.08;
 /** Extra lateral offset of the foothold beyond the periodic-gait one (m). */
-const LAT_MARGIN = 0.03;
+const LAT_MARGIN = 0;
 /** Extra distance the capture point is kept inside the foot that stays, at lift-off (m): the load reaches a new
  *  foot late and the ankle cannot move the centre of pressure to the sole's outer edge, so a capture point that
  *  overshoots the periodic offset cannot be brought back. */
@@ -115,10 +118,19 @@ const SOLE_USE = 0.8;
 /** Step timing: a predicted miss beyond TIME_MISS0 (m) shortens the remaining swing by up to TIME_RATE s per s. */
 const TIME_MISS0 = 0.04;
 const TIME_RATE = 0.6;
+/** Fraction of the swing time cut while the stance leg is fully favoured (favourLeft / favourRight 1). */
+const FAVOUR_SWING = 0.3;
+/** Fraction of the stance leg tone dropped while it is fully favoured. */
+const FAVOUR_TONE = 0;
 const MIN_SWING = 0.28;
 /** Foothold replanning ends at this swing progress; the foothold moves at most RETARGET_RATE (m/s). */
 const REPLAN_END = 0.85;
 const RETARGET_RATE = 4;
+/** Swing foot horizontal velocity feedback (s): command offset = SWING_KD · (v_ref − v_foot). */
+const SWING_KD = 0.06;
+/** Landing yield: duration (s) and initial knee tone fraction of the landing leg. */
+const LAND_T = 0.07;
+const LAND_KNEE = 0.6;
 /** A swing foot touching the ground within this distance of its foothold (m) has landed. */
 const TD_NEAR = 0.12;
 
@@ -188,7 +200,7 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
   const nom = new Float64Array(2), xiRef = new Float64Array(2), copCmd = new Float64Array(2), tmp2 = new Float64Array(2);
   const debug: LocomotionDebug = {
     phase: 0, swingSide: -1, swingS: 0, gait: 0, stridePhase: 0, vCmd, heading: 0, turnRate: 0, xi, target, shortfall: 0, standing: false,
-    steps: 0, swingTime: 0, dsTime: 0, ffClamp: 1, predXi: new Float64Array(2), omega: 0, h: 0, xiRef, copCmd,
+    steps: 0, swingTime: 0, dsTime: 0, ffClamp: 1, predXi: new Float64Array(2), omega: 0, h: 0, xiRef, copCmd, swingRef: new Float64Array(3), swingRefVel: new Float64Array(3),
   };
 
   // ---- helpers -------------------------------------------------------------------------------------------
@@ -272,7 +284,9 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
     const k = v.sw;
     v.phase = PHASE_SWING;
     v.t = 0;
-    v.swingDur = Math.max(0.28, gp.swingTime);
+    // favouring the stance leg (the other one swings): a quicker swing, so less time on it and a shorter step: a limp
+    const favSt = k === 0 ? params.favourRight : params.favourLeft;
+    v.swingDur = Math.max(MIN_SWING, gp.swingTime * (1 - FAVOUR_SWING * favSt));
     v.swingH = gp.swingHeight;
     swingStart[0] = footPos[3 * k]!; swingStart[1] = footPos[3 * k + 1]!; swingStart[2] = footPos[3 * k + 2]!;
     target[0] = swingStart[0]!; target[1] = swingStart[1]!; target[2] = swingStart[2]!;
@@ -524,6 +538,15 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
         swingPoint(Math.max(0, s - ds), sB);
         const idt2 = 1 / (ctx.dt * ctx.dt);
         for (let i = 0; i < 3; i++) swingAcc[i] = s > 1 ? 0 : (sA[i]! - 2 * swingRef[i]! + sB[i]!) * idt2;
+        // velocity feedback on the swing foot (outer loop, horizontal): the joint drives alone overshoot the foothold
+        // and land with the foot still moving; this brings it to the reference velocity (zero at the set-down)
+        debug.swingRef[0] = swingRef[0]!; debug.swingRef[1] = swingRef[1]!; debug.swingRef[2] = swingRef[2]!;
+        for (let i = 0; i < 3; i++) debug.swingRefVel[i] = s > 1 ? 0 : (sA[i]! - sB[i]!) * (0.5 / ctx.dt);
+        if (SWING_KD > 0) {
+          const fv = (k === 0 ? ctx.sensors.footL : ctx.sensors.footR).velocity, i2 = 0.5 / ctx.dt;
+          const evx = (s > 1 ? 0 : (sA[0]! - sB[0]!) * i2) - fv[0]!, evz = (s > 1 ? 0 : (sA[2]! - sB[2]!) * i2) - fv[2]!;
+          swingCmd[0] = swingCmd[0]! + SWING_KD * evx; swingCmd[2] = swingCmd[2]! + SWING_KD * evz;
+        }
         const sb = Math.min(Math.max(s + lead / v.swingDur, 0), 1);
         const yaw = v.startYaw + wrapPi(v.targetYaw - v.startYaw) * minJerk(sb);
         const fx = Math.sin(yaw), fz = Math.cos(yaw);
@@ -557,9 +580,16 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
         out.dampingRatio[hip] = z; out.dampingRatio[knee] = z; out.dampingRatio[ankle] = 1;
       } else {
         const fav = k === 0 ? params.favourLeft : params.favourRight;
-        const tone = Math.min(params.legStiffness * st * (1 - 0.3 * fav), TONE_MAX);
+        const tone = Math.min(params.legStiffness * st * (1 - FAVOUR_TONE * fav), TONE_MAX);
         // single-support ankle: soft, so the feed-forward ankle torque sets the commanded centre of pressure
         out.tone[hip] = tone; out.tone[knee] = tone; out.tone[ankle] = tone * (v.phase === PHASE_SWING ? params.stanceAnkleTone : 0.8);
+        // landing: the foot that just touched down yields for LAND_T: compliant ankle (the sole settles flat under
+        // the load instead of bouncing) and a knee that gives a little, tone back up by mid double support
+        if (v.phase === PHASE_DOUBLE && !v.firstStep && k === 1 - v.sw && v.t < LAND_T) {
+          const u = v.t / LAND_T;
+          out.tone[ankle] = tone * params.stanceAnkleTone;
+          out.tone[knee] = tone * (LAND_KNEE + (1 - LAND_KNEE) * u);
+        }
         const pl = contact[k] === 1 ? 1 : 0;
         out.dampingRatio[hip] = 1 + (STANCE_ZETA_HIP - 1) * pl; out.dampingRatio[knee] = 1 + 0.5 * pl; out.dampingRatio[ankle] = 1 + 1.0 * pl;
       }

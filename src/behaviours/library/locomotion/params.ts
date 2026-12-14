@@ -46,8 +46,8 @@ export const LOCOMOTION_PARAMS = {
     doc: 'Time lead of the swing-leg pose targets (compensates the lag of the damped drives).',
   },
   stepWidthScale: {
-    default: 1, min: 0.3, max: 2, unit: 'x',
-    doc: 'Scale of the lateral distance between the feet (gait model width).',
+    default: 0.75, min: 0.3, max: 2, unit: 'x',
+    doc: 'Scale of the lateral distance between the feet (gait model width). 0.75 (about 0.11–0.13 m on this rig) keeps the lateral COM sway near ±0.1 m/s; 1 gives ±0.17 m/s.',
   },
   minWidth: {
     default: 0.1, min: 0.04, max: 0.3, unit: 'm',

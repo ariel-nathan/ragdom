@@ -87,4 +87,24 @@ describe('InjuryDirector (real world)', () => {
     expect(d.heldWound).toBe(chest.id);
     d.dispose();
   }, 60_000);
+
+  it('a shattered shin (damage 1): stagger on the other leg for the seeded delay, then a controlled descent', async () => {
+    const { world, c } = await standing(5);
+    const d = new InjuryDirector(c);
+    for (let k = 0; k < 60; k++) { world.step(); d.update(); }
+    d.applyHit({ part: 'shin_r', direction: [0, 0, -1], impulse: 15, kind: 'bullet', damage: 1 });
+    const lg: { phase: string; delay: number; limb: string; k: number }[] = [];
+    for (const e of d.events) if (e.type === 'legGone') lg.push({ phase: e.phase, delay: e.delay, limb: e.limb, k: -1 });
+    for (let k = 0; k < 90; k++) {
+      world.step(); d.update();
+      for (const e of d.events) if (e.type === 'legGone') lg.push({ phase: e.phase, delay: e.delay, limb: e.limb, k });
+    }
+    expect(lg.map((e) => e.phase), JSON.stringify(lg)).toEqual(['stagger', 'descent']);
+    expect(lg[0]!.limb).toBe('legR');
+    expect(lg[0]!.delay).toBeGreaterThanOrEqual(0.5);
+    expect(lg[0]!.delay).toBeLessThanOrEqual(1);
+    expect(Math.abs((lg[1]!.k - lg[0]!.k) / 60 - lg[0]!.delay)).toBeLessThan(0.04);
+    expect(d.fall).not.toBeNull();
+    d.dispose();
+  }, 60_000);
 });

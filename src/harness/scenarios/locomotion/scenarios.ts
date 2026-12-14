@@ -10,6 +10,9 @@ import type { Vec3 } from '../../../core/types.js';
 import { flatTerrain } from '../terrain.js';
 import { spawnOnTerrain } from '../terrainSpawn.js';
 import { CharacterController, GAIT_AUTO, type LocomotionParams } from '../../../behaviours/library/locomotion/index.js';
+import { armsCounterbalance } from '../../../behaviours/library/armsCounterbalance.js';
+import { PRIORITY } from '../../../behaviours/types.js';
+import { bodyBalanceB } from '../../../behaviours/library/balance2/index.js';
 
 export interface LocoCommand { vx: number; vz: number; gait: number }
 export interface LocoPush { readonly time: number; readonly part: string; readonly impulse: Vec3 }
@@ -31,6 +34,8 @@ export interface LocoSpec {
   readonly path?: (t: number, out: Float64Array) => void;
   /** Locomotion params of this scenario (merged under the report's --params). */
   readonly params?: Partial<LocomotionParams>;
+  /** Run armsCounterbalance (this style) at PRIORITY.upperBody above the locomotion layer, as the viewer does. */
+  readonly arms?: 'natural' | 'classic';
 }
 
 const T0 = 1; // command starts after 1 s standing
@@ -71,6 +76,9 @@ export const LOCO_SCENARIOS: readonly LocoSpec[] = [
   straight('loco-rung-0.2', 0.2, 30, 1),
   straight('loco-rung-0.4', 0.4, 30, 1),
   straight('loco-rung-0.6', 0.6, 30, 1),
+  // the same rungs with the natural arms layer above (the viewer's default)
+  { ...straight('loco-arms-0.4', 0.4, 30, 1), arms: 'natural' },
+  { ...straight('loco-arms-0.6', 0.6, 30, 1), arms: 'natural' },
   // stage 1 staircase: 30 s at each speed
   straight('loco-stair-0.8', 0.8, 30, 1),
   straight('loco-stair-1.0', 1.0, 30, 1),
@@ -114,13 +122,19 @@ export interface LocoRun {
   /** Per step: t, cmdVx, cmdVz, comX, comZ, vx, vz, pelvisY, pitch, roll, contactL, contactR, footLx, footLz, footRx, footRz, loco active (1/0), fallen (1/0), loco phase (-1 none), ankleSatL, ankleSatR, hipSatL, hipSatR, tilt toward heading (+ forward, rad, signed) */
   readonly data: Float64Array;
   /** predErr: |actual − predicted (at lift-off)| capture point at this touchdown (m). */
-  readonly footsteps: { t: number; foot: 'l' | 'r'; x: number; z: number; predErr: number }[];
+  /** tdVh / tdVy: horizontal and downward speed of the landing foot at touchdown (m/s; previous step's velocity). */
+  /** sw80/90/100 p|v: swing foot position / velocity error against its reference at 80 %, 90 % of the swing and at
+   *  touchdown (m, m/s); swHipSat: fraction of the swing with the swing hip drive saturated; latMargin: capture point
+   *  inward of the stance foot centre at the lift-off that started this swing (m, + toward the swing side); reach:
+   *  maxStepLength minus the planned step's fore-aft length at that lift-off (m). */
+  readonly footsteps: { t: number; foot: 'l' | 'r'; x: number; z: number; predErr: number; tdVh: number; tdVy: number;
+    sw80p: number; sw80v: number; sw90p: number; sw90v: number; sw100p: number; sw100v: number; swHipSat: number; latMargin: number; reach: number }[];
   readonly modes: { t: number; mode: string }[];
   readonly gaits: { t: number; gait: string }[];
   readonly hash: string;
   readonly msPerStep: number;
 }
-export const COLS = 25;
+export const COLS = 31;
 
 /** Small seed-dependent push at t = 0.5 s so seeds differ (the simulation itself is deterministic). */
 function seedPush(seed: number): Vec3 {
@@ -134,6 +148,13 @@ export async function runLocomotion(spec: LocoSpec, seed: number, params?: Parti
   const terrain = flatTerrain(world);
   const c = spawnOnTerrain(world, terrain, { heading: 0 });
   const merged = { ...(spec.params ?? {}), ...(params ?? {}) };
+  // with an arms layer: the viewer's order (the host starts bodyBalanceB and the arms, then the controller adopts the
+  // running balance layer); without: the controller starts bodyBalanceB itself
+  const arms = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env.LOCO_ARMS as LocoSpec['arms'] | undefined ?? spec.arms;
+  if (arms) {
+    c.behaviours.start(bodyBalanceB, {}, { priority: PRIORITY.balance, fadeIn: 0 });
+    c.behaviours.start(armsCounterbalance as never, { style: arms } as never, { priority: PRIORITY.upperBody, fadeIn: 0 });
+  }
   const cc = new CharacterController(c, { params: merged });
   const dt = 1 / 60;
   const n = Math.round(spec.duration / dt);
@@ -144,6 +165,9 @@ export async function runLocomotion(spec: LocoSpec, seed: number, params?: Parti
   let h = 2166136261 >>> 0;
   const mix = (x: number): void => { const q = Math.round(x * 1e5) | 0; h = Math.imul(h ^ (q & 0xffff), 16777619) >>> 0; h = Math.imul(h ^ (q >>> 16), 16777619) >>> 0; };
   const jt = new Float32Array(c.rig.jointCount * 4);
+  const prevFv = new Float64Array(6);
+  const sw = { p80: NaN, v80: NaN, p90: NaN, v90: NaN, p100: NaN, v100: NaN, sat: 0, n: 0, lat: NaN, reach: NaN, lastS: 0, lastPh: -1 };
+  const maxStep = merged.maxStepLength ?? 0.95;
   const aL = c.rig.jointIndex('ankle_l'), aR = c.rig.jointIndex('ankle_r'), hL = c.rig.jointIndex('hip_l'), hR = c.rig.jointIndex('hip_r');
   const w0 = performance.now();
   for (let i = 0; i < n; i++) {
@@ -155,8 +179,28 @@ export async function runLocomotion(spec: LocoSpec, seed: number, params?: Parti
     for (const p of spec.pushes ?? []) if (i === Math.round(p.time / dt)) c.applyImpulse(p.part, p.impulse);
     world.step();
     cc.update();
+    { // swing tracking and lift-off capture-point margin
+      const d = cc.loco?.debug;
+      if (d && d.phase === 1 && d.swingSide >= 0) {
+        const k = d.swingSide, f = k === 0 ? c.sensors.footL : c.sensors.footR;
+        if (sw.lastPh !== 1) {
+          sw.p80 = sw.v80 = sw.p90 = sw.v90 = NaN; sw.sat = 0; sw.n = 0;
+          const st = 1 - k, sf = st === 0 ? c.sensors.footL : c.sensors.footR, side = k === 0 ? 1 : -1;
+          const hh = cc.state.heading, lx = Math.cos(hh), lz = -Math.sin(hh), fx = Math.sin(hh), fz = Math.cos(hh);
+          sw.lat = ((d.xi[0]! - sf.position[0]!) * lx + (d.xi[1]! - sf.position[2]!) * lz) * side;
+          sw.reach = maxStep - ((d.target[0]! - sf.position[0]!) * fx + (d.target[2]! - sf.position[2]!) * fz);
+        }
+        const pe = Math.hypot(f.position[0]! - d.swingRef[0]!, f.position[1]! - d.swingRef[1]!, f.position[2]! - d.swingRef[2]!);
+        const ve = Math.hypot(f.velocity[0]! - d.swingRefVel[0]!, f.velocity[1]! - d.swingRefVel[1]!, f.velocity[2]! - d.swingRefVel[2]!);
+        if (sw.lastS < 0.8 && d.swingS >= 0.8) { sw.p80 = pe; sw.v80 = ve; }
+        if (sw.lastS < 0.9 && d.swingS >= 0.9) { sw.p90 = pe; sw.v90 = ve; }
+        sw.p100 = pe; sw.v100 = ve; sw.lastS = d.swingS;
+        if (c.readJointTorques && c.readJointTorques(jt)) { sw.sat += jt[4 * (k === 0 ? hL : hR) + 3]! > 0 ? 1 : 0; sw.n++; }
+      } else sw.lastS = 0;
+      sw.lastPh = d ? d.phase : -1;
+    }
     for (const e of cc.events) {
-      if (e.type === 'footstep') { const d = cc.loco?.debug; footsteps.push({ t, foot: e.foot, x: e.x, z: e.z, predErr: d ? Math.hypot(d.xi[0]! - d.predXi[0]!, d.xi[1]! - d.predXi[1]!) : Number.NaN }); }
+      if (e.type === 'footstep') { const d = cc.loco?.debug; const kk = e.foot === 'l' ? 0 : 1; footsteps.push({ sw80p: sw.p80, sw80v: sw.v80, sw90p: sw.p90, sw90v: sw.v90, sw100p: sw.p100, sw100v: sw.v100, swHipSat: sw.n ? sw.sat / sw.n : NaN, latMargin: sw.lat, reach: sw.reach, t, foot: e.foot, x: e.x, z: e.z, predErr: d ? Math.hypot(d.xi[0]! - d.predXi[0]!, d.xi[1]! - d.predXi[1]!) : Number.NaN, tdVh: Math.hypot(prevFv[3 * kk]!, prevFv[3 * kk + 2]!), tdVy: -prevFv[3 * kk + 1]! }); }
       else if (e.type === 'modeChanged') modes.push({ t, mode: e.mode });
       else if (e.type === 'gaitChanged') gaits.push({ t, gait: e.gait });
     }
@@ -173,6 +217,22 @@ export async function runLocomotion(spec: LocoSpec, seed: number, params?: Parti
     data[o + 18] = cc.loco ? cc.loco.debug.phase : -1;
     if (c.readJointTorques && c.readJointTorques(jt)) { data[o + 19] = jt[4 * aL + 3]!; data[o + 20] = jt[4 * aR + 3]!; data[o + 21] = jt[4 * hL + 3]!; data[o + 22] = jt[4 * hR + 3]!; }
     data[o + 23] = s.tilt * (s.tiltDirection[0]! * Math.sin(cc.state.heading) + s.tiltDirection[2]! * Math.cos(cc.state.heading));
+    // contact-point slip of each foot: velocity of its lowest sole corner (v + ω × r), horizontal, while supporting
+    for (let k = 0; k < 2; k++) {
+      const f = k === 0 ? s.footL : s.footR, b = (k === 0 ? c.rig.footL : c.rig.footR) * STATE_STRIDE, cr = f.corners;
+      let sx = 0, sz = 0;
+      if (f.contact && cr) {
+        let lo = 0;
+        for (let q = 1; q < 4; q++) if (cr[3 * q + 1]! < cr[3 * lo + 1]!) lo = q;
+        const rx = cr[3 * lo]! - st[b]!, ry = cr[3 * lo + 1]! - st[b + 1]!, rz = cr[3 * lo + 2]! - st[b + 2]!;
+        const wx = st[b + 10]!, wy = st[b + 11]!, wz = st[b + 12]!;
+        const vx = st[b + 7]! + wy * rz - wz * ry, vz = st[b + 9]! + wx * ry - wy * rx;
+        const gv = f.groundVelocity;
+        sx = vx - (gv ? gv[0]! : 0); sz = vz - (gv ? gv[2]! : 0);
+      }
+      data[o + 25 + 2 * k] = sx; data[o + 26 + 2 * k] = sz; data[o + 29 + k] = f.load;
+    }
+    prevFv.set(s.footL.velocity, 0); prevFv.set(s.footR.velocity, 3);
     { const d = cc.loco?.debug; data[o + 24] = d && d.phase === 1 ? Math.hypot(d.xi[0]! - d.xiRef[0]!, d.xi[1]! - d.xiRef[1]!) : Number.NaN; }
     mix(st[p]!); mix(st[p + 1]!); mix(st[p + 2]!);
   }
