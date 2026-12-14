@@ -10,6 +10,9 @@
  *   'stepRetarget'     { foot, x, z }                       at most once per step, while it is in the air and
  *                                                           >= 0.10 s before touchdown: the revised landing point
  *   'balanceLost'      { reason }                           gave up; tone ramps down, then the layer fails
+ *                      + at the trigger frame: comX/Y/Z, velX/Y/Z (COM, m, m/s), xiX/xiZ (capture point),
+ *                        stanceL/R, contactL/R (booleans), swing ('l' | 'r' | '' when no swing was in progress),
+ *                        targetX/Y/Z (that swing's target, 0 without a swing). One reused object: copy what you keep.
  *   'balanceRecovered' {}                                    stable again after a disturbance
  * `step` / `footDown` are generated from the feet's supporting-contact flags
  * (lift-off = 3 frames without support), so they always match foot reality; the
