@@ -14,7 +14,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { createWorld } from '../../../src/world/index.js';
-import { armReach, armsCounterbalance, BODY_SITES, PRIORITY, projectToSurface, partPointToWorld, worldToPartRest } from '../../../src/behaviours/index.js';
+import { armReach, armsCounterbalance, siteFor, PRIORITY, projectToSurface, partPointToWorld, worldToPartRest } from '../../../src/behaviours/index.js';
 import { bodyBalanceB } from '../../../src/behaviours/library/balance2/index.js';
 import { InjuryDirector } from '../../../src/behaviours/library/injury/index.js';
 import { jointWorldPosition } from '../../../src/behaviours/kinematics.js';
@@ -36,7 +36,7 @@ async function reachPosture(site: string, hand: 'left' | 'right'): Promise<Postu
   const rig = ch.rig, sd = hand === 'left' ? 'l' : 'r';
   const chest = rig.partIndex('spine_upper');
   const jSh = rig.jointIndex(`shoulder_${sd}`), jEl = rig.jointIndex(`elbow_${sd}`), jCl = rig.jointIndex(`clavicle_${sd}`);
-  const s = BODY_SITES[site]!, part = rig.partIndex(s.part);
+  const s = siteFor(rig, site)!, part = rig.partIndex(s.part);
   const sp = new Float64Array(3), sn = new Float64Array(3);
   projectToSurface(rig, part, s.offset, sp, sn);
   const w = new Float64Array(3), H = new Float64Array(3), S = new Float64Array(3), E = new Float64Array(3), C = new Float64Array(3), T = new Float64Array(3);
@@ -77,7 +77,7 @@ async function armHold(site: string, seed: number): Promise<HoldResult> {
   c.behaviours.start(armsCounterbalance, { style: 'natural' } as never, { priority: PRIORITY.upperBody });
   holdSpawnPose(c);
   const dir = new InjuryDirector(c, {});
-  const rig = c.rig, s = BODY_SITES[site]!, part = rig.partIndex(s.part);
+  const rig = c.rig, s = siteFor(rig, site)!, part = rig.partIndex(s.part);
   const sp = new Float64Array(3), sn = new Float64Array(3), w = new Float64Array(3), nw = new Float64Array(3);
   projectToSurface(rig, part, s.offset, sp, sn);
   const HIT = 60, HOLD = 4;

@@ -12,7 +12,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { createWorld } from '../../../src/world/index.js';
-import { armReach, armsCounterbalance, BODY_SITES, PRIORITY, projectToSurface, partPointToWorld, partRestDirToWorld, surfaceDistance } from '../../../src/behaviours/index.js';
+import { armReach, armsCounterbalance, siteFor, PRIORITY, projectToSurface, partPointToWorld, partRestDirToWorld, surfaceDistance } from '../../../src/behaviours/index.js';
 import { bodyBalanceB } from '../../../src/behaviours/library/balance2/index.js';
 import { handContactPoint } from '../../../src/behaviours/ik/arm.js';
 
@@ -26,7 +26,7 @@ async function stackRun(site: string, seed: number, releaseTop: boolean): Promis
   const ch = world.spawnCharacter({ position: [0, 0, 0] });
   ch.behaviours.start(bodyBalanceB, {} as never, { priority: PRIORITY.balance });
   ch.behaviours.start(armsCounterbalance, { style: 'natural' } as never, { priority: PRIORITY.upperBody });
-  const rig = ch.rig, s = BODY_SITES[site]!, part = rig.partIndex(s.part);
+  const rig = ch.rig, s = siteFor(rig, site)!, part = rig.partIndex(s.part);
   const hp = [rig.handL, rig.handR], hh = (rig.def.parts[rig.handL]!.shape as { halfHeight: number }).halfHeight;
   const sp = new Float64Array(3), sn = new Float64Array(3);
   projectToSurface(rig, part, s.offset, sp, sn);
