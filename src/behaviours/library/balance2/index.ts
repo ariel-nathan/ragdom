@@ -13,6 +13,8 @@
  *                      + at the trigger frame: comX/Y/Z, velX/Y/Z (COM, m, m/s), xiX/xiZ (capture point),
  *                        stanceL/R, contactL/R (booleans), swing ('l' | 'r' | '' when no swing was in progress),
  *                        targetX/Y/Z (that swing's target, 0 without a swing). One reused object: copy what you keep.
+ *                      reasons include pelvisLow, tooMuchLean, maxSteps, staggerTimeout, footRoll, notCapturable,
+ *                      stepBudget (maxRecoverySteps / maxRecoveryTime spent), hipsLow (knees buckled, pelvis low and dropping).
  *   'balanceRecovered' {}                                    stable again after a disturbance
  * `step` / `footDown` are generated from the feet's supporting-contact flags
  * (lift-off = 3 frames without support), so they always match foot reality; the
