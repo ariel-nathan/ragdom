@@ -84,6 +84,11 @@ export interface LocomotionDebug {
   readonly swingRefVel: Float64Array;
   omega: number;
   h: number;
+  /** Assist applied this step: force on the pelvis (world N), torque (world N·m), |force| / m·g, and the fade gate 0..1. */
+  readonly assistF: Float64Array;
+  readonly assistT: Float64Array;
+  assistFrac: number;
+  assistGate: number;
 }
 
 export interface LocomotionController extends Behaviour {
@@ -200,7 +205,7 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
   const nom = new Float64Array(2), xiRef = new Float64Array(2), copCmd = new Float64Array(2), tmp2 = new Float64Array(2);
   const debug: LocomotionDebug = {
     phase: 0, swingSide: -1, swingS: 0, gait: 0, stridePhase: 0, vCmd, heading: 0, turnRate: 0, xi, target, shortfall: 0, standing: false,
-    steps: 0, swingTime: 0, dsTime: 0, ffClamp: 1, predXi: new Float64Array(2), omega: 0, h: 0, xiRef, copCmd, swingRef: new Float64Array(3), swingRefVel: new Float64Array(3),
+    steps: 0, swingTime: 0, dsTime: 0, ffClamp: 1, predXi: new Float64Array(2), omega: 0, h: 0, xiRef, copCmd, swingRef: new Float64Array(3), swingRefVel: new Float64Array(3), assistF: new Float64Array(3), assistT: new Float64Array(3), assistFrac: 0, assistGate: 0,
   };
 
   // ---- helpers -------------------------------------------------------------------------------------------
@@ -380,6 +385,34 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
     v.targetYaw = v.heading;
   }
 
+  /** swingPlan 1: horizontal reference state of the swing foot (x, z, vx, vz, ax, az), advanced every frame. */
+  const swH = new Float64Array(6);
+  /** Quintic from (p0, v0, a0) to (p1, v1, 0) over T, evaluated at τ: writes p, v, a into out[o], out[o+2], out[o+4]. */
+  function quintic(p0: number, v0: number, a0: number, p1: number, v1: number, T: number, tau: number, out: Float64Array, o: number): void {
+    const T2 = T * T, T3 = T2 * T, d = p1 - p0;
+    const c3 = (20 * d - (8 * v1 + 12 * v0) * T - 3 * a0 * T2) / (2 * T3);
+    const c4 = (-30 * d + (14 * v1 + 16 * v0) * T + 3 * a0 * T2) / (2 * T3 * T);
+    const c5 = (12 * d - 6 * (v1 + v0) * T - a0 * T2) / (2 * T3 * T2);
+    const t = tau, t2 = t * t, t3 = t2 * t;
+    out[o] = p0 + v0 * t + 0.5 * a0 * t2 + c3 * t3 + c4 * t3 * t + c5 * t3 * t2;
+    out[o + 2] = v0 + a0 * t + 3 * c3 * t2 + 4 * c4 * t3 + 5 * c5 * t3 * t;
+    out[o + 4] = a0 + 6 * c3 * t + 12 * c4 * t2 + 20 * c5 * t3;
+  }
+  const qtmp = new Float64Array(6);
+  /** Advance swH to the swing time v.t (horizontal motion between 8 % and 92 % of the swing, as the min-jerk path). */
+  function advanceSwingPlan(dt: number): void {
+    const t0 = 0.08 * v.swingDur, t1 = 0.92 * v.swingDur, t = v.t;
+    if (t <= t0) { swH[0] = swingStart[0]!; swH[1] = swingStart[2]!; swH[2] = swH[3] = swH[4] = swH[5] = 0; return; }
+    const fx = Math.sin(v.heading), fz = Math.cos(v.heading), ve = params.swingEndVel;
+    const prev = Math.max(t0, t - dt), T = t1 - prev;
+    if (T <= dt * 1.01) { swH[0] = target[0]!; swH[1] = target[2]!; swH[2] = 0; swH[3] = 0; swH[4] = swH[5] = 0; return; }
+    const tau = t - prev;
+    quintic(swH[0]!, swH[2]!, swH[4]!, target[0]!, ve * fx, T, tau, qtmp, 0);
+    quintic(swH[1]!, swH[3]!, swH[5]!, target[2]!, ve * fz, T, tau, qtmp, 1);
+    swH[0] = qtmp[0]!; swH[2] = qtmp[2]!; swH[4] = qtmp[4]!;
+    swH[1] = qtmp[1]!; swH[3] = qtmp[3]!; swH[5] = qtmp[5]!;
+  }
+
   /** Swing sole reference at progress s into out. */
   function swingPoint(s: number, out: Float64Array): void {
     const sc = s < 0 ? 0 : s;
@@ -519,6 +552,13 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
         const s = v.t / v.swingDur, ds = ctx.dt / v.swingDur;
         swingPoint(s, swingRef);
         swingPoint(s + lead / v.swingDur, swingCmd);
+        if (params.swingPlan > 0.5) {
+          advanceSwingPlan(ctx.dt);
+          const hold = s > 1;
+          const vx = hold ? 0 : swH[2]!, vz = hold ? 0 : swH[3]!, ax = hold ? 0 : swH[4]!, az = hold ? 0 : swH[5]!;
+          swingRef[0] = swH[0]!; swingRef[2] = swH[1]!;
+          swingCmd[0] = swH[0]! + vx * lead + 0.5 * ax * lead * lead; swingCmd[2] = swH[1]! + vz * lead + 0.5 * az * lead * lead;
+        }
         if (s < 0.95) {
           let ex = (swingRef[0]! - footPos[3 * k]!) * 1.0, ey = (swingRef[1]! - footPos[3 * k + 1]!) * 1.0, ez = (swingRef[2]! - footPos[3 * k + 2]!) * 1.0;
           const el = Math.sqrt(ex * ex + ey * ey + ez * ez);
@@ -538,6 +578,13 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
         swingPoint(Math.max(0, s - ds), sB);
         const idt2 = 1 / (ctx.dt * ctx.dt);
         for (let i = 0; i < 3; i++) swingAcc[i] = s > 1 ? 0 : (sA[i]! - 2 * swingRef[i]! + sB[i]!) * idt2;
+        if (params.swingPlan > 0.5) {
+          // horizontal: the replanned quintic state replaces the min-jerk path (position, velocity, acceleration)
+          const dtt = ctx.dt;
+          const px = swH[0]!, pz = swH[1]!, vx = s > 1 ? 0 : swH[2]!, vz = s > 1 ? 0 : swH[3]!, ax = s > 1 ? 0 : swH[4]!, az = s > 1 ? 0 : swH[5]!;
+          sA[0] = px + vx * dtt; sA[2] = pz + vz * dtt; sB[0] = px - vx * dtt; sB[2] = pz - vz * dtt;
+          swingAcc[0] = ax; swingAcc[2] = az;
+        }
         // velocity feedback on the swing foot (outer loop, horizontal): the joint drives alone overshoot the foothold
         // and land with the foot still moving; this brings it to the reference velocity (zero at the set-down)
         debug.swingRef[0] = swingRef[0]!; debug.swingRef[1] = swingRef[1]!; debug.swingRef[2] = swingRef[2]!;
@@ -745,6 +792,54 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
     debug.ffClamp = tq.lastClamp;
   }
 
+  /**
+   * Assists (all 0 by default = pure physics): bounded external force / torque on the pelvis.
+   *  forward / lateral: F = −a·m·g·sat((ξ − ξ_ref)/0.1 m) per heading axis (single support: the stance reference;
+   *    double support: none, its law has no ξ reference); lift: a·m·g up in single support; upright: torque
+   *    −a·m·g·h·sat(e/0.2 rad) about the axis of the tilt error e (tilt minus the gait lean). |F| ≤ assistMax·m·g,
+   *    |τ| ≤ assistMax·m·g·h. A gate fades it (0.2 s) to 0 while |ξ − ξ_ref| > assistCutoff or the tilt error > 25°,
+   *    and it is 0 once the layer gives up; the layer's own fade scales it out at a hand-over (balance, falls).
+   */
+  const aF = new Float64Array(3), aT = new Float64Array(3);
+  function writeAssist(ctx: BehaviourContext): void {
+    const on = params.assistForward + params.assistLateral + params.assistUpright + params.assistLift > 0 && params.assistMax > 0;
+    aF[0] = aF[1] = aF[2] = 0; aT[0] = aT[1] = aT[2] = 0;
+    if (!on || v.phase === PHASE_LOST) { debug.assistGate = 0; recordAssist(); return; }
+    const s = ctx.sensors, mg = M * G, hh = v.h;
+    const fx = Math.sin(v.heading), fz = Math.cos(v.heading), lx = fz, lz = -fx;
+    const ss = v.phase === PHASE_SWING;
+    const ex = ss ? xi[0]! - xiRef[0]! : 0, ez = ss ? xi[1]! - xiRef[1]! : 0;
+    // tilt error: tilt vector (lean direction × angle) minus the gait's forward lean
+    const tx = s.tilt * s.tiltDirection[0]! - v.lean * fx, tz = s.tilt * s.tiltDirection[2]! - v.lean * fz;
+    const te = Math.sqrt(tx * tx + tz * tz);
+    const disturbed = Math.sqrt(ex * ex + ez * ez) > params.assistCutoff || te > 25 * Math.PI / 180;
+    const gT = disturbed ? 0 : 1, rate = ctx.dt / 0.2;
+    debug.assistGate += Math.max(-rate, Math.min(rate, gT - debug.assistGate));
+    const g = debug.assistGate;
+    if (g <= 0) { recordAssist(); return; }
+    const sat = (x: number): number => (x > 1 ? 1 : x < -1 ? -1 : x);
+    const eF = ex * fx + ez * fz, eL = ex * lx + ez * lz;
+    const kF = -params.assistForward * mg * sat(eF / 0.1), kL = -params.assistLateral * mg * sat(eL / 0.1);
+    aF[0] = kF * fx + kL * lx; aF[2] = kF * fz + kL * lz;
+    aF[1] = ss ? params.assistLift * mg : 0;
+    let fm = Math.sqrt(aF[0]! * aF[0]! + aF[1]! * aF[1]! + aF[2]! * aF[2]!);
+    const fCap = params.assistMax * mg;
+    if (fm > fCap) { const q = fCap / fm; aF[0]! *= q; aF[1]! *= q; aF[2]! *= q; fm = fCap; }
+    if (params.assistUpright > 0 && te > 1e-4) {
+      // leaning along u (horizontal unit) rotates up toward u about axis up × u = (u_z, 0, −u_x); correct the opposite way
+      const ux = tx / te, uz = tz / te, mag = Math.min(params.assistUpright * mg * hh * Math.min(1, te / 0.2), params.assistMax * mg * hh);
+      aT[0] = -mag * uz; aT[2] = mag * ux;
+    }
+    for (let i = 0; i < 3; i++) { aF[i]! *= g; aT[i]! *= g; }
+    if (fm > 0) ctx.out.assists.addForce(pelvis, aF as unknown as [number, number, number]);
+    if (aT[0] !== 0 || aT[2] !== 0) ctx.out.assists.addTorque(pelvis, aT as unknown as [number, number, number]);
+    recordAssist();
+  }
+  function recordAssist(): void {
+    for (let i = 0; i < 3; i++) { debug.assistF[i] = aF[i]!; debug.assistT[i] = aT[i]!; }
+    debug.assistFrac = Math.sqrt(aF[0]! * aF[0]! + aF[1]! * aF[1]! + aF[2]! * aF[2]!) / (M * G);
+  }
+
   function updateDebug(): void {
     debug.phase = v.phase; debug.swingSide = v.phase === PHASE_SWING ? v.sw : -1;
     debug.swingS = v.phase === PHASE_SWING ? v.t / v.swingDur : 0;
@@ -803,6 +898,7 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
       writeTones(ctx);
       writeUpper(ctx);
       feedForward(ctx);
+      writeAssist(ctx);
       updateDebug();
       return 'running';
     },

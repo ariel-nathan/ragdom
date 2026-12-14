@@ -134,7 +134,7 @@ export interface LocoRun {
   readonly hash: string;
   readonly msPerStep: number;
 }
-export const COLS = 31;
+export const COLS = 32;
 
 /** Small seed-dependent push at t = 0.5 s so seeds differ (the simulation itself is deterministic). */
 function seedPush(seed: number): Vec3 {
@@ -215,6 +215,7 @@ export async function runLocomotion(spec: LocoSpec, seed: number, params?: Parti
     data[o + 14] = s.footR.position[0]!; data[o + 15] = s.footR.position[2]!;
     data[o + 16] = cc.loco ? 1 : 0; data[o + 17] = cc.state.mode === 'fallen' ? 1 : 0;
     data[o + 18] = cc.loco ? cc.loco.debug.phase : -1;
+    data[o + 31] = cc.state.assist;
     if (c.readJointTorques && c.readJointTorques(jt)) { data[o + 19] = jt[4 * aL + 3]!; data[o + 20] = jt[4 * aR + 3]!; data[o + 21] = jt[4 * hL + 3]!; data[o + 22] = jt[4 * hR + 3]!; }
     data[o + 23] = s.tilt * (s.tiltDirection[0]! * Math.sin(cc.state.heading) + s.tiltDirection[2]! * Math.cos(cc.state.heading));
     // contact-point slip of each foot: velocity of its lowest sole corner (v + ω × r), horizontal, while supporting

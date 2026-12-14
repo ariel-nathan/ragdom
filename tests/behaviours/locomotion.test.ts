@@ -206,3 +206,24 @@ describe('locomotion layer ownership (CharacterController)', () => {
     expect(cc.state.mode).toBe('idle'); // too weak: the command does not start walking
   }, 30000);
 });
+
+describe('locomotion assists', () => {
+  async function walk(params: Record<string, number>, each: (cc: CharacterController, i: number) => void, s = 4): Promise<CharacterController> {
+    const world = await createWorld({ seed: 1 });
+    const c = spawnOnTerrain(world, flatTerrain(world), { heading: 0 });
+    const cc = new CharacterController(c, { handleFalls: false, params: { recoverHandOver: 0, ...params } as never });
+    cc.setVelocity(0, 0.4);
+    for (let i = 0; i < s * 60; i++) { world.step(); cc.update(); each(cc, i); }
+    return cc;
+  }
+  it('off by default: no assist force at all', async () => {
+    await walk({}, (cc) => { expect(cc.state.assist).toBe(0); expect(cc.loco ? cc.loco.debug.assistFrac : 0).toBe(0); });
+  }, 30000);
+  it('on: bounded by assistMax (fraction of body weight), exposed in state, and gone after stop()', async () => {
+    let peak = 0;
+    const cc = await walk({ assistForward: 0.05, assistLateral: 0.05, assistUpright: 0.05, assistMax: 0.04 }, (k) => { peak = Math.max(peak, k.state.assist); expect(k.state.assist).toBeLessThanOrEqual(0.04 + 1e-9); });
+    expect(peak).toBeGreaterThan(0);
+    cc.stop();
+    expect(cc.state.assist).toBe(0);
+  }, 30000);
+});

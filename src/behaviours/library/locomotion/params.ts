@@ -97,4 +97,37 @@ export const LOCOMOTION_PARAMS = {
     default: 1, min: 0, max: 1, step: 1,
     doc: '1: emit recover (the director hands over to bodyBalanceB) when the capture point is out of reach; 0: never (pure walking, for judging the gait alone).',
   },
+  swingPlan: {
+    default: 0, min: 0, max: 1, step: 1,
+    doc: 'Swing foot horizontal path. 0: min-jerk from lift-off to the (moving) foothold. 1: replanned every frame as a quintic from the current reference state (position, velocity, acceleration) to the foothold with the terminal velocity swingEndVel: retargeting bends the path instead of jumping it, and the foot arrives at ground speed by construction.',
+  },
+  swingEndVel: {
+    default: 0, min: -1, max: 1, unit: 'm/s',
+    doc: 'swingPlan 1: horizontal foot velocity along the heading at the end of the horizontal swing (0 = at ground speed; negative = swing-leg retraction).',
+  },
+  // ---- assists: bounded external help on the pelvis (off by default: 0 = pure physics). Fractions of body weight. ----
+  assistForward: {
+    default: 0, min: 0, max: 0.3,
+    doc: 'Assist: horizontal force on the pelvis along the heading that drives the capture point to its reference (fraction of m·g at 0.1 m error, saturating).',
+  },
+  assistLateral: {
+    default: 0, min: 0, max: 0.3,
+    doc: 'Assist: as assistForward, sideways.',
+  },
+  assistUpright: {
+    default: 0, min: 0, max: 0.3,
+    doc: 'Assist: torque on the pelvis against trunk tilt beyond the gait lean (fraction of m·g·h at 0.2 rad error, saturating).',
+  },
+  assistLift: {
+    default: 0, min: 0, max: 0.3,
+    doc: 'Assist: upward force on the pelvis in single support (fraction of m·g).',
+  },
+  assistMax: {
+    default: 0.1, min: 0, max: 0.3,
+    doc: 'Assist: bound on the total force (fraction of m·g; the torque is bounded by assistMax·m·g·h).',
+  },
+  assistCutoff: {
+    default: 0.25, min: 0.05, max: 1, unit: 'm',
+    doc: 'Assist fades out (0.2 s) while the capture point is this far from its reference or the trunk tilts 25° beyond the lean: a disturbance stays real.',
+  },
 } as const;
