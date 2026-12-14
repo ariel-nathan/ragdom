@@ -172,8 +172,10 @@ const BLOCK_DIST = 0.02, BLOCK_PROGRESS = 0.003, BLOCK_TIME = 0.6, BLOCK_TIME_RE
  *  A hand on its way to the body, the head or the other arm has 1.6 s (a hand to a wound comes in about 1-1.5 s; one that
  *  takes longer is honestly declined, rather than arriving late: the neck behind a hand knocked back by the hit came in
  *  at 2.2 s); one going down to the shin or the foot (a bend) has REACH_DEADLINE_LOW. (It reports; the hand goes on, and
- *  a later arrival still reports 'reached'.) */
-const REACH_DEADLINE = 1.6, REACH_DEADLINE_LOW = 2.5;
+ *  a later arrival still reports 'reached'.) A recovery step taken meanwhile extends it by the time the step takes
+ *  (a foot in the air while on its feet), by up to STEP_EXTRA (s): a hand arriving a little late during a step is better
+ *  than no hold (with no cap, the neck behind a staggering body came in at 2.2 s again). */
+const REACH_DEADLINE = 1.6, REACH_DEADLINE_LOW = 2.5, STEP_EXTRA = 0.3;
 /** Path clock lag (paths routed round the head only): while the hand is more than LAG_GAP0 (m) behind its command the
  *  path clock slows, by up to LAG_SLOW (fraction of real time) at LAG_GAP0 + LAG_GAP1. Run on ahead, the command (going
  *  behind the head) was reached by the shortest way, over the top: the hand landed on the crown, pushed the head down
@@ -545,6 +547,7 @@ export const armReach = defineBehaviour({
     let slips = 0;
     let deadline = REACH_DEADLINE;
     const gotThere = new Uint8Array(2);
+    const STEPT = new Float64Array(1); // time spent stepping since the target started (extends the deadline)
     let upright = true; // the body is on its feet (posture sensor: upright / crouched), set each update
     const CPR = Float64Array.of(1, 1); // comfort scale on arrival (gives way while the palm is held off the surface)
     const lastGap = new Float64Array(2); // the palm's gap to the target part's surface at the last step (arrived part targets)
@@ -1301,8 +1304,10 @@ export const armReach = defineBehaviour({
         resolveParams();
       },
       update(ctx) {
-        if (SC[6]! < 0) SC[6] = ctx.elapsed;
+        if (SC[6]! < 0) { SC[6] = ctx.elapsed; STEPT[0] = 0; }
         upright = ctx.sensors.posture === 'upright' || ctx.sensors.posture === 'crouched';
+        // a step under way (on its feet, one foot in the air): the deadline waits for it
+        if (upright && (!ctx.sensors.footL.contact || !ctx.sensors.footR.contact)) STEPT[0] = STEPT[0]! + ctx.dt;
         if (REL.T[2]! > 0) {
           // release: eased commands, kept on the leash (an arm held up by the body does not wind up and then
           // spring free); done when the arm's commands have met the frame below
@@ -1504,7 +1509,7 @@ export const armReach = defineBehaviour({
           // the palm's gap is over COMF_PREC or the hand is more than COMF_PREC_D off its point, and comes back
           // (COMF_BACK per s) once both are under COMF_PREC_OFF, COMF_PREC_D_OFF; between the two it stays (on the surface the posture
           // stays the comfortable one)
-          if (u < 1) CPR[h] = 1;
+          if (u < 1 || ownArm !== 0) CPR[h] = 1; // (a palm on the other arm keeps the girdle's pull: without it, a shrug)
           else if (lastGap[h]! > COMF_PREC || lastDist[h]! > COMF_PREC_D) { CPR[h] = CPR[h]! - COMF_GIVE * dt; if (CPR[h]! < 0) CPR[h] = 0; }
           else if (lastGap[h]! < COMF_PREC_OFF && lastDist[h]! < COMF_PREC_D_OFF) { CPR[h] = CPR[h]! + COMF_BACK * dt; if (CPR[h]! > 1) CPR[h] = 1; }
           // command: tracks the path point, pulled toward the joint-space interpolation start → goal
@@ -1694,7 +1699,7 @@ export const armReach = defineBehaviour({
           }
           // (at the deadline a hand near the other arm but not on it is judged by the plain tolerance: hovering 5 cm
           // off the back of the shoulder it is not there yet)
-          if (!reached[h] && !unreachableSent[h] && RT[0]! === 0 && dist > (ownArm !== 0 && !onLimb ? params.tolerance : tolH) && ctx.elapsed - SC[6]! >= deadline - 1e-9) {
+          if (!reached[h] && !unreachableSent[h] && RT[0]! === 0 && dist > (ownArm !== 0 && !onLimb ? params.tolerance : tolH) && ctx.elapsed - SC[6]! >= deadline + Math.min(STEPT[0]!, STEP_EXTRA) - 1e-9) {
             // past the deadline from the target's start (the path itself may not have arrived yet)
             unreachableSent[h] = 1;
             const e = evUnreach[h]!;

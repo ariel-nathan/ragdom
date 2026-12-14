@@ -57,7 +57,8 @@
  *  - Falling (trunk tilt 0.5 → 0.9 rad, 0.3 → 0.6 for a forward fall): the reaction returns to
  *    the hang and the arms go to tone 1 (what they get once the balance layer lets go).
  *  - Contralateral swing: shoulder flexion `stepSwing` deg per m/s of a swinging foot's forward
- *    speed relative to the COM on the opposite arm, −0.5× on the same side.
+ *    speed relative to the COM on the opposite arm, −0.5× on the same side. Off while a layer 'locomotion' runs
+ *    below (the walking controller owns the arm swing).
  *  - Idle sway: seeded smooth noise (~0.2 Hz, `sway` deg) on shoulder / elbow targets.
  * Layers above (armReach, flinch, bracing) override pose and tone with their own weights,
  * so the layer yields cleanly.
@@ -190,7 +191,8 @@ export const armsCounterbalance = defineBehaviour({
       let fx = s.chestForward[0]!, fz = s.chestForward[2]!;
       const fl = Math.sqrt(fx * fx + fz * fz);
       if (fl > 1e-6) { fx /= fl; fz /= fl; } else { fx = 0; fz = 0; }
-      const K = params.stepSwing * DEG, cap = 2.5 * K;
+      // (none over a walking controller: the layer 'locomotion' below owns the arm swing there)
+      const K = ctx.layerBelow?.('locomotion') ? 0 : params.stepSwing * DEG, cap = 2.5 * K;
       let sw0 = 0, sw1 = 0;
       if (footL >= 0 && !s.footL.contact) {
         const v = (s.footL.velocity[0]! - s.comVel[0]!) * fx + (s.footL.velocity[2]! - s.comVel[2]!) * fz;
