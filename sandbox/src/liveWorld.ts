@@ -21,7 +21,7 @@ import type { Recording } from '../../src/harness/types';
 import type { FootEvent } from './footMarkers';
 import { characterState, conditionWords, worstBleed, type CharacterState } from './words';
 import { startFall } from '../../src/behaviours/library/falls/index';
-import { AnimatedLocomotion } from '../../src/behaviours/library/locomotion/animated/index';
+import { AnimatedLocomotion, createClipGait } from '../../src/behaviours/library/locomotion/animated/index';
 import { InjuryDirector, JOINT_SLOTS, type HitKind, type InjuryEvent, type Wound } from '../../src/behaviours/library/injury/index';
 import type { Vec3 } from '../../src/core/types';
 import { bodyLocalPoint } from './recordedWounds';
@@ -69,6 +69,9 @@ export interface LiveOptions {
   readonly tire?: boolean;
   /** Spine segments of the body (`?spine=4`: the 21-part four-segment spine variant, src/rig/variants.ts). Default 2 (today's 19-part body). */
   readonly spine?: 2 | 4;
+  /** Pose source of animated walking (`?gait=procedural`): the baked Quaternius clips (createClipGait, default here) or
+   *  the procedural stand-in (the library default). */
+  readonly gait?: 'clip' | 'procedural';
 }
 
 /** bodyBalanceB params of "Tire in long staggers" (on) and their defaults (off). */
@@ -319,7 +322,7 @@ export class LiveSession {
     this.walkT0 = this.world.time;
     if (!this.walkingOn) return;
     for (const c of this.characters) {
-      const w = new AnimatedLocomotion(this.world, c, { handleFalls: false });
+      const w = new AnimatedLocomotion(this.world, c, { handleFalls: false, ...(this.opts.gait === 'procedural' ? {} : { source: createClipGait(c.rig) }) });
       this.walkers[c.id] = w;
       this.injuries[c.id]?.setLocomotion(w);
       this.walkHeading[c.id] = Number.isFinite(c.sensors.heading) ? c.sensors.heading : 0;
