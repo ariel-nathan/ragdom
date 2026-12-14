@@ -469,7 +469,8 @@ export class CharacterController {
       else if (standing && !want) { this.startBalance(BAL_FADE_IN); this.setMode('idle', t); }
       else if (this.tracker) {
         const d = this.tracker.debug;
-        if (trackStep >= 0 && d.speedCmd <= this.trackOpts.down) this.startWalkWarm(trackStep);
+        // down to the walker at a footstep once the command and the body have both slowed to downSpeed (+ 0.1)
+        if (trackStep >= 0 && d.speedCmd <= this.trackOpts.down && this.state.speed <= this.trackOpts.down + 0.1) this.startWalkWarm(trackStep);
         const m: LocomotionMode = !want ? 'stopping' : Math.abs(d.turnRate) > 0.6 ? 'turning' : 'moving';
         this.setMode(m, t);
       } else if (this.loco) {
