@@ -195,6 +195,8 @@ export class BodyFall {
   private lieA = 0;
   /** Sit route: 1 once the body has started to tip back (balance error beyond descendTolerance): the hands go back. */
   private sitTip = 0;
+  /** Side-sit: time the squat has been complete, low and still without sitting (stall: the body is let sit back). */
+  private sitStall = 0;
   /** Side-sit: first hand load, low-passed over 0.2 s (the touch spike is not a load). */
   private hAf = 0;
   /** Side-sit: 1 once the first hand carries its load (braked lowering). */
@@ -319,7 +321,7 @@ export class BodyFall {
     this.dcS1 = 0; this.dcS2 = 0; this.dcHold = 0; this.armK = 0; this.dcSupported = 0;
     this.dcWait = this.dc > 0 ? 1 : 0; this.dcWaitT = 0; this.dcQuiet = 0; this.announced = 0;
     if (this.dcWait === 0) this.release();
-    this.fbHip = 0; this.fbAnk = 0; this.fbAbd = 0; this.fbIF = 0; this.fbIL = 0; this.dcS3 = 0; this.dcLean = 0; this.dcFa = 0; this.lieA = 0; this.autoSide = 0; this.sitTip = 0; this.hAf = 0; this.sitBrake = 0; this.armMask[0] = 1; this.armMask[1] = 1;
+    this.fbHip = 0; this.fbAnk = 0; this.fbAbd = 0; this.fbIF = 0; this.fbIL = 0; this.dcS3 = 0; this.dcLean = 0; this.dcFa = 0; this.lieA = 0; this.autoSide = 0; this.sitTip = 0; this.sitStall = 0; this.hAf = 0; this.sitBrake = 0; this.armMask[0] = 1; this.armMask[1] = 1;
     this.dropK = 0;
     this.yieldF.fill(0); this.armYield = 0; this.yieldArm = -1;
     this.ko = 0;
@@ -786,6 +788,12 @@ export class BodyFall {
       // the squat deepens again only while the hand keeps half that load and the pelvis sinks slower than descendSinkSpeed
       if (this.sitBrake === 0 && this.hAf >= p.descendHandWeightN) { this.sitBrake = 1; ctx.emit('descentStage', { stage: 'handLoaded' }); }
       if (this.dcSupported === 0 && pelY < p.descendSitTouchY) this.dcSupported = 1;
+      // stalled squat: the sit pose is complete, the pelvis is below the let-go height and has stopped sinking, propped on
+      // the hands (a deep squat that balances over the feet and hands never reaches descendSitTouchY): let it sit back
+      if (this.dcSupported === 0 && this.dcS2 >= 1 && pelY < p.descendSitLetGoY && Math.abs(st[this.pelvisPart * STRIDE + 8]!) < 0.05) {
+        this.sitStall += dt;
+        if (this.sitStall >= 0.5) this.dcSupported = 1;
+      } else this.sitStall = 0;
       // forearm lowering (descendForearm): below descendForearmY with the hand loaded the trunk bends down over that arm,
       // rate-limited (descendForearmTime) and only while the head sinks slower than descendHeadSpeed and the hand keeps load
       let headOk = 1;
@@ -818,7 +826,7 @@ export class BodyFall {
       const gate = this.dcSupported === 1 ? 1 : this.sitBrake === 1 ? brake : this.dcLean > 0 ? 0 : Math.max(0, 1 - err / p.descendTolerance);
       this.dcS2 = Math.min(1, this.dcS2 + gate * dt / p.descendKneelTime);
       this.armK = Math.min(1, this.armK + dt / 0.4);
-      if (pelF >= p.descendLoadN) { this.dc = 3; this.dcHold = 0; ctx.emit('descentStage', { stage: 'seated' }); }
+      if (pelF >= p.descendLoadN || this.sitStall >= 0.5) { this.dc = 3; this.dcHold = 0; ctx.emit('descentStage', { stage: 'seated' }); }
       return PHASE_PROTECT;
     }
     if (this.dc === 3 && side !== 0) {
