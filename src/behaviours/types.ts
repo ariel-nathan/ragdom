@@ -73,6 +73,15 @@ export interface ControlFrame {
    * always carry it; optional only so that older hand-made frames still type-check.
    */
   readonly frictionScale?: Float32Array;
+  /**
+   * Per JOINT: multiplier on the muscle layer's gravity-compensation feed-forward of that joint
+   * (MuscleOptions.gravityCompensation; no effect while that option is off), default 1. 0 lets a layer switch the
+   * feed-forward off where gravity is meant to act (a controlled descent, a fall). Blends like toneScale:
+   * scale = scale_below · lerp(1, scale_layer, layerWeight); sanitised to >= 0 (NaN → no influence); joints outside
+   * a layer's region mask get 1, so it is restored as the layer fades out or stops. Optional only so that older
+   * hand-made frames still type-check.
+   */
+  readonly gravityScale?: Float32Array;
 }
 
 /**
