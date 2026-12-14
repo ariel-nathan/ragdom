@@ -149,6 +149,9 @@ export const BALANCE_B_TUNING = {
   splitToeShare: 0.15,
   // splitToeSink: added to splitToeShare per unit of applied sink (a deep split loads the rear toe)
   splitToeSink: 0,
+  // splitKnee > 0: the rear (toe-standing) leg of a held split gives at the knee: its sole target rises by an offset integrated from
+  // (measured load share - wanted toe share) x splitKnee (m/s per unit share), within [0, splitKneeMax] m (0 = off)
+  splitKnee: 0, splitKneeMax: 0.12,
   // liftLeg (param): the lifted foot's clearance (m), the weight shift + lift duration (s), and the give-up: the capture point this far
   // (m) outside the stance sole for liftOutT s ends the stance with balanceLost 'singleSupport'
   liftHeight: 0.05, liftDur: 0.4, liftOut: 0.03, liftOutT: 0.05,
@@ -3040,6 +3043,19 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     L.solve(pel, 0, Qx, 0, solePt, 0, footQ, 0, kneeDir, 0, pose);
   }
 
+  /** splitKnee: the held split's rear leg shortens (sole target up) while it carries more than its toe share. */
+  let spKnee = 0;
+  function splitKneeGive(k: number, dt: number): void {
+    const T = BALANCE_B_TUNING;
+    if (k !== cmdFoot) return;
+    if (splitHold && cmdLanded && stance[k] === 1 && contact[k] === 1) {
+      const want = Math.min(0.6, T.splitToeShare + T.splitToeSink * sinkA);
+      spKnee = Math.min(Math.max(spKnee + T.splitKnee * (load[k]! - want) * dt, 0), T.splitKneeMax);
+    } else spKnee *= Math.exp(-dt / 0.2);
+    solePt[1] = solePt[1]! + spKnee;
+    debug.split[2 + k] = spKnee;
+  }
+
   /** splitGain: integrate stance leg k's length offset from its load-share error and lower its sole target by it. */
   function splitLeg(k: number, dt: number): void {
     const T = BALANCE_B_TUNING;
@@ -3085,6 +3101,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         // a planted foot that is not (yet) supporting is pressed down a little
         if (stance[k] === 1 && contact[k] === 0) solePt[1] = solePt[1]! - 0.015;
         if (BALANCE_B_TUNING.splitGain > 0) splitLeg(k, ctx.dt);
+        if (BALANCE_B_TUNING.splitKnee > 0) splitKneeGive(k, ctx.dt);
         if (contact[k] === 1) { nrm[0] = sNrm[3 * k]!; nrm[1] = sNrm[3 * k + 1]!; nrm[2] = sNrm[3 * k + 2]!; }
         else { nrm[0] = 0; nrm[1] = 1; nrm[2] = 0; }
         fwd[0] = Math.sin(plantedYaw[k]!); fwd[1] = 0; fwd[2] = Math.cos(plantedYaw[k]!);
