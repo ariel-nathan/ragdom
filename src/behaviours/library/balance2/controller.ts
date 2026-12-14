@@ -105,9 +105,12 @@ export const BALANCE_B_TUNING = {
   // that their weighted mean IS the desired COP wherever it lies in the hull of the two soles (alternating minimisation over the
   // two sole rectangles and the split, copSplit iterations); off, each foot takes its nearest point to the desired COP and the
   // split is the projection on the segment between them, which falls inside the hull when the desired COP is on a diagonal edge
-  copSplit: 0,
+  copSplit: 1,
   // copSplitMin: with copSplit, each foot keeps at least this share of the load (a fully unloaded planted foot lifts)
   copSplitMin: 0,
+  // slideLoad > 0: in double support a planted foot sliding faster than slideV m/s keeps at least slideLoad of the load (an unloaded
+  // foot has no friction: on a slope it slides downhill and the reference chases it)
+  slideLoad: 0.15, slideV: 0.1,
   // standing undisturbed, a planted foot carrying less than lowLoad of the weight: ankle tone x lowAnkle (it lies flat on the ground
   // instead of being rocked onto a corner by the ankle drive); 1 = off
   lowLoad: 0.15, lowAnkle: 0.3,
@@ -136,7 +139,7 @@ export const BALANCE_B_TUNING = {
   // reachModel: cap steps to the planner's measured reach (planner.ts REACH_TABLE); tdModel 2: during a swing predict
   // touchdown tdLead s before its commanded end (1: also before lift-off, 0: tdFrac); crossMax > 0 allows crossover
   // footholds (off: the swing path does not route around the stance leg yet)
-  overLat: 0.07, replanTolLon: 0.04, replanTolLat: 0.02, tdFrac: 0.88, reachModel: 1, tdModel: 2, tdLead: 0.05, reachScale: 1, reachTable: 0, crossMax: 0, loadPenalty: 0.15, evalFeet: 1,
+  overLat: 0.05, replanTolLon: 0.04, replanTolLat: 0.02, tdFrac: 0.84, reachModel: 1, tdModel: 2, tdLead: 0.02, reachScale: 1, reachTable: 2, crossMax: 0, loadPenalty: 0.15, evalFeet: 1,
   settle: 1, settleMargin: 0.04, settleGlide: 0.03, closeLon: 0.28, closeLatMin: 0.12, closeLatMax: 0.4, seqMargin: 0, seqLag: 0.08,
   reachDown: 0.15, reachRate: 0.6, nrmFilter: 0.08, nrmSnap: 0.05, nrmMaxTilt: 0.27, unplT: 0.03, unplClr: 0.01, unplActive: 9, unplLate: 9, downQuiet: 3, fallFrac: 0.66,
   lightLoad: 0.2,
@@ -144,7 +147,7 @@ export const BALANCE_B_TUNING = {
   stanceRamp: 0.1, pelvisRise: 0.25,
   swingTravelA: 0.16, swingTravelB: 0.86, swingPeak: 0.55,
   liftHip: 2, liftKnee: 0.4,
-  eventDelay: 0.1, eventActive: 0.06, eventRenew: 0, ctlRenew: 0, eventLift: 1, eventLiftShort: 0.1, eventLiftAct: 0,
+  eventDelay: 0.1, eventActive: 0.06, eventRenew: 1, ctlRenew: 0, eventLift: 1, eventLiftShort: 0.1, eventLiftAct: 0,
   // control mirror of the step bookkeeping (the values the announcement had when the drift anchor was tuned): the swing
   // reads these, the event parameters above and unplHold / annLate change only when and what is announced
   ctlDelay: 0.1, ctlActive: 0.06, ctlHold: 0.2, ctlLate: 0.11,
@@ -164,6 +167,19 @@ export const BALANCE_B_TUNING = {
   // swingPeak) with durations scaled by durScale and floored at durFloor; faster steps (support must arrive within
   // about 0.3 s: the stance leg cannot buy time) keep the plain timing and fastPeak/fastOuter; closing steps
   // (closePlain) always use the plain swing. tdGate > 0: touchdown only with the lowest sole corner that close.
+  // first short step (firstDur s > 0): when a fall is mostly sideways (|lateral| >= firstLat x |forward-backward| COM velocity) and fast
+  // (horizontal COM speed >= firstDurV m/s at lift-off; measured: 0.8 at push 60, 1.0 at push 75 in every direction), the first recovery
+  // swing takes at most firstDur s and reaches firstReach x the reach model (the foot meets the ground about 0.18 s after lift-off and
+  // covers about 0.27 m by then, measured at lateral push 75); the plan then expects the stagger that follows (0 = off)
+  // (round 17: firstDur 0.18, firstLat 1.5: lateral push 75 recovered 0 -> 20 of 20, pass unchanged; firstReach < 1 or firstDur >= 0.2
+  // lose it again: 0 of 20)
+  // (round 19 default: firstDur 0.18, firstLat 1.5; a stopgap until the swing foot is chosen by load, crossPick)
+  firstDur: 0.18, firstDurV: 0.9, firstReach: 1, firstLat: 1.5,
+  // swing foot by load (crossPick 1): in a fast sideways fall (same test as firstDur: |lateral| >= crossPickLat x |forward-backward| COM
+  // velocity, speed >= crossPickV m/s, decided at the first plan) the body rotates about the OUTER foot's edge and the inner foot unloads
+  // within a frame (measured at lateral push 75: 0.45 then 0.00 m·g); the first recovery step is then taken by the inner foot, crossing in
+  // front of the loaded outer foot (crossover up to crossPickMax m beyond its line), instead of lifting the only loaded foot (0 = off)
+  crossPick: 0, crossPickV: 0.9, crossPickLat: 1.5, crossPickMax: 0.25,
   durScale: 0.75, durFloor: 0.24, tdGate: 0, accSpeed: 0.8, fastPeak: 0.42, fastOuter: 0.6, closePlain: 1, durSpeedMin: 0,
   // horizontal travel profile exponents (see buildTravel; 2/2 = minimum jerk)
   travP: 2, travQ: 2,
@@ -198,10 +214,10 @@ export const BALANCE_B_TUNING = {
   // and has grown for resK frames in a row while the pelvis turns faster than resW rad/s (horizontal axes: the body pitching or rolling
   // over; recovering runs measured <= 0.61 rad/s at residuals up to 1.2 m, push-180-100 1.9 rad/s) and the capture point is more than
   // resXi m from the COM; first recovery step only; optional stance tilt confirm resTilt. Proposed 0.7 with ncGrow 0.25 under descA
-  resFail: 0, resK: 3, resTilt: 0, resW: 1.2, resXi: 0.4,
+  resFail: 0.7, resK: 3, resTilt: 0, resW: 1.2, resXi: 0.4,
   // ncGrow > 0: give up (notCapturable) when, after at least one recovery step, the planner finds the next plan not capturable while
   // the capture-point margin is below -ncGrow m and has shrunk for resK frames in a row
-  ncGrow: 0,
+  ncGrow: 0.25,
   rollFail: 1, rollM: 0.3, rollTilt: 0.06, rollRate: 1.5,
   // trailSup 1: a foot carrying less than trailSupLoad of the weight and moving faster than trailSupV m/s (dragged) is not support
   trailSup: 0, trailSupLoad: 0.1, trailSupV: 0.3,
@@ -227,10 +243,10 @@ export const BALANCE_B_TUNING = {
   // shaped single-support descent (descA > 0, m/s^2): from lift-off the pelvis height targets go to the touchdown height (the lower of the
   // swing reach height and each stance leg's reach at the hip predicted for touchdown) on a bang-bang profile with |acceleration| <= descA
   // that arrives at zero speed, so the stance knee lowers the body early, under load, instead of the stance leg vaulting and dropping late
-  descA: 0,
+  descA: 5,
   // descRef > 0: with descA, the pelvis height targets stay at most descRef m below the measured pelvis (the PD lag otherwise pulls the
   // body down faster than the profile)
-  descRef: 0,
+  descRef: 0.01,
   // descDrive > 0: with descA the stance legs DRIVE the profile instead of following the body: the pose height target is the profile
   // itself (descRef ignored) and the stance feed-forward vertical force is m (g - profile acceleration) plus descDrive * (heightKp on
   // the profile-height error, clamped to +-5 cm, and heightKd on the profile-velocity error), both ways
@@ -270,10 +286,10 @@ export const BALANCE_B_TUNING = {
   // pelvis reach assist (swing): the pelvis pitches forward by reachPitch rad per m that the landing point lies more than reachB0 m behind
   // the pelvis (at most reachMax rad; the hip's 25 deg extension limit otherwise caps a backward step), ramped in over the first
   // reachRamp of the swing; reachYaw does the same for lateral steps, yawing the pelvis to bring the swing hip toward the target; 0 = off
-  reachPitch: 0, reachYaw: 0, reachB0: 0.15, reachMax: 0.3, reachRamp: 0.3,
+  reachPitch: 1, reachYaw: 0, reachB0: 0.15, reachMax: 0.3, reachRamp: 0.3,
   // liftN > 0: swing lift-off height profile 1 - (1 - u)^liftN up to the peak (default shape is liftN 4: the foot leaves at full speed
   // and decelerates at 12 h / T^2, whose reaction unloads the stance sole; 2 = constant deceleration 2 h / T^2, same peak time)
-  liftN: 0,
+  liftN: 2,
   // the swing leg's IK frame starts as the stance leg's (desired pelvis orientation, commanded pelvis position) and blends to the
   // measured pelvis over the first swBlend of the swing (the switch otherwise jumps the joint targets and kicks the loaded sole; 0 = off)
   swBlend: 0,
@@ -319,7 +335,7 @@ export const BALANCE_B_TUNING = {
   // while the body is slow: COM speed below closeDegV, capture point within closeDegM of the support edge (or outside
   // it), closeDegT s after the landing (the trailing foot goes beside the new one, where the capture point is heading)
   closeDeg: 0, closeDegV: 0.35, closeDegM: 0.02, closeDegT: 0.05, closeDegLon: 0.12, closeDegShift: 0.08, closeDegLat: 0,
-  closeEarly: 0.03, closeOff: 0.03, // (round 8, level ground only: push 30 pass 70 -> 80, push 75 7 -> 18; on slopes it cost slope-up pass) closeOff: closeOff: s off the ground (0 = off)
+  closeEarly: 0.03, closeOff: 0, // (round 8, level ground only: push 30 pass 70 -> 80, push 75 7 -> 18; on slopes it cost slope-up pass) closeOff: closeOff: s off the ground (0 = off)
   // planner capturability test: longest step sequence (0 = off); see planner.ts and BalanceBDebug.notCapturable
   // capMargin (m): notCapturable only beyond this residual (push 60-75 recoveries miss by <= 1.1 m in the model, falls at
   // push 75-100 by >= 1.8 m: the residual grows exponentially once the sequence falls behind)
@@ -480,7 +496,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     accSw: 1, exAx: 0, exAz: 0, swRate: 1, cross: 0, crossPlan: 0, swingT: 0.5, swingDur: 0.36, swingHeight: 0.08, swingHold: 0.5, shiftT: 0.5, shiftMax: 0.15,
     startYaw: 0.5, targetYaw: 0.5, heading: 0.5, omega: 3.2, groundY: 0.5, weakness: 1.5,
     desperation: 0.5, legDecay: 1.5, giveTimer: -0.5, staggerT: 0.5, calmT: 0.5, lastLand: -10.5, failT: 0.5, bothOff: 0.5, bodyT: 0.5,
-    time: 0.5, dt: 0.016, recoverySteps: 0, totalSteps: 0, closeSteps: 0, marginNow: 0.5, marginPred: 0.5, speed: 0.5,
+    time: 0.5, dt: 0.016, firstState: -1, crossState: -1, crossFoot: -1, recoverySteps: 0, totalSteps: 0, closeSteps: 0, marginNow: 0.5, marginPred: 0.5, speed: 0.5,
     shortfall: 0.5, notCapturable: 0, capSteps: 0, capResidual: 0.5, pelvisCmdY: 0.9, pelvisPoseY: 0.9, dropV: 0.5, dropVs: 0.5, resPrev: 0.5, resRun: 0, mgPrev: 0.5, mgRun: 0, descY: 0.9, descV: 0.5, descAcc: 0.5, descOn: false, ffSum: 0.5, refGlide: 0.5, lastFoot: -1, calmLand: false, refHold: false, pickFoot: -1, pickT: 0.5, settleHold: false, fixed: false, ncLanded: false, ncRun: 0, ncConfirmed: 0, thrown: 0, thrownFoot: -1, anchored: false, swingN: 0, swingFlat: 0.5, setT: 0,
     marginReal: 0.5, realT: 0.5, copClamp: 0.5, extConf: 0.5, dsT: 0.5, efOn: 0.5, efSus: 0.5, efLast: -10.5,
   };
@@ -814,7 +830,36 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   function stepTime(urg: number): number {
     const u = Math.min(Math.max(Math.max(urg, v.desperation), 0), 1);
     const t = params.stepDuration + (params.minStepDuration - params.stepDuration) * u;
-    return accRegime() && v.speed >= BALANCE_B_TUNING.durSpeedMin ? Math.max(BALANCE_B_TUNING.durFloor, t * BALANCE_B_TUNING.durScale) : t;
+    const r = accRegime() && v.speed >= BALANCE_B_TUNING.durSpeedMin ? Math.max(BALANCE_B_TUNING.durFloor, t * BALANCE_B_TUNING.durScale) : t;
+    return firstShort() ? Math.min(r, BALANCE_B_TUNING.firstDur) : r;
+  }
+
+  /** Planning or flying the first recovery step of the disturbance (recoverySteps counts lift-offs). */
+  function firstSwing(): boolean {
+    return v.recoverySteps === 0 || (v.recoverySteps === 1 && v.mode === MODE_SWING);
+  }
+
+  /** The inner foot takes the first step, crossing over (see BALANCE_B_TUNING.crossPick); -1 when not, else the inner foot. */
+  function crossPickFoot(): number {
+    if (BALANCE_B_TUNING.crossPick <= 0 || !v.disturbed || !firstSwing()) { v.crossState = -1; return -1; }
+    if (v.crossState < 0) {
+      const fx = hfx(), fz = hfz(), lon = vel[0]! * fx + vel[2]! * fz, lat = vel[0]! * fz - vel[2]! * fx;
+      v.crossState = Math.abs(lat) >= BALANCE_B_TUNING.crossPickLat * Math.abs(lon) && Math.sqrt(lon * lon + lat * lat) >= BALANCE_B_TUNING.crossPickV ? 1 : 0;
+      // falling to the right (lat < 0, left = (fz, -fx)): the inner foot is the left one
+      v.crossFoot = lat < 0 ? 0 : 1;
+    }
+    return v.crossState === 1 ? v.crossFoot : -1;
+  }
+
+  /** The first short step applies (see BALANCE_B_TUNING.firstDur). */
+  function firstShort(): boolean {
+    if (BALANCE_B_TUNING.firstDur <= 0 || !v.disturbed || !firstSwing()) { v.firstState = -1; return false; }
+    // decided once, at the first plan of the disturbance, and held for the whole first swing
+    if (v.firstState < 0) {
+      const fx = hfx(), fz = hfz(), lon = vel[0]! * fx + vel[2]! * fz, lat = vel[0]! * fz - vel[2]! * fx;
+      v.firstState = Math.abs(lat) >= BALANCE_B_TUNING.firstLat * Math.abs(lon) && Math.sqrt(lon * lon + lat * lat) >= BALANCE_B_TUNING.firstDurV ? 1 : 0;
+    }
+    return v.firstState === 1;
   }
 
   function urgency(): number {
@@ -838,7 +883,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     // tdModel 1: touchdown model before and during the swing, 2: only during the swing
     const TD = RM && (BALANCE_B_TUNING.tdModel === 1 || (BALANCE_B_TUNING.tdModel === 2 && inSwing));
     const Tsw = inSwing ? v.swingDur : T;
-    planIn.Tswing = RM ? Tsw : 0; planIn.reachScale = BALANCE_B_TUNING.reachScale; planIn.capBack = BALANCE_B_TUNING.capBack; planIn.backLim = 0; planIn.reachTable = BALANCE_B_TUNING.reachTable; planIn.crossMax = inSwing && v.cross === 0 ? 0 : BALANCE_B_TUNING.crossMax;
+    planIn.Tswing = RM ? Tsw : 0; planIn.reachScale = BALANCE_B_TUNING.reachScale * (firstShort() ? BALANCE_B_TUNING.firstReach : 1); planIn.capBack = BALANCE_B_TUNING.capBack; planIn.backLim = 0; planIn.reachTable = BALANCE_B_TUNING.reachTable; planIn.crossMax = crossPickFoot() === sw ? BALANCE_B_TUNING.crossPickMax : inSwing && v.cross === 0 ? 0 : BALANCE_B_TUNING.crossMax;
     if (inSwing) { planIn.wx = swingStart[0]!; planIn.wz = swingStart[2]!; } else { planIn.wx = footPos[3 * sw]!; planIn.wz = footPos[3 * sw + 2]!; }
     // touchdown lead: the foot meets level ground about tdLead before the commanded end; ground falling away under the
     // target (downhill, a step down) meets it later: tdDropK s per m of drop below the stance foot's ground
@@ -1177,11 +1222,14 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
    * Leaves the winner in cand, v.pickFoot and v.pickT.
    */
   function pickStep(): void {
-    const T0 = stepTime(urgency()), T1 = accRegime() && v.speed >= BALANCE_B_TUNING.durSpeedMin ? Math.max(BALANCE_B_TUNING.durFloor, params.minStepDuration * BALANCE_B_TUNING.durScale) : params.minStepDuration;
+    const T1r = accRegime() && v.speed >= BALANCE_B_TUNING.durSpeedMin ? Math.max(BALANCE_B_TUNING.durFloor, params.minStepDuration * BALANCE_B_TUNING.durScale) : params.minStepDuration;
+    const T0 = stepTime(urgency()), T1 = firstShort() ? Math.min(T1r, BALANCE_B_TUNING.firstDur) : T1r;
     let best = Infinity, nc = 0, ncs = 0, ncr = 0, ncx = 0;
     v.pickFoot = -1;
+    const cpf = crossPickFoot();
     for (let k = 0; k < 2; k++) {
       if (stance[k] !== 1 || stance[1 - k] !== 1) continue;
+      if (cpf >= 0 && k !== cpf) continue;
       const shift = 0; // recovery steps lift at once (no weight shift); a loaded foot only costs the penalty
       const pen = contact[k] === 1 ? BALANCE_B_TUNING.loadPenalty * Math.max(0, load[k]! - 0.4) : 0;
       for (let i = 0; i < 2; i++) {
@@ -2038,6 +2086,11 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
           if (m2 > 1e-6) wb = Math.min(Math.max(((copDes[0]! - v2[0]!) * mx + (copDes[1]! - v2[1]!) * mz) / m2, 0), 1);
         }
         if (BALANCE_B_TUNING.copSplit > 0) wb = Math.min(Math.max(wb, BALANCE_B_TUNING.copSplitMin), 1 - BALANCE_B_TUNING.copSplitMin);
+        if (BALANCE_B_TUNING.slideLoad > 0) {
+          const sv2 = BALANCE_B_TUNING.slideV * BALANCE_B_TUNING.slideV;
+          if (footVel[3 * b]! ** 2 + footVel[3 * b + 2]! ** 2 > sv2 && wb < BALANCE_B_TUNING.slideLoad) wb = BALANCE_B_TUNING.slideLoad;
+          else if (footVel[3 * a]! ** 2 + footVel[3 * a + 2]! ** 2 > sv2 && wb > 1 - BALANCE_B_TUNING.slideLoad) wb = 1 - BALANCE_B_TUNING.slideLoad;
+        }
       }
       if (b >= 0) {
         // a foot that has just touched down takes its share of the weight over stanceRamp seconds (a step change

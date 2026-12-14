@@ -777,7 +777,7 @@ class WorldImpl implements World {
       const mv = frame.minVelocityIterations;
       if (mv !== undefined && mv > reqVel) reqVel = mv;
       const c = performance.now();
-      ch.muscles.apply(frame, ch.states);
+      ch.muscles.apply(frame, ch.states, ch.contacts, dt);
       ch.applySleepPolicy(frame);
       ch.wakeOnCommandChange(frame);
       ch.updateAssistStats(frame);

@@ -397,6 +397,32 @@ describe('judge: classification of synthetic runs', () => {
     expect(peakPartSpeed(make('hand_r', 'forearm_r', 1.0, 1.0, 60), 15)).toBeLessThanOrEqual(15);
   });
 
+  it('two pushes: each excuses its own struck body in its own window (the weaker push may be the light one)', () => {
+    const masses: Record<string, number> = { pelvis: 10, hand_r: 0.46, forearm_r: 1.2 };
+    const names = Object.keys(masses);
+    const mk = (meta: Record<string, number | string>, t0: number, v: number, who = 'hand_r') => {
+      const rec = makeRecording({ steps: 300, dt: DT, bodies: names.map((n) => ({ ...body('c0.' + n, 0, 'character', names.indexOf(n)), mass: masses[n]! })) });
+      const nb = rec.bodies.length;
+      const maxPart = new Float32Array(rec.steps);
+      const fi = names.indexOf(who);
+      const i0 = frames(t0);
+      maxPart[i0] = v;
+      rec.poses[(i0 * nb + fi) * POSE_STRIDE + 2] = v * DT;
+      for (let i = i0 + 1; i < rec.steps; i++) rec.poses[(i * nb + fi) * POSE_STRIDE + 2] = v * DT;
+      return { ...rec, meta, tracks: { ...rec.tracks, maxPartSpeed: maxPart } };
+    };
+    // strongest push (90 N·s) on the pelvis at 1.0 s, weaker (55 N·s) on the hand at 1.5 s: 15 clean-fall limit, hand bound 1.15 * 55 / 0.46 = 137 m/s
+    const pushes = JSON.stringify([{ t: 1.0, end: 1.0, part: 'pelvis', J: 90 }, { t: 1.5, end: 1.5, part: 'hand_r', J: 55 }]);
+    const meta = { tFirst: 1.0, tLast: 1.5, J: 90, part: 'pelvis', pushes };
+    expect(peakPartSpeed(mk(meta, 1.5, 120), 15)).toBeLessThanOrEqual(15); // the weaker push's hand at its own impulse frame
+    expect(peakPartSpeed(mk(meta, 1.0, 120), 15)).toBeGreaterThan(100); // the same speed at the pelvis push: heavy struck body, nothing excused
+    expect(peakPartSpeed(mk(meta, 2.5, 120), 15)).toBeGreaterThan(100); // outside both windows
+    expect(peakPartSpeed(mk(meta, 1.5, 150), 15)).toBeGreaterThan(15); // beyond 1.15 J / m
+    // old-format meta (strongest push only, no list): judged as before
+    expect(peakPartSpeed(mk({ tFirst: 1.0, tLast: 1.0, J: 55, part: 'hand_r' }, 1.0, 120), 15)).toBeLessThanOrEqual(15);
+    expect(peakPartSpeed(mk({ tFirst: 1.0, tLast: 1.5, J: 90, part: 'pelvis' }, 1.5, 120), 15)).toBeGreaterThan(100); // the old reading missed the weaker push
+  });
+
   it('clean-fall sanity uses the impulse-aware speed (a struck light part does not make the fall unclean)', () => {
     const rec = withMeta(synth({ fallAt: 1.5, stillAt: 9, events: [{ t: 1.1, type: 'step', data: { foot: 'l', x: 0.09, z: 0.3, length: 0.3 } }, { t: 1.2, type: 'balanceLost', data: { reason: 'x' } }] }), { ...META, tFirst: 1, tLast: 1, J: 60, part: 'foot_l' });
     const maxPart = Float32Array.from(rec.tracks.maxPartSpeed);
