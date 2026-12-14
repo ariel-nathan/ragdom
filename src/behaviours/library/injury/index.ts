@@ -20,4 +20,4 @@
 export * from './zones.js';
 export * from './model.js';
 export { InjuryBodyState, createInjuryConditionDef, createHitReactionDef, SLOTS as INJURY_REACTION_SLOTS } from './layers.js';
-export { InjuryDirector, type HitInput, type InjuryDirectorOptions } from './director.js';
+export { InjuryDirector, type HitInput, type InjuryDirectorOptions, type InjuryLocomotionHandle } from './director.js';

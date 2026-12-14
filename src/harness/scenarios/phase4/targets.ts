@@ -133,6 +133,31 @@ export const ARTERIAL = {
     { label: 'neck-back', part: 'neck', local: [0.0, 0.0, -0.045], from: 'back', arterial: false },
   ],
 } as const;
+/** Two-hand holds. heavy 25 N·s chest = 10 ml/s (heavy); light 15 N·s = 5–6 ml/s (steady / heavy); gut 40 N·s blunt
+ *  = severity 0.5 (a bruise). pressShareMin over first contact → end; bothShareMin: share of that time with 2 hands. */
+export const TWO_HAND = {
+  heavy: 25, light: 15, gut: 40, after: 9, busyAt: 6, shove: 120, shoveAt: 5,
+  pressShareMin: 0.85, bothWithin: 3, splitWithin: 4, gutFlexMin: 10,
+} as const;
+/** A leg that cannot bear weight (shin bullet, damage 1 → leg capability 0): stagger on the good leg for the seeded
+ *  0.5–1 s, then a controlled descent. */
+export const LEG_GONE = {
+  impulse: 15, damage: 1, after: 6,
+  delayMin: 0.5, delayMax: 1, tol: 0.02,
+  /** Good leg's share of the foot load over the second half of the stagger. */
+  goodLoadMin: 0.7,
+  /** Pelvis height at the end: down (m). */
+  downPelvisMax: 0.45,
+} as const;
+/** Femoral bleed while walking (the director drives the CharacterController): slows, stops, sinks, descends. */
+export const WALK_BLEED = {
+  speed: 0.4, hitAt: 3, after: 22, timeScale: 3, damage: 0.6, impulse: 4,
+  /** Walking at the hit: mean COM speed over the second before it, at least (m/s). */
+  walkingMin: 0.3,
+  /** Stopped: speed below this when the balance takes over (the controller hands over below 0.35 m/s, m/s). */
+  stoppedMax: 0.4,
+  downPelvisMax: 0.45,
+} as const;
 export const HOLD_STEP = { woundImpulse: 10, pushAt: 2.6, push: 45, after: 4.5, pressureShareMin: 0.7 } as const;
 
 export const BLEED = {

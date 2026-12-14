@@ -124,6 +124,7 @@ export function createControlFrame(jointCount: number, maxAssists = 32): Control
     assists: createAssistBuffer(maxAssists),
     minSubsteps: 0,
     minVelocityIterations: 0,
+    frictionScale: new Float32Array(jointCount + 1),
   };
   clearToNeutral(f);
   return f;
@@ -150,6 +151,7 @@ export function clearToNeutral(frame: ControlFrame): void {
   frame.toneScale.fill(1);
   frame.torqueScale.fill(1);
   frame.dampingRatio.fill(1);
+  frame.frictionScale?.fill(1);
   frame.assists.clear();
   frame.minSubsteps = 0;
   frame.minVelocityIterations = 0;
@@ -173,6 +175,10 @@ export function copyFrame(src: ControlFrame, dst: ControlFrame): void {
   dst.toneScale.set(src.toneScale);
   dst.torqueScale.set(src.torqueScale);
   dst.dampingRatio.set(src.dampingRatio);
+  if (dst.frictionScale) {
+    if (src.frictionScale && src.frictionScale.length === dst.frictionScale.length) dst.frictionScale.set(src.frictionScale);
+    else dst.frictionScale.fill(1);
+  }
   dst.assists.clear();
   appendAssists(src.assists, 1, dst.assists);
   dst.minSubsteps = src.minSubsteps ?? 0;
@@ -312,6 +318,18 @@ export function blendCore(below: ControlFrame, layer: ControlFrame, out: Control
     lq = lq >= 0 ? lq : 1;
     out.toneScale[j] = below.toneScale[j]! * (1 + (ls - 1) * lw);
     out.torqueScale[j] = below.torqueScale[j]! * (1 + (lq - 1) * lw);
+  }
+
+  // --- per-part friction scale (multiplicative, layer weight only, like toneScale); untouched when the layer has none
+  const of = out.frictionScale, lf = layer.frictionScale, bf = below.frictionScale;
+  if (of !== undefined) {
+    const n = of.length;
+    for (let p = 0; p < n; p++) {
+      const b = bf !== undefined && p < bf.length ? bf[p]! : 1;
+      let l = lf !== undefined && p < lf.length ? lf[p]! : 1;
+      l = l >= 0 ? l : 1;
+      of[p] = b * (1 + (l - 1) * lw);
+    }
   }
 
   // --- substep / velocity-iteration requests: max over layers with weight > 0 (sanitised to a non-negative integer)

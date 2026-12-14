@@ -37,6 +37,9 @@ export const S_GUARD_F = 7, S_GUARD_L = 8, S_ARM_IN_L = 9, S_ARM_IN_R = 10;
 export class InjuryBodyState {
   /** Capability per limb (LIMB_*): 0..1. */
   readonly limb = new Float64Array(4).fill(1);
+  /** Structural loss per joint slot (JOINT_SLOTS: limb × 3, proximal to distal), 0..1: nerve / bone damage. The
+   *  condition layer makes an arm joint loose with it (no drive in any direction), on top of the limb-wide weakness. */
+  readonly loose = new Float64Array(12);
   /** Scalars, see S_*. Transients (neck, trunk, buckles) decay inside the condition layer. */
   readonly S = new Float64Array(12);
   readonly slots = new Float64Array(SLOTS * SLOT_K);
@@ -57,7 +60,7 @@ export class InjuryBodyState {
     s[o + 7] = moment[0]!; s[o + 8] = moment[1]!; s[o + 9] = moment[2]!;
   }
   reset(): void {
-    this.limb.fill(1); this.S.fill(0); this.S[S_STRENGTH] = 1; this.S[S_CONSC] = 1;
+    this.limb.fill(1); this.loose.fill(0); this.S.fill(0); this.S[S_STRENGTH] = 1; this.S[S_CONSC] = 1;
     for (let i = 0; i < SLOTS; i++) this.slots[i * SLOT_K] = -1;
   }
 }
@@ -75,6 +78,12 @@ function legJoints(rig: RigInfo, side: 'l' | 'r'): Int32Array {
 function armJoints(rig: RigInfo, side: 'l' | 'r'): Int32Array {
   return Int32Array.from(['clavicle', 'shoulder', 'elbow', 'wrist'].map((n) => rig.jointIndex(`${n}_${side}`)).filter((j) => j >= 0));
 }
+/** Joint slot (0..2 within the limb) of each joint in legJoints / armJoints order. */
+function slotsOf(rig: RigInfo, side: 'l' | 'r', arm: boolean): Int32Array {
+  const names = arm ? ['clavicle', 'shoulder', 'elbow', 'wrist'] : ['hip', 'knee', 'ankle'];
+  const slot = arm ? [0, 0, 1, 2] : [0, 1, 2];
+  return Int32Array.from(names.map((n, i) => (rig.jointIndex(`${n}_${side}`) >= 0 ? slot[i]! : -1)).filter((s) => s >= 0));
+}
 
 export function createInjuryConditionDef(state: InjuryBodyState) {
   return defineBehaviour({
@@ -89,6 +98,8 @@ export function createInjuryConditionDef(state: InjuryBodyState) {
     create(params, rig: RigInfo) {
       const legs = [legJoints(rig, 'l'), legJoints(rig, 'r')] as const;
       const arms = [armJoints(rig, 'l'), armJoints(rig, 'r')] as const;
+      const armSlots = [slotsOf(rig, 'l', true), slotsOf(rig, 'r', true)] as const;
+      const LO = state.loose;
       const spine = Int32Array.from(['lumbar', 'thoracic'].map((n) => rig.jointIndex(n)).filter((j) => j >= 0));
       const neck = Int32Array.from(['neck', 'head'].map((n) => rig.jointIndex(n)).filter((j) => j >= 0));
       const S = state.S, L = state.limb;
@@ -104,12 +115,18 @@ export function createInjuryConditionDef(state: InjuryBodyState) {
             const cap = L[2 + k]!, b = S[S_BUCKLE_L + k]!;
             const ts = (0.35 + 0.65 * cap) * (1 - params.buckleDepth * b) * g;
             const tn = 1 - 0.85 * b;
+            // legs: the limb-wide scale only. A loose leg joint here would also take away the fall layer's hold on it
+            // (bodyFall resists motion in an impaired joint with tone: zeroed below, a shot knee is pushed straight
+            // under the falling body). Standing on a leg that cannot carry is the director's (favour, legGone); falling
+            // on it is bodyFall's, with the per-joint capabilities.
             const J = legs[k]!;
             for (let i = 0; i < J.length; i++) { const j = J[i]!; out.torqueScale[j] = ts; out.toneScale[j] = tn; }
             const ca = L[k]!;
-            const A = arms[k]!;
+            // arms per joint: a structural loss (nerve / bone) makes that joint loose on top of the limb-wide scale (a
+            // forearm slash: the wrist hangs, shoulder and elbow keep working)
+            const A = arms[k]!, AS = armSlots[k]!, oa = 3 * k;
             const tsa = (0.15 + 0.85 * ca) * g, tna = 0.3 + 0.7 * ca;
-            for (let i = 0; i < A.length; i++) { const j = A[i]!; out.torqueScale[j] = tsa; out.toneScale[j] = tna; }
+            for (let i = 0; i < A.length; i++) { const j = A[i]!, lo = 1 - LO[oa + AS[i]!]!; out.torqueScale[j] = tsa * lo; out.toneScale[j] = tna * lo; }
           }
           const tnT = 1 - 0.5 * S[S_TRUNK]!;
           for (let i = 0; i < spine.length; i++) { const j = spine[i]!; out.torqueScale[j] = g; out.toneScale[j] = tnT; }

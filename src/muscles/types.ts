@@ -4,6 +4,9 @@
  */
 import type { ControlFrame } from '../behaviours/types.js';
 import type { PartContacts } from '../sensors/types.js';
+import type { GravityCompensationOptions } from './gravityComp.js';
+
+export type { GravityCompensationOptions } from './gravityComp.js';
 
 /**
  * Default passive joint friction (fraction of each joint's peak torque): 0.1 %, i.e. 0.22 N·m at the
@@ -79,6 +82,12 @@ export interface MuscleOptions {
   readonly endRangeStiffness?: number;
   /** Effective tone below which the motor is switched off. Default 1e-3. */
   readonly minTone?: number;
+  /**
+   * Gravity-compensation feed-forward (src/muscles/gravityComp.ts): every driven joint also gets the torque that
+   * holds what it carries, re-rooted at the measured supports, as internal torque pairs. Undefined or scale 0 (the
+   * default): off, the path is never built and the step is bit-identical to having no such code.
+   */
+  readonly gravityCompensation?: GravityCompensationOptions;
 }
 
 export interface MuscleSystem {
@@ -97,6 +106,10 @@ export interface MuscleSystem {
   apply(frame: ControlFrame, states?: Float32Array, contacts?: PartContacts, dt?: number): void;
   /** Per joint, the passive end-range torque magnitude (N·m) applied in the last `apply`. */
   readonly endRangeTorque?: Float64Array;
+  /** Per joint, the gravity-compensation torque magnitude (N·m) of the last `apply`; undefined when that option is off. */
+  readonly gravityTorque?: Float64Array;
+  /** Supported share of the body weight the gravity compensation used in the last `apply` (0 when off). */
+  gravitySupport?(): number;
   /** Joint targets sent in the last `apply` (4 floats per joint, q = parent⁻¹·child). */
   readonly targets: Float32Array;
   /** Drives sent in the last `apply` (stiffness, damping, maxTorque per joint). */
