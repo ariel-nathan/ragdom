@@ -21,6 +21,12 @@
  *  - 'blending': kinematic, pose-space blend from the measured body to the animation (returnBlend s), feet planted.
  *  - 'fallen': physical and given up (balanceLost → startFall, or a fall / limp layer someone else started). Stays
  *    there until the host calls resumeAnimation() (e.g. after a get-up).
+ *  - 'clip': kinematic like 'animated', but the part targets come from a KinematicClipProvider the host passed to
+ *    playClip() (the get-up: getup/animatedGetUp.ts) instead of the gait solver. Same take-over triggers (walkable ground
+ *    under any part is not a wall here: the body lies on it), same flinch (the provider applies the additive layer). A
+ *    take-over before the provider reports `standing` hands the body to the fall behaviour (startFall, 'fallen'); after,
+ *    to the balancer. At the clip's end: 'animate' blends into the gait (as resumeAnimation), 'physics' hands the
+ *    standing body to bodyBalanceB (warm, a 'takeover' event with reason 'handover').
  *
  * Take-over triggers (animated / blending → physical, all in the same step, with per-part velocities):
  *  - an impulse on a part (Character.applyImpulse, which this object wraps while it exists) at or above the part's
@@ -50,8 +56,8 @@ import { createAnimatedGait } from './animatedGait.js';
 import { AnimPoseSolver } from './animPose.js';
 import { ANIM_PARAMS, type AnimParams } from './params.js';
 
-export type AnimMode = 'off' | 'animated' | 'blending' | 'physical' | 'fallen';
-export type TakeoverReason = 'impulse' | 'contact' | 'wall' | 'ledge' | 'slope' | 'host' | 'fall' | 'weak';
+export type AnimMode = 'off' | 'animated' | 'blending' | 'physical' | 'fallen' | 'clip';
+export type TakeoverReason = 'impulse' | 'contact' | 'wall' | 'ledge' | 'slope' | 'host' | 'fall' | 'weak' | 'handover';
 
 export type AnimEvent =
   | { type: 'takeover'; reason: TakeoverReason; part: string; time: number;
@@ -65,7 +71,28 @@ export type AnimEvent =
   | { type: 'blendStart'; time: number }
   | { type: 'animated'; time: number }
   | { type: 'fallen'; reason: string; time: number }
-  | { type: 'balanceRecovered'; time: number };
+  | { type: 'balanceRecovered'; time: number }
+  | { type: 'clipStart'; name: string; time: number }
+  | { type: 'clipEnd'; name: string; time: number };
+
+/**
+ * A kinematic motion played by AnimatedLocomotion.playClip (the get-up player is one). Per step it gives the world
+ * targets of every part (7 floats per part: position, rotation xyzw) and the joint pose the muscles hold (4 floats per
+ * joint), so that a take-over leaves the body on muscles that already want this pose.
+ */
+export interface KinematicClipProvider {
+  readonly name: string;
+  /** Called by playClip with the measured part states (STATE_STRIDE per part) of the body it starts from. */
+  begin(states: Float32Array): void;
+  /** Advance by dt and fill targets / pose. False once finished (the targets are then the final pose). */
+  step(dt: number): boolean;
+  readonly targets: Float64Array;
+  readonly pose: Float32Array;
+  /** True once the body stands on its feet: a take-over then goes to the balancer, before it to the fall behaviour. */
+  readonly standing: boolean;
+  /** Set by AnimatedLocomotion: the additive (flinch) layer, to apply to `pose` before computing the targets. */
+  additive: ((pose: Float32Array) => void) | null;
+}
 
 export interface AnimatedLocomotionOptions {
   /** Pose source; default the built-in createAnimatedGait(rig). */
@@ -138,6 +165,8 @@ export class AnimatedLocomotion {
   private readonly jp: [number, number, number] = [0, 0, 0];
   private readonly jT = { trunk: [] as number[], head: [] as number[], armL: [] as number[], armR: [] as number[] };
   private disposed = false;
+  private clipProv: KinematicClipProvider | null = null;
+  private clipAfter: 'animate' | 'physics' = 'animate';
 
   constructor(world: World, character: Character, options: AnimatedLocomotionOptions = {}) {
     this.world = world;
@@ -204,7 +233,7 @@ export class AnimatedLocomotion {
 
   /** Hand the body to physics now (host request). */
   takeOver(reason: TakeoverReason = 'host'): void {
-    if (this._mode === 'animated' || this._mode === 'blending') this.switchToPhysics(reason, this.character.rig.pelvis, true);
+    if (this._mode === 'animated' || this._mode === 'blending' || this._mode === 'clip') this.switchToPhysics(reason, this.character.rig.pelvis, true);
   }
 
   /** Back to animation from a standing physical body (after a get-up, or any time the host knows it stands). */
@@ -215,11 +244,46 @@ export class AnimatedLocomotion {
     }
   }
 
+  /**
+   * Play a kinematic clip from wherever the body is (lying, kneeling, standing): every part kinematic, the balance and
+   * fall / limp layers stopped, the provider started from the measured states. At its end: 'animate' → blend into the
+   * gait (animated mode), 'physics' → bodyBalanceB (physical mode). See the class comment for take-overs.
+   */
+  playClip(provider: KinematicClipProvider, after: 'animate' | 'physics' = 'animate'): void {
+    const c = this.character, be = this.world.backend;
+    this.stopBalance();
+    for (const l of c.behaviours.layers) {
+      if (l.status !== 'running') continue;
+      if (l.behaviour === bodyBalanceB.id) { this.saveBalanceParams(l); l.stop(0); }
+      else if (FALL_LAYERS.includes(l.behaviour)) l.stop(0);
+    }
+    this.makeKinematic();
+    this.clipProv = provider;
+    this.clipAfter = after;
+    this.flinchT0 = -1;
+    provider.additive = (pose) => this.applyFlinch(pose, this.qa);
+    provider.begin(this.states);
+    // hold the measured pose for the step until the first clip targets (a kinematic body keeps its velocity otherwise)
+    const P = c.rig.partCount, hold = new Float64Array(PS * P);
+    for (let i = 0; i < P; i++) for (let k = 0; k < PS; k++) hold[PS * i + k] = this.states[STATE_STRIDE * i + k]!;
+    this.issueTargets(FIXED_DT, hold);
+    const ps = STATE_STRIDE * c.rig.pelvis;
+    for (let k = 0; k < 3; k++) { this.pelvis[k] = this.states[ps + k]!; this.pelvis[3 + k] = this.states[ps + 7 + k]!; }
+    if (!this.animLayer || this.animLayer.status !== 'running') {
+      this.animLayer = c.behaviours.start(this.animDef, {}, { priority: PRIORITY.locomotion });
+    }
+    this.setMode('clip');
+    this.emit({ type: 'clipStart', name: provider.name, time: this.world.time });
+  }
+
+  /** The clip being played (null outside 'clip'). */
+  get clip(): KinematicClipProvider | null { return this.clipProv; }
+
   /** Back to off: every part dynamic, no balance started; applyImpulse restored. */
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    if (this._mode === 'animated' || this._mode === 'blending') this.setDynamic();
+    if (this._mode === 'animated' || this._mode === 'blending' || this._mode === 'clip') this.setDynamic();
     this.animLayer?.stop(0);
     (this.character as { applyImpulse: Character['applyImpulse'] }).applyImpulse = this.origImpulse;
     this._mode = 'off';
@@ -240,6 +304,7 @@ export class AnimatedLocomotion {
     const m = this._mode;
     if (m === 'off' || m === 'fallen') return;
     if (m === 'physical') { this.updatePhysical(dt); return; }
+    if (m === 'clip') { this.stepClip(dt); return; }
     // ---- animated / blending ----
     const c = this.character;
     for (const l of c.behaviours.layers) {
@@ -286,8 +351,29 @@ export class AnimatedLocomotion {
     if (blending && !this.solver.blending) { this.setMode('animated'); this.emit({ type: 'animated', time: this.world.time }); }
   }
 
-  private issueTargets(dt: number): void {
-    const be = this.world.backend, t = this.solver.targets, bodies = this.character.bodies;
+  /** One step of 'clip': take-over checks on the last physics step, then the provider's next targets. */
+  private stepClip(dt: number): void {
+    const c = this.character, prov = this.clipProv!;
+    for (const l of c.behaviours.layers) {
+      if (l.status === 'running' && FALL_LAYERS.includes(l.behaviour)) { this.switchToPhysics('fall', c.rig.pelvis, false); return; }
+    }
+    if (this.checkContacts()) return;
+    this.clock += dt;
+    const more = prov.step(dt);
+    const t = prov.targets, pv = this.pelvis, o = PS * c.rig.pelvis;
+    pv[3] = (t[o]! - pv[0]!) / dt; pv[4] = (t[o + 1]! - pv[1]!) / dt; pv[5] = (t[o + 2]! - pv[2]!) / dt;
+    pv[0] = t[o]!; pv[1] = t[o + 1]!; pv[2] = t[o + 2]!;
+    this.issueTargets(dt, t);
+    if (more) return;
+    this.emit({ type: 'clipEnd', name: prov.name, time: this.world.time });
+    if (this.clipAfter === 'physics') { this.switchToPhysics('handover', c.rig.pelvis, true); return; }
+    prov.additive = null;
+    this.clipProv = null;
+    this.startBlend(this.params.returnBlend);
+  }
+
+  private issueTargets(dt: number, t: Float64Array = this.solver.targets): void {
+    const be = this.world.backend, bodies = this.character.bodies;
     const pos = this.pos, rot = this.rot;
     for (let i = 0; i < bodies.length; i++) {
       const o = PS * i;
@@ -297,10 +383,8 @@ export class AnimatedLocomotion {
     }
   }
 
-  private setMode(m: AnimMode): void { this._mode = m; this.modeT = 0; }
-
-  /** All parts kinematic (contacts on), the blend from the measured body started, the anim layer running. */
-  private startBlend(blend: number): void {
+  /** Read the states, then every part kinematic with kinematic contacts (shared by the blend and the clip). */
+  private makeKinematic(): void {
     const c = this.character, be = this.world.backend;
     be.readStates(c.bodies, this.states);
     for (let i = 0; i < c.bodies.length; i++) {
@@ -309,6 +393,14 @@ export class AnimatedLocomotion {
       be.setKinematicContacts?.(b, true);
       kinematicBodies.add(b);
     }
+  }
+
+  private setMode(m: AnimMode): void { this._mode = m; this.modeT = 0; }
+
+  /** All parts kinematic (contacts on), the blend from the measured body started, the anim layer running. */
+  private startBlend(blend: number): void {
+    const c = this.character;
+    this.makeKinematic();
     this.source.reset?.(0, 0);
     this.source.setCommand?.(0, 0);
     this.source.sample(this.clock, this.sample);
@@ -333,7 +425,7 @@ export class AnimatedLocomotion {
     params: {},
     create: () => ({
       update: (ctx) => {
-        ctx.out.pose.set(this.solver.pose);
+        ctx.out.pose.set(this.clipProv !== null ? this.clipProv.pose : this.solver.pose);
         ctx.out.poseWeight.fill(1);
         return 'running';
       },
@@ -358,6 +450,9 @@ export class AnimatedLocomotion {
    */
   private switchToPhysics(reason: TakeoverReason, part: number, balance: boolean): void {
     const c = this.character, be = this.world.backend, p = this.params;
+    // from a clip: to the balancer only once the body stands, else to the fall behaviour
+    const clip = this._mode === 'clip' ? this.clipProv : null;
+    if (clip) { balance = balance && clip.standing; clip.additive = null; this.clipProv = null; }
     const st = this.states, P = c.rig.partCount;
     be.readStates(c.bodies, st);
     const pl = STATE_STRIDE * c.rig.pelvis;
@@ -387,6 +482,11 @@ export class AnimatedLocomotion {
     this.recoveredAt = -1; this.quietT = 0;
     this.setMode('physical');
     this.emit({ type: 'takeover', reason, part: c.rig.partNames[part] ?? String(part), time: this.world.time, posJump: 0, velClamp, pelvisSpeed: Math.hypot(pvx, pvy, pvz) });
+    if (clip && !balance) {
+      // interrupted before standing: the fall behaviour takes the body (unless a fall layer already runs)
+      if (reason !== 'fall' && this.handleFalls) startFall(c, { start: 'direct' });
+      this.setFallen(reason === 'fall' ? 'fall' : 'interrupted');
+    }
   }
 
   private updating = false;
@@ -460,6 +560,7 @@ export class AnimatedLocomotion {
     let bestJ = 0, bestI = -1, bestPart = -1, bestSign = 1;
     let wallPart = -1;
     const fl = this.character.rig.footL, fr = this.character.rig.footR;
+    const lying = this._mode === 'clip';
     for (let i = 0; i < c.count; i++) {
       const a = c.bodyA[i]!, b = c.bodyB[i]!;
       const pa = this.bodyPart.get(a), pb = this.bodyPart.get(b);
@@ -484,7 +585,8 @@ export class AnimatedLocomotion {
       if (part === fl || part === fr) {
         // feet: walkable ground and step edges (a heel or toe on a nosing) never count; a riser or wall does, deeper
         if (ny >= p.groundCos || sp > -2 * p.wallDepth) continue;
-      } else if (sp > -p.wallDepth) continue;
+      } else if (lying && ny >= p.groundCos) continue; // a clip (get-up) lies and kneels on the ground with any part
+      else if (sp > -p.wallDepth) continue;
       wallPart = part;
     }
     if (bestJ > p.contactImpulse && bestI >= 0) {
@@ -513,7 +615,7 @@ export class AnimatedLocomotion {
   /** Character.applyImpulse while this object exists. */
   private onImpulse(part: number | string, impulse: Vec3, point?: Vec3): void {
     const m = this._mode;
-    if (m !== 'animated' && m !== 'blending') { this.origImpulse.call(this.character, part, impulse, point); return; }
+    if (m !== 'animated' && m !== 'blending' && m !== 'clip') { this.origImpulse.call(this.character, part, impulse, point); return; }
     const rig = this.character.rig;
     const i = typeof part === 'number' ? part : rig.partIndex(part);
     const mag = Math.hypot(impulse[0], impulse[1], impulse[2]);
