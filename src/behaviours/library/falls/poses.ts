@@ -67,16 +67,42 @@ export const SPIN: FallPoseSpec = SYM({
  * down (counterweight, then toward the floor). The COM-over-feet feedback adds to the hip flexion and ankle dorsiflexion.
  */
 export const DESCEND_CROUCH: FallPoseSpec = SYM({
-  lumbar: [20], thoracic: [15], neck: [-15], head: [-5],
-  clavicle_: [0, 10], shoulder_: [80, 10, 0], elbow_: [20], wrist_: [0],
-  hip_: [95, 5], knee_: [100], ankle_: [22],
+  lumbar: [30], thoracic: [25], neck: [-35], head: [-10],
+  clavicle_: [0, 10], shoulder_: [90, 10, 0], elbow_: [5], wrist_: [0],
+  hip_: [100, 5], knee_: [35], ankle_: [8],
 });
 
 /** Voluntary descent, stage 2: hands and knees (the hands go to the floor ahead of the feet, the knees down behind them). */
+/** Voluntary descent, stage 2a: deep squat, trunk forward, arms down to the floor ahead of the feet (heels down). */
+export const DESCEND_REACH: FallPoseSpec = SYM({
+  lumbar: [30], thoracic: [25], neck: [-35], head: [-10],
+  clavicle_: [0, 10], shoulder_: [90, 10, 0], elbow_: [5], wrist_: [0],
+  hip_: [120, 5], knee_: [125], ankle_: [25],
+});
+/** Voluntary descent, sit route stage 2: deep squat, trunk well forward, arms forward as counterweight (the arm IK takes the hands back to the floor near the let-go height). */
+export const DESCEND_SIT: FallPoseSpec = SYM({
+  lumbar: [40], thoracic: [30], neck: [-30], head: [-10],
+  clavicle_: [0, 10], shoulder_: [70, 10, 0], elbow_: [10], wrist_: [0],
+  hip_: [115, 8], knee_: [130], ankle_: [20],
+});
+/** Voluntary descent, sit route stage 3: lying back, head tucked, knees up, arms out low. */
+export const DESCEND_LIE: FallPoseSpec = SYM({
+  lumbar: [10], thoracic: [10], neck: [25], head: [10],
+  clavicle_: [0, 10], shoulder_: [-10, 30, 0], elbow_: [30], wrist_: [0],
+  hip_: [70, 8], knee_: [90], ankle_: [0],
+});
+/** Voluntary descent, side-sit onto the left hip: weight over the left foot, trunk bent left, left arm down to the floor. */
+export const DESCEND_SIT_SIDE_LEFT: FallPoseSpec = {
+  lumbar: [30, -20], thoracic: [20, -15], neck: [-20, 10], head: [-5],
+  clavicle_l: [0, 0], shoulder_l: [30, 35, 0], elbow_l: [5], wrist_l: [0],
+  clavicle_r: [0, 10], shoulder_r: [70, 10, 0], elbow_r: [10], wrist_r: [0],
+  hip_l: [105, 0], knee_l: [130], ankle_l: [20],
+  hip_r: [110, 15], knee_r: [125], ankle_r: [20],
+};
 export const DESCEND_QUAD: FallPoseSpec = SYM({
-  lumbar: [5], thoracic: [5], neck: [-30], head: [-10],
-  clavicle_: [0, 10], shoulder_: [85, 10, 0], elbow_: [10], wrist_: [0],
-  hip_: [85, 5], knee_: [95], ankle_: [-30],
+  lumbar: [20], thoracic: [20], neck: [-30], head: [-10],
+  clavicle_: [0, 10], shoulder_: [90, 10, 0], elbow_: [5], wrist_: [0],
+  hip_: [95, 5], knee_: [100], ankle_: [-30],
 });
 
 /** Lying face down: arms bent beside the head, legs nearly straight, feet relaxed into plantarflexion. */
@@ -109,3 +135,4 @@ export function mirrorSpec(spec: FallPoseSpec): FallPoseSpec {
 
 export const SIDE_RIGHT = mirrorSpec(SIDE_LEFT);
 export const REST_SIDE_RIGHT = mirrorSpec(REST_SIDE_LEFT);
+export const DESCEND_SIT_SIDE_RIGHT = mirrorSpec(DESCEND_SIT_SIDE_LEFT);

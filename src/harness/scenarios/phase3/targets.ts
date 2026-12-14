@@ -46,8 +46,11 @@ export const FALL = {
   limitViolationDeg: 5,
   /** Elbow flexion (deg) when the hands first take load: below this the elbow is "locked" (the hinge range starts at 0). */
   elbowMinDeg: 15,
-  /** Time from the fall start until every part stays below restSpeed, s. */
+  /** Time from the fall start until every part stays below restSpeed, s. A staged (controlled) descent counts it from
+   * its first touchdown instead (first pelvis / knee / trunk contact), same limit. */
   timeToRest: 4,
+  /** Staged (controlled) descent: whole duration, from the call (fallStart) until every part stays below restSpeed, s. */
+  descentDuration: 12,
   /** Max part speed over the last restWindow, m/s (no jitter, no endless rolling). */
   residualSpeed: 0.1,
   /** Sanity: joint separation (m), part speed (m/s), penetration below the local surface (m, body origins). */

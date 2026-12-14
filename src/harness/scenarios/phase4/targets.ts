@@ -149,6 +149,15 @@ export const LEG_GONE = {
   /** Pelvis height at the end: down (m). */
   downPelvisMax: 0.45,
 } as const;
+/** Femoral bleed while walking (the director drives the CharacterController): slows, stops, sinks, descends. */
+export const WALK_BLEED = {
+  speed: 0.4, hitAt: 3, after: 22, timeScale: 3, damage: 0.6, impulse: 4,
+  /** Walking at the hit: mean COM speed over the second before it, at least (m/s). */
+  walkingMin: 0.3,
+  /** Stopped: speed below this when the balance takes over (the controller hands over below 0.35 m/s, m/s). */
+  stoppedMax: 0.4,
+  downPelvisMax: 0.45,
+} as const;
 export const HOLD_STEP = { woundImpulse: 10, pushAt: 2.6, push: 45, after: 4.5, pressureShareMin: 0.7 } as const;
 
 export const BLEED = {

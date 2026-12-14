@@ -37,7 +37,7 @@
  *    every layer multiplies in; the locomotion layer's own `strength` param is left to the host):
  *    v ≤ walkSpeedCap · sqrt((strength − stopStrength) / (1 − stopStrength)) (1.4 m/s at full strength).
  *  - favourLeft / favourRight 0..1 spare that leg: the swing of the other leg is up to 30 % quicker (less time on the
- *    favoured leg, a shorter step while standing on it: a limp) and the speed cap blends to 0.5 − 0.15 f m/s by f = 1/3.
+ *    favoured leg, a shorter step while standing on it: a limp) and the speed cap blends to 0.5 − 0.3 f m/s by f = 1/3.
  *    Also passed to every bodyBalanceB this controller starts (its own favourLeft / favourRight).
  *  - strength below stopStrength (0.45): the walk decelerates (as for a zero command) and below 0.35 m/s hands to
  *    bodyBalanceB (warm start, without waiting for a full stop), where the
@@ -125,12 +125,16 @@ export interface CharacterControllerOptions {
   readonly stopStrength?: number;
   /** Speed cap at full strength (m/s, default 1.4: the walk; raise it once jogging works). */
   readonly walkSpeedCap?: number;
+  /** Rate at which applied favour follows setCondition's favour (1/s, default 0.6: 0 → 0.6 over 1 s, about a stride
+   *  at the limp speeds). A step change mid-stride is not passed on as a step. Infinity = at once. */
+  readonly favourRate?: number;
 }
 
-/** Speed cap while favouring a leg by f ≥ 1/3: LIMP_SPEED − LIMP_SPEED_DROP·f (m/s; 0.45 at 1/3, 0.35 at 1). Measured
- *  (natural arms layer above, 3 seeds, 20 s, 0.6 m/s commanded): favour 0.6 and 1 hold at their caps; a cap of 0.45 at
- *  favour 1 fell 3/3. */
-const LIMP_SPEED = 0.5, LIMP_SPEED_DROP = 0.15;
+/** Speed cap while favouring a leg by f ≥ 1/3: LIMP_SPEED − LIMP_SPEED_DROP·f (m/s; 0.4 at 1/3, 0.32 at 0.6, 0.2 at 1).
+ *  Measured (viewer stack, natural arms): favour alone holds 0.6 at 0.41 m/s and 1 at 0.35, but with the injury
+ *  condition layer weakening the favoured leg (femoral hit, inner left thigh, favour 0.6 stepped in) 0.4 m/s fell 4/6
+ *  in 15 s and 0.3 / 0.2 m/s held 4/4; a cap of 0.45 at favour 1 fell 3/3. */
+const LIMP_SPEED = 0.5, LIMP_SPEED_DROP = 0.3;
 /** Too weak to walk: hand to bodyBalanceB (warm) once the COM is slower than this (m/s). */
 const WEAK_HANDOVER_SPEED = 0.35;
 const LOCO_FADE_IN = 0.15, LOCO_FADE_OUT = 0.3, BAL_FADE_OUT = 0.15, BAL_FADE_IN = 0.3;
@@ -157,12 +161,16 @@ export class CharacterController {
   private readonly walkSpeedCap: number;
   /** Too weak to walk (hysteresis: set below stopStrength, cleared above stopStrength + 0.1). */
   private tooWeak = false;
+  private readonly favourRate: number;
+  /** Favour as applied (left, right): follows condition.favour* at favourRate. */
+  readonly favourApplied = new Float64Array(2);
 
   constructor(readonly character: Character, options: CharacterControllerOptions = {}) {
     this.reference = options.reference ?? null;
     this.handleFalls = options.handleFalls ?? true;
     this.stopStrength = options.stopStrength ?? 0.45;
     this.walkSpeedCap = options.walkSpeedCap ?? 1.4;
+    this.favourRate = options.favourRate ?? 0.6;
     const self = this;
     this.def = defineBehaviour({
       id: LOCOMOTION_LAYER_ID,
@@ -202,13 +210,25 @@ export class CharacterController {
     if (c.strength !== undefined) k.strength = clamp01(c.strength);
     if (c.favourLeft !== undefined) k.favourLeft = clamp01(c.favourLeft);
     if (c.favourRight !== undefined) k.favourRight = clamp01(c.favourRight);
-    const pp = this.params as { -readonly [K in keyof LocomotionParams]?: LocomotionParams[K] };
-    pp.favourLeft = k.favourLeft; pp.favourRight = k.favourRight;
     // strength is NOT passed to the layer's own tone: the injury condition layer below already scales tone / torque by
-    // it (passing it too counted it twice and made the weakened stop fall); it caps the speed and gates walking here
-    this.locoLayer?.setParams?.({ favourLeft: k.favourLeft, favourRight: k.favourRight } as never);
-    if (this.ownBalance) this.balLayer?.setParams?.({ favourLeft: k.favourLeft, favourRight: k.favourRight } as never);
+    // it (passing it too counted it twice and made the weakened stop fall); it caps the speed and gates walking here.
+    // Favour reaches the layers through rampFavour (update), at favourRate.
+    if (!(this.favourRate < Infinity)) this.rampFavour(0);
     this.sync();
+  }
+
+  /** Move the applied favour toward the condition's by at most favourRate·dt and pass it on when it changed. */
+  private rampFavour(dt: number): void {
+    const a = this.favourApplied, k = this.condition, m = this.favourRate * dt;
+    const tl = k.favourLeft, tr = k.favourRight;
+    const l = this.favourRate < Infinity ? a[0]! + Math.max(-m, Math.min(m, tl - a[0]!)) : tl;
+    const r = this.favourRate < Infinity ? a[1]! + Math.max(-m, Math.min(m, tr - a[1]!)) : tr;
+    if (l === a[0] && r === a[1]) return;
+    a[0] = l; a[1] = r;
+    const pp = this.params as { -readonly [K in keyof LocomotionParams]?: LocomotionParams[K] };
+    pp.favourLeft = l; pp.favourRight = r;
+    this.locoLayer?.setParams?.({ favourLeft: l, favourRight: r } as never);
+    if (this.ownBalance) this.balLayer?.setParams?.({ favourLeft: l, favourRight: r } as never);
   }
 
   /** Assists (partial, live). Off by default; { forward: 0, lateral: 0, upright: 0, lift: 0 } switches them off. */
@@ -228,7 +248,7 @@ export class CharacterController {
   /** Speed cap from the condition (m/s). */
   get speedCap(): number {
     const k = this.condition, u = (k.strength - this.stopStrength) / (1 - this.stopStrength);
-    const f = Math.max(k.favourLeft, k.favourRight), base = this.walkSpeedCap * Math.sqrt(clamp01(u)), w = Math.min(1, 3 * f);
+    const f = Math.max(this.favourApplied[0]!, this.favourApplied[1]!), base = this.walkSpeedCap * Math.sqrt(clamp01(u)), w = Math.min(1, 3 * f);
     return Math.min(base, (1 - w) * base + w * (LIMP_SPEED - LIMP_SPEED_DROP * f));
   }
 
@@ -291,7 +311,7 @@ export class CharacterController {
   /** Start a fresh bodyBalanceB. warm: on a moving body (hand-over from walking): no settling window, a step planned
    *  on the first frame, and no fade-in (a warm restart collapses while its legs fade in). */
   private startBalance(fadeIn: number, warm = false): void {
-    const p = { ...this.balParams, favourLeft: this.condition.favourLeft, favourRight: this.condition.favourRight, warmStart: warm };
+    const p = { ...this.balParams, favourLeft: this.favourApplied[0], favourRight: this.favourApplied[1], warmStart: warm };
     this.balLayer = this.character.behaviours.start(bodyBalanceB, p as never, { fadeIn: warm ? 0 : fadeIn });
     this.ownBalance = true;
     this.balStepInFlight = false;
@@ -304,6 +324,7 @@ export class CharacterController {
   update(): void {
     this.events.length = 0;
     const c = this.character, t = c.sensors.time;
+    this.rampFavour(1 / 60);
     if (this.state.mode === 'yielded') { this.readState(); return; }
     // a fall layer started by someone else (the injury director's startFall / startDescent while walking): fallen at
     // once, nothing restarted under it; the locomotion layer stopped by someone else (no fall): yielded

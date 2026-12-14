@@ -9,7 +9,7 @@ import { ZONE_SPECS, KIND_SPECS } from '../../../behaviours/library/injury/zones
 import { expectAtLeast, expectAtMost, expectEqual, expectTrue } from '../../checks.js';
 import { countNonFinite, countNonFinitePoses } from '../../metrics.js';
 import type { Check, RecordedEvent, Recording } from '../../types.js';
-import { ARTERIAL, BLEED, CLUTCH, LEG_GONE, TWO_HAND, HOLD_LONG, HOLD_STEP, REACT, travelOf } from './targets.js';
+import { ARTERIAL, BLEED, CLUTCH, LEG_GONE, WALK_BLEED, TWO_HAND, HOLD_LONG, HOLD_STEP, REACT, travelOf } from './targets.js';
 import type { Phase4Spec } from './scenarios.js';
 
 const info = (name: string, value: number, unit = ''): Check => ({ name: `info: ${name}`, pass: true, value, limit: Number.NaN, unit, op: '==' });
@@ -372,6 +372,39 @@ function twoHandChecks(rec: Recording, spec: Phase4Spec): Check[] {
   return out;
 }
 
+function walkBleedChecks(rec: Recording, spec: Phase4Spec): Check[] {
+  const out: Check[] = [];
+  const H = stepOf(spec.hits[0]!.t), n = rec.steps;
+  const spd = track(rec, 'locoSpeed'), moving = track(rec, 'locoMoving'), bal = track(rec, 'balRun'), stage = track(rec, 'stage'), py = track(rec, 'pelvisY');
+  let s = 0; for (let i = H - 60; i < H; i++) s += spd[i]!;
+  out.push(expectAtLeast('walk bleed: walking at the hit (mean speed, the second before)', s / 60, WALK_BLEED.walkingMin, 'm/s'));
+  const wound = injEvents(rec, 'wound')[0];
+  out.push(info('walk bleed: artery opened', typeof wound?.data?.['wound.arterial'] === 'string' ? 1 : 0));
+  // stop: the first step after the hit where the balance runs and the walk does not
+  let stop = -1; for (let i = H + 1; i < n; i++) if (bal[i]! > 0 && moving[i]! === 0) { stop = i; break; }
+  const fs = rec.events.find((e) => e.type === 'fallStart' && e.step > H);
+  const lost = rec.events.find((e) => e.type === 'balanceLost' && e.step > H);
+  let sinking = -1; for (let i = H; i < n; i++) if (stage[i]! >= INJURY_STAGES.indexOf('sinking')) { sinking = i; break; }
+  out.push(info('walk bleed: walk stopped, balance took over at', stop >= 0 ? (stop - H) * FIXED_DT : -1, 's'));
+  out.push(info('walk bleed: sinking stage at', sinking >= 0 ? (sinking - H) * FIXED_DT : -1, 's'));
+  out.push(info('walk bleed: fall layer started at', fs ? (fs.step - H) * FIXED_DT : -1, 's'));
+  out.push(expectTrue('walk bleed: the walk stops and bodyBalanceB takes over', stop >= 0));
+  out.push(expectAtMost('walk bleed: stopped (speed when the balance takes over)', stop >= 0 ? spd[stop]! : 1e9, WALK_BLEED.stoppedMax, 'm/s'));
+  // slowing before the stop: the speed in the second before the stop below the walking speed
+  if (stop >= 0) { let lo = 1e9; for (let i = Math.max(H, stop - 60); i <= stop; i++) lo = Math.min(lo, spd[i]!); out.push(expectAtMost('walk bleed: slowed before the stop (lowest speed, the second before)', lo, 0.85 * (spec.walk ?? 0.4), 'm/s')); }
+  out.push(expectTrue('walk bleed: sinking reached', sinking >= 0));
+  out.push(expectTrue('walk bleed: the descent comes after the stop (fallStart after the balance took over)', !!fs && stop >= 0 && fs.step > stop));
+  out.push(expectEqual('walk bleed: the fall is the descent (start descend)', fs?.data?.start === 'descend' ? 1 : 0, 1, ''));
+  out.push(expectTrue('walk bleed: no balanceLost before the descent', !lost || (!!fs && lost.step >= fs.step)));
+  if (stop >= 0 && fs) {
+    // sink: the pelvis lowered by the balance's half squat between the stop and the descent
+    const p0 = py[stop]!; let pmin = p0; for (let i = stop; i < fs.step; i++) pmin = Math.min(pmin, py[i]!);
+    out.push(expectAtLeast('walk bleed: sinks before the descent (pelvis drop, stop → descent)', p0 - pmin, 0.03, 'm'));
+  }
+  out.push(expectAtMost('walk bleed: down at the end (pelvis height)', py[n - 1]!, WALK_BLEED.downPelvisMax, 'm'));
+  return out;
+}
+
 function legGoneChecks(rec: Recording, spec: Phase4Spec): Check[] {
   const out: Check[] = [];
   const H = stepOf(spec.hits[0]!.t);
@@ -441,6 +474,9 @@ export function judge(rec: Recording, spec: Phase4Spec): Check[] {
       break;
     case 'legGone':
       out.push(...legGoneChecks(rec, spec));
+      break;
+    case 'walkBleed':
+      out.push(...walkBleedChecks(rec, spec));
       break;
     case 'arterial': {
       const H = stepOf(spec.hits[0]!.t);
