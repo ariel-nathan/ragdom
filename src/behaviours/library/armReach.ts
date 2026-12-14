@@ -255,6 +255,10 @@ const FOREARM_CLEAR = 0.09, FOREARM_CLEAR_K = 3;
  *  (0.004 left the knee straight on a standing same-hand shin: the hand closed over a taut leg, 3.2 cm). */
 const LEG_HAMSTRING_K = 0.008;
 const ROUTE_R = 0.3;
+/** Straight approach: the approach point is at least this far (m, for approach 0.1; scaled with it) off the surface along its normal. */
+const STRAIGHT_LIFT = 0.04;
+/** Margin (m) of a trunk waypoint outside the torso keep-out. */
+const ROUTE_M = 0.03;
 
 /** Torso + head keep-out in chest rest space, inflated by the hand radius. */
 function insideKeepOut(x: number, y: number, z: number): boolean {
@@ -573,6 +577,10 @@ export const armReach = defineBehaviour({
     const dropWait = new Float64Array(2), dropMove = new Float64Array(2), PL = new Float64Array(2), PLH = new Float64Array(2);
     const evReleasing: { hand: string }[] = [{ hand: 'left' }, { hand: 'right' }];
     const handPart = Int32Array.of(rig.handL, rig.handR);
+    // a moved approach point (straight way in, leg detour): its offset from the contact centre (chest rest), split into the
+    // part along the site normal (AON, it turns with the surface) and the rest (AO); AOS 0 = the usual point, approach out
+    // along the live normal (frozen whole, the point lagged a hand or foot that turned under it: the reach table lost 7 rows)
+    const AO = new Float64Array(6), AON = new Float64Array(2), AOS = new Uint8Array(2);
     const BO = new Float64Array(3); // the bottom hand's offset from its place (chest rest), smoothed
     // trunk rotation vector (parent rest axes), tracked: 3 × (value, velocity, target)
     const TR = new Float64Array(9);
@@ -594,6 +602,7 @@ export const armReach = defineBehaviour({
     let deadline = REACH_DEADLINE;
     const gotThere = new Uint8Array(2);
     const STEPT = new Float64Array(1); // time spent stepping since the target started (extends the deadline)
+    let trunkFront = false; // plan: the target is on the front of the trunk of a body on its feet
     let upright = true; // the body is on its feet (posture sensor: upright / crouched), set each update
     const CPR = Float64Array.of(1, 1); // comfort scale on arrival (gives way while the palm is held off the surface)
     const lastGap = new Float64Array(2); // the palm's gap to the target part's surface at the last step (arrived part targets)
@@ -861,15 +870,46 @@ export const armReach = defineBehaviour({
       if (dropped[1]) active[1] = 0;
     };
 
+    /** The contact centre W is within the arm's reach of the rest shoulder (no trunk bend needed). */
+    const withinReach = (h: number): boolean => {
+      const a3 = 3 * shJ[h]!, dx = W[0]! - cache.anchor[a3]!, dy = W[1]! - cache.anchor[a3 + 1]!, dz = W[2]! - cache.anchor[a3 + 2]!;
+      return dx * dx + dy * dy + dz * dz <= ARM_REACH * ARM_REACH;
+    };
+    /** Store a moved approach point (offset from the contact centre W, chest rest) for hand h. */
+    const setAO = (h: number, x: number, y: number, z: number): void => {
+      const an = x * NR[0]! + y * NR[1]! + z * NR[2]!;
+      AON[h] = an; AOS[h] = 1;
+      AO[3 * h] = x - an * NR[0]!; AO[3 * h + 1] = y - an * NR[1]!; AO[3 * h + 2] = z - an * NR[2]!;
+    };
+    /** The approach point of hand h into path[o..o+2]: the moved one, or `approach` out along the live normal (further
+     *  for a stacked top hand). (No double argument: passed to a call that is not inlined, it is boxed, 16 B a step.) */
+    const approachPoint = (o: number, h: number): void => {
+      if (AOS[h]) {
+        const an = AON[h]!;
+        path[o] = W[0]! + AO[3 * h]! + an * NR[0]!; path[o + 1] = W[1]! + AO[3 * h + 1]! + an * NR[1]!; path[o + 2] = W[2]! + AO[3 * h + 2]! + an * NR[2]!;
+      } else {
+        const d = params.approach + (lay[h]! > 0.5 ? STACK_APPROACH : 0);
+        path[o] = W[0]! + d * NR[0]!; path[o + 1] = W[1]! + d * NR[1]!; path[o + 2] = W[2]! + d * NR[2]!; }
+    };
+
     /** Waypoint pushed radially (horizontal, from the torso axis) out of the trunk at height y. */
-    const routePoint = (o: number, x: number, y: number, z: number, sideHint: number): void => {
+    const routePoint = (o: number, x: number, y: number, z: number, sideHint: number, margin = ROUTE_M): void => {
       let rx = x, rz = z;
       const l = Math.sqrt(rx * rx + rz * rz);
       if (l < 0.05) { rx = sideHint; rz = 0.3; } else { rx /= l; rz /= l; }
       const k = Math.sqrt(rx * rx + rz * rz);
-      path[o] = (rx / k) * ROUTE_R;
+      rx /= k; rz /= k;
+      // just outside the keep-out in that direction (plus ROUTE_M), at most ROUTE_R: a waypoint 30 cm out in front of the
+      // belly bowed the hand's path 10 cm off its line
+      const m = HAND_RADIUS + 0.015, ex = TORSO_X + m, ez = TORSO_Z + m;
+      const ax = Math.abs(rx), az = Math.abs(rz);
+      let r = Math.min(ax > 1e-6 ? ex / ax : 1e9, az > 1e-6 ? ez / az : 1e9) + margin;
+      // (only on the front of the trunk, on its feet (trunkFront): lying, mirrored reaches on the side parted; to the back,
+      // the hand going to the kidney got stuck at the flank)
+      if (r > ROUTE_R || !trunkFront) r = ROUTE_R;
+      path[o] = rx * r;
       path[o + 1] = y < TORSO_Y0 + 0.05 ? TORSO_Y0 + 0.05 : y > TORSO_Y1 ? TORSO_Y1 : y;
-      path[o + 2] = (rz / k) * ROUTE_R;
+      path[o + 2] = rz * r;
     };
 
     /** Distance² from (x, y, z) to segment LP[a..a+2] → LP[b..b+2]. */
@@ -903,6 +943,11 @@ export const armReach = defineBehaviour({
       path[o] = W[20]!; path[o + 1] = W[21]!; path[o + 2] = W[22]!;
       contactRest(ctx, h);
       let n = 1;
+      let detour = false; // the path goes round the head or a leg (its own way in)
+      // the straight way in and the near trunk waypoints are for the front of the trunk of a body on its feet (elsewhere,
+      // in phase 4, the neck, the lower back and an arm lost holds and reaches with them), one hand to a place: with two
+      // hands stacked the near waypoints bring the hands in where the other is or will be (phase 4 chest holds, 10 -> 1)
+      trunkFront = stackTop < 0 && upright && part >= 0 && (rig.partRegion[part] === 'spine' || rig.partRegion[part] === 'pelvis') && NR[2]! >= 0;
       headRoute[h] = 0;
       // waypoint off the surface (part targets)
       const hasW1 = part >= 0 && params.approach > 0 && !keepPlan[h];
@@ -922,6 +967,7 @@ export const armReach = defineBehaviour({
         // head / neck level: up the hand's own side to the target's height (as a hand goes to the
         // back or side of the head), then, for the far side, round the front of the face
         const sx = bx, sy = by, sz = bz;
+        detour = true;
         const ax = sideHint * ROUTE_R, az = 0.05;
         // (the path clock waits only for a hand going to the side or the back: on the throat, held back, it came
         // in 2 cm off the front of the neck, out of contact)
@@ -931,7 +977,12 @@ export const armReach = defineBehaviour({
         if (segmentBlocked(ax, ey, az, ex, ey, ez)) { path[o + 3 * n] = 0; path[o + 3 * n + 1] = ey; path[o + 3 * n + 2] = ROUTE_R; n++; }
       } else if (segmentBlocked(bx, by, bz, ex, ey, ez)) {
         const sx = bx, sy = by, sz = bz;
-        routePoint(o + 3 * n, 0.5 * (sx + ex), 0.5 * (sy + ey), 0.5 * (sz + ez), sideHint);
+        // the midpoint pushed out just clear of the trunk (further out if its legs still cut a corner)
+        for (let mi = 0; mi < 3; mi++) {
+          routePoint(o + 3 * n, 0.5 * (sx + ex), 0.5 * (sy + ey), 0.5 * (sz + ez), sideHint, ROUTE_M + 0.05 * mi);
+          if (!segmentBlocked(sx, sy, sz, path[o + 3 * n]!, path[o + 3 * n + 1]!, path[o + 3 * n + 2]!)
+            && !segmentBlocked(path[o + 3 * n]!, path[o + 3 * n + 1]!, path[o + 3 * n + 2]!, ex, ey, ez)) break;
+        }
         // the midpoint direction can still cut a corner: try start-side and end-side points instead
         if (segmentBlocked(sx, sy, sz, path[o + 3 * n]!, path[o + 3 * n + 1]!, path[o + 3 * n + 2]!)
           || segmentBlocked(path[o + 3 * n]!, path[o + 3 * n + 1]!, path[o + 3 * n + 2]!, ex, ey, ez)) {
@@ -956,6 +1007,7 @@ export const armReach = defineBehaviour({
         const bx2 = path[o + 3 * (n - 1)]!, by2 = path[o + 3 * (n - 1) + 1]!, bz2 = path[o + 3 * (n - 1) + 2]!;
         if (legBlocked(bx2, by2, bz2, ex, ey, ez)) {
           const n0 = n;
+          detour = true;
           // come in from the site's side of the leg: a point well out along the surface normal
           const fx = W[0]! + 0.3 * NR[0]!, fy = W[1]! + 0.3 * NR[1]!, fz = W[2]! + 0.3 * NR[2]!;
           if (legBlocked(bx2, by2, bz2, fx, fy, fz) && n < 3) {
@@ -985,7 +1037,29 @@ export const armReach = defineBehaviour({
         n++;
       }
       if (hasW1) {
-        path[o + 3 * n] = ex; path[o + 3 * n + 1] = ey; path[o + 3 * n + 2] = ez;
+        // the approach point, as an offset from the contact centre (it rides with the surface)
+        AOS[h] = 0;
+        if (trunkFront && !detour && ownArm === 0 && !headRoute[h] && lay[h]! <= 0.5 && withinReach(h)) {
+          // a free way in (no detour): the approach point on the straight line from the hand, `approach` short of the
+          // contact, lifted to at least STRAIGHT_LIFT off the surface along the normal (a hand going to the belly comes
+          // in nearly straight; out to the point 10 cm in front of the wound, the path bowed 11-13 cm off the line)
+          // (on its feet only: lying on its side, mirrored reaches to the kidneys parted 1.9 cm; and within the arm's reach: a
+          // knee, past it (the trunk bends down to it), was never reached)
+          const pv = o + 3 * (n - 1);
+          let dx = W[0]! - path[pv]!, dy = W[1]! - path[pv + 1]!, dz = W[2]! - path[pv + 2]!;
+          const dl = Math.sqrt(dx * dx + dy * dy + dz * dz);
+          if (dl > 0.04) {
+            // (on a short way, half of it)
+            const ap = Math.min(params.approach, 0.5 * dl);
+            dx /= dl; dy /= dl; dz /= dl;
+            let ax = -ap * dx, ay = -ap * dy, az = -ap * dz;
+            const an = ax * NR[0]! + ay * NR[1]! + az * NR[2]!;
+            const lift = STRAIGHT_LIFT * ap / 0.1;
+            if (an < lift) { ax += (lift - an) * NR[0]!; ay += (lift - an) * NR[1]!; az += (lift - an) * NR[2]!; }
+            setAO(h, ax, ay, az);
+          }
+        }
+        if (AOS[h]) approachPoint(o + 3 * n, h); else { path[o + 3 * n] = ex; path[o + 3 * n + 1] = ey; path[o + 3 * n + 2] = ez; }
         n++;
       }
       pathCount[h] = n; // the live end point is appended at evaluation time
@@ -1637,8 +1711,7 @@ export const armReach = defineBehaviour({
           if (part >= 0 && params.approach > 0 && !keepPlan[h]) {
             // the approach point follows the (possibly moving) surface
             const o = 15 * h + 3 * (pathCount[h]! - 1);
-            const apr = params.approach + (lay[h]! > 0.5 ? STACK_APPROACH : 0);
-            path[o] = W[0]! + apr * NR[0]!; path[o + 1] = W[1]! + apr * NR[1]!; path[o + 2] = W[2]! + apr * NR[2]!;
+            approachPoint(o, h);
           }
           evalPath(h, u);
           // aim: path point, pressed into the surface at the end, plus the sag correction
