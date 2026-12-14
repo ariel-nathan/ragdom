@@ -36,6 +36,9 @@ const FIXED = 1 / 60;
 const HELD_OFF_MAX = 0.08;
 /** The held wound keeps the hand unless another wound's (unpressed) bleed score is this many times higher. */
 const SWITCH_RATIO = 1.5;
+/** Heavy / arterial bleeds: reach delay cap (s) and hand speed (m/s) of the clamp. */
+const URGENT_DELAY = 0.1;
+const URGENT_SPEED = 2.4;
 /** bodyBalanceB has the `sink` param (half-squat with balance active). */
 const HAS_SINK = 'sink' in (bodyBalanceB.params as Record<string, unknown>);
 /** sink at the sinking threshold (weakening ramps to it), and the wait after sink reaches 1 before the descent (s). */
@@ -56,6 +59,8 @@ export interface HitInput {
   readonly damage?: number;
   /** Force (true) or forbid (false) an instant kill. */
   readonly lethal?: boolean;
+  /** Force (true) or forbid (false) an opened artery (default: from the hit point, seeded at a vessel region's edge). */
+  readonly arterial?: boolean;
   /** Apply the impulse to the physics body (default true). Set false when the host's physics already did. */
   readonly applyImpulse?: boolean;
 }
@@ -217,6 +222,7 @@ export class InjuryDirector {
     const w = this.model.applyHit({
       part: name, partIndex: part, local: [local[0]!, local[1]!, local[2]!], normal: [normal[0]!, normal[1]!, normal[2]!], point, direction: d,
       impulse: imp, kind, ...(hit.damage !== undefined ? { damage: hit.damage } : {}), ...(hit.lethal !== undefined ? { lethal: hit.lethal } : {}),
+      ...(hit.arterial !== undefined ? { arterial: hit.arterial } : {}),
     }, zone, side);
     if (hit.applyImpulse !== false && imp > 0) c.applyImpulse(part, [d[0] * imp, d[1] * imp, d[2] * imp], point);
     if (!wasDead && !this.model.dead) this.react(zone, side, kind, imp, d, point, w.severity);
@@ -306,7 +312,7 @@ export class InjuryDirector {
         const f = z === 'abdomen' || z === 'pelvis' ? 9 : z === 'chest' ? 5 : z === 'upperBack' || z === 'lowerBack' || z === 'buttock' ? 3 : 0;
         if (f === 0) continue;
         // a wound that no longer bleeds (a bruise): the hunch fades on the bruise clock
-        const fade = w.bleeding ? 1 : Math.exp(-(m.time - w.time) / m.config.bruiseTau);
+        const fade = this.pressWorthy(w) ? 1 : Math.exp(-(m.time - w.time) / m.config.bruiseTau);
         gf += f * sv * fade;
         gl += 4 * sv * w.side * fade;
       }
@@ -382,6 +388,26 @@ export class InjuryDirector {
     this.stopReach();
   }
 
+  /** Unpressed bleed rate of a wound (L/s): what it would bleed without the hand. */
+  private rawRate(w: Wound): number {
+    return w.pressure ? w.bleedRate / (1 - this.model.config.pressureFactor) : w.bleedRate;
+  }
+
+  /** The hold follows the bleed class (unpressed): steady or worse is pressed while it bleeds; a trickle or none is a
+   *  pain clutch (held a while, then let go). Blunt seep under bluntBleedMin does not bleed at all. */
+  private pressWorthy(w: Wound): boolean {
+    if (!w.bleeding) return false;
+    const c = this.model.classOf(this.rawRate(w));
+    return c === 'steady' || c === 'heavy' || c === 'arterial';
+  }
+
+  /** Heavy or arterial (unpressed): clamped at once and fast. */
+  private urgent(w: Wound): boolean {
+    if (!w.bleeding) return false;
+    const c = this.model.classOf(this.rawRate(w));
+    return c === 'heavy' || c === 'arterial';
+  }
+
   /** The hand on a wound that does not bleed: clutched for a time from contact, then let go (the arm eases back). */
   private manageClutch(): void {
     const m = this.model;
@@ -390,7 +416,7 @@ export class InjuryDirector {
     const id = this.reachWound;
     let w: Wound | undefined;
     for (let i = 0; i < m.wounds.length; i++) if (m.wounds[i]!.id === id) { w = m.wounds[i]; break; }
-    if (!w || w.bleeding) return;
+    if (!w || this.pressWorthy(w)) return;
     let end = this.clutchEnd.get(id);
     if (end === undefined) {
       const o = this.opts;
@@ -427,8 +453,10 @@ export class InjuryDirector {
     if (m.stage >= STAGE_UNCONSCIOUS) { if (this.reachLayer) { const w = this.reachWound; this.stopReach(); this.handEvent(w, this.reachHand, 'released'); } return; }
     let best: Wound | null = null, bestScore = 0;
     for (const w of m.wounds) {
-      if (this.unreachable.has(w.id) || w.severity < this.opts.reachMinSeverity || m.time < w.time + this.opts.reachDelay) continue;
-      if (!w.bleeding && this.clutchDone.has(w.id)) continue; // a bruise already clutched and let go
+      // a heavy / arterial bleed is clamped at once (reachDelay at most URGENT_DELAY)
+      const urgent = this.urgent(w);
+      if (this.unreachable.has(w.id) || w.severity < this.opts.reachMinSeverity || m.time < w.time + (urgent ? Math.min(URGENT_DELAY, this.opts.reachDelay) : this.opts.reachDelay)) continue;
+      if (!this.pressWorthy(w) && this.clutchDone.has(w.id)) continue; // a bruise / trickle already clutched and let go
       const ra = this.retryAt.get(w.id);
       if (ra !== undefined) { if (m.time < ra) continue; this.retryAt.delete(w.id); this.failedHands.delete(w.id); }
       // judged on the rate the wound would bleed WITHOUT the hand: the held wound's own pressure must not make the other
@@ -453,7 +481,7 @@ export class InjuryDirector {
       return;
     }
     if (this.reachLayer && this.reachWound === best.id && this.reachHand === hand) return;
-    const p = { target: 'part', part: best.part, x: best.local[0], y: best.local[1], z: best.local[2], hand };
+    const p = { target: 'part', part: best.part, x: best.local[0], y: best.local[1], z: best.local[2], hand, ...(this.urgent(best) ? { speed: URGENT_SPEED } : {}) };
     if (this.reachLayer && this.reachLayer.status === 'running' && this.reachLayer.setParams) {
       this.model.setPressure(this.reachWound, false);
       this.reachLayer.setParams(p as never);

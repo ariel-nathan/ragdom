@@ -9,7 +9,7 @@ import { ZONE_SPECS, KIND_SPECS } from '../../../behaviours/library/injury/zones
 import { expectAtLeast, expectAtMost, expectEqual, expectTrue } from '../../checks.js';
 import { countNonFinite, countNonFinitePoses } from '../../metrics.js';
 import type { Check, RecordedEvent, Recording } from '../../types.js';
-import { BLEED, CLUTCH, HOLD_LONG, HOLD_STEP, REACT, travelOf } from './targets.js';
+import { ARTERIAL, BLEED, CLUTCH, HOLD_LONG, HOLD_STEP, REACT, travelOf } from './targets.js';
 import type { Phase4Spec } from './scenarios.js';
 
 const info = (name: string, value: number, unit = ''): Check => ({ name: `info: ${name}`, pass: true, value, limit: Number.NaN, unit, op: '==' });
@@ -320,6 +320,31 @@ export function judge(rec: Recording, spec: Phase4Spec): Check[] {
       let on = 0, k = 0;
       if (reached && reached.step < P) for (let i = P; i < rec.steps; i++) { k++; if (pr[i]! > 0) on++; }
       out.push(expectAtLeast('hold while stepping: share of frames pressing, from the shove to the end', k > 0 ? on / k : 0, HOLD_STEP.pressureShareMin, ''));
+      break;
+    }
+    case 'arterial': {
+      const H = stepOf(spec.hits[0]!.t);
+      const wound = injEvents(rec, 'wound')[0];
+      const art = wound?.data?.['wound.arterial'];
+      const cls = String(wound?.data?.['wound.bleedClass'] ?? 'none');
+      out.push(info('arterial: vessel', typeof art === 'string' ? 1 : 0), info(`arterial: class at the hit (${cls})`, 0));
+      out.push(expectEqual('arterial: the hit point decides (artery opened)', typeof art === 'string' ? 1 : 0, spec.expectArterial ? 1 : 0, ''));
+      if (spec.expectArterial) {
+        out.push(expectEqual('arterial: class at the hit is arterial', cls === 'arterial' ? 1 : 0, 1, ''));
+        out.push(expectEqual('arterial: never clots (bleedStop events)', rec.events.filter((e) => e.type === 'inj:bleedStop').length, 0, 'events'));
+        const start = rec.events.find((e) => e.type === 'inj:hand' && e.data?.state === 'start' && e.step >= H);
+        out.push(expectAtMost('arterial: urgent clamp, the hand sets off within', start ? (start.step - H) * FIXED_DT : 1e9, ARTERIAL.clampStartMax, 's'));
+        const pressed = rec.events.find((e) => e.type === 'inj:bleedClass' && e.step >= H);
+        out.push(info(`arterial: first class change (${pressed ? `${String(pressed.data?.from)} → ${String(pressed.data?.to)}` : 'none'})`, pressed ? (pressed.step - H) * FIXED_DT : Number.NaN, 's'));
+      } else out.push(expectEqual('arterial: not arterial class at the hit', cls === 'arterial' ? 1 : 0, 0, ''));
+      if (spec.label === 'neck') {
+        const down = rec.events.find((e) => e.type === 'inj:stageChanged' && (e.data?.to === 'downed' || e.data?.to === 'unconscious' || e.data?.to === 'dead'));
+        const t = down ? (down.step - H) * FIXED_DT : Number.POSITIVE_INFINITY;
+        out.push(info('neck: time from the hit to downed', Number.isFinite(t) ? t : -1, 's'));
+        if (spec.expectArterial) out.push(expectAtMost(`neck carotid: downed within (timeScale ${ARTERIAL.timeScale}, hand pressing)`, Number.isFinite(t) ? t : 1e9, ARTERIAL.neckDownedMax, 's'));
+        else out.push(expectTrue('neck back: not downed within the run', !down));
+      }
+      out.push(...reachChecks(rec, spec));
       break;
     }
     case 'clutch': {

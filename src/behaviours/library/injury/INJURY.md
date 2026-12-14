@@ -40,7 +40,45 @@ true, `legFavour` true (`favourMax` 0.6, `favourGain` 1.5), `collapse` 'falls' (
 ## Wound record
 
 `{ id, time, part, partIndex, zone, side (+1 left, −1 right, 0 midline), kind, local, normal (part rest axes),
-impulse, severity, bleedRate0, bleedRate (L/s now), bloodLost, pressure, bandaged, limb, impair, bleeding }`
+impulse, severity, bleedRate0, bleedRate (L/s now), bloodLost, pressure, bandaged, limb, impair, bleeding, arterial
+(null | 'carotid' | 'femoral' | 'brachial'), bleedClass }`
+
+### Bleed class and arteries
+
+`bleedClass` follows the wound's current rate in ml/s at timeScale 1 (rate / `timeScale`), so it changes as the
+wound clots, is pressed or bandaged (a `bleedClass` {woundId, from, to} event each time):
+
+| class | ml/s (default thresholds) | what to draw |
+|---|---|---|
+| none | not bleeding | — |
+| trickle | < `trickleMax` 1.5 | seep |
+| steady | < `steadyMax` 6 | flow |
+| heavy | < `heavyMax` 15 | pouring |
+| arterial | ≥ 15 | spurting |
+
+Examples at severity 0.67 (a 20 N·s bullet): hand 1 ml/s trickle, forearm 2 steady, chest 8 heavy, outer thigh 8
+heavy, femoral artery 42 arterial (17 while pressed: still arterial).
+
+Where on the part a penetrating hit lands decides whether it opens an artery (`arteryAt` in zones.ts; rest axes X
+left, Y up, Z forward from the part's centre of mass):
+- neck: carotid on the side and front-side (|x| ≥ 1.8 cm, z ≥ −1.5 cm); not the back of the neck, not the windpipe at
+  the front midline;
+- thigh: femoral on the inner side (≥ 2 cm toward the midline), upper part (y ≥ −12 cm);
+- upper arm: brachial on the inner side (≥ 1.5 cm toward the body);
+- groin (pelvis front): femoral 5–13 cm from the midline, z ≥ 3 cm, y ≤ 2 cm.
+
+In a 1 cm band at a region's edge the answer is a seeded draw (`arterialEdgeChance` 0.35, `seed` in the config: same
+seed and hits, same wounds). Blunt hits and severities under `arterialMinSeverity` 0.3 never open one. A host forces
+or forbids it with `applyHit({ ..., arterial: true | false })`. An opened artery bleeds at carotid 0.06 / femoral
+0.05 / brachial 0.03 L/s × kind factor (at least 0.5) × (0.5 + 0.5 × severity) × timeScale (or the zone rate if
+higher) and never clots. (The neck's own rate is 0.010 L/s: the carotid is the dangerous part.)
+
+The reaction follows the class (unpressed rate: the hand's own pressure does not change the decision):
+- heavy / arterial: an urgent clamp: the reach sets off within 0.1 s of the hit, hand speed 2.4 m/s. The faster
+  bleed brings the stages (weakening, sinking, collapse) correspondingly sooner: a carotid hit at timeScale 5 is
+  downed about 6 s after the hit even with the hand on it;
+- steady: pressed as long as it bleeds;
+- trickle, none (bruise, clotted cut): a pain clutch, then let go (below).
 
 Zones: head, neck, chest, upperBack, abdomen, lowerBack, pelvis, buttock, shoulder, upperArm, forearm, hand, thigh,
 knee, shin, foot. Kinds: bullet, blunt, blade, blast (`KIND_SPECS`: reference impulse for severity 1, bleed factor,

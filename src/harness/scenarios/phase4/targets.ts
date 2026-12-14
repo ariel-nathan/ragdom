@@ -122,6 +122,17 @@ export const HOLD_LONG = { impulse: 10, after: 29, pressureShareMin: 0.85, twoIm
 /** A blunt blow below the bleed threshold: clutched from pain, then let go. The judge checks the letGo time against
  *  the director's rule (clutch time from contact, ± tol) and that the hand does not come back without a new hit. */
 export const CLUTCH = { after: 24, tol: 0.25, clutchGain: 16, clutchMin: 3, clutchMax: 20 } as const;
+/** Arterial hits by hit point. `cases`: part, aim point (part rest axes), whether the point opens an artery. Neck runs
+ *  at timeScale 5 so the carotid's collapse lands inside the run; the urgent clamp must start within clampStartMax. */
+export const ARTERIAL = {
+  impulse: 20, after: 22, timeScale: 5, clampStartMax: 0.15, neckDownedMax: 20,
+  cases: [
+    { label: 'thigh-inner', part: 'thigh_l', local: [-0.06, 0.06, 0.02], from: 'front', arterial: true },
+    { label: 'thigh-outer', part: 'thigh_l', local: [0.07, 0.06, 0.0], from: 'front', arterial: false },
+    { label: 'neck-side', part: 'neck', local: [0.035, 0.0, 0.01], from: 'left', arterial: true },
+    { label: 'neck-back', part: 'neck', local: [0.0, 0.0, -0.045], from: 'back', arterial: false },
+  ],
+} as const;
 export const HOLD_STEP = { woundImpulse: 10, pushAt: 2.6, push: 45, after: 4.5, pressureShareMin: 0.7 } as const;
 
 export const BLEED = {
