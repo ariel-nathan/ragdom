@@ -49,7 +49,7 @@ import type { Vec3 } from '../core/types.js';
 import type { Character } from '../world/types.js';
 import { HUMANOID } from './humanoid.js';
 import { createRigInfo } from './rigInfo.js';
-import type { PartDef, RigDefinition, SwingTwistJointDef } from './types.js';
+import type { PartDef, RigDefinition, RigInfo, SwingTwistJointDef } from './types.js';
 
 export interface HumanoidOptions {
   readonly spineSegments?: 2 | 4;
@@ -149,6 +149,46 @@ export function legacyPartName(name: string): string {
 export function legacyBodiesOf(def: RigDefinition, name: string): readonly string[] {
   const pr = spineSplitOf(def)?.pairs.find((x) => x.oldPart === name);
   return pr ? pr.parts : [name];
+}
+
+/**
+ * The bodies that make up today's chest (the `chest` role body, spine_upper) on a rig: [rig.chest] on today's rig; on the
+ * spine4 variant the two halves of the old body [spine_thoracic, spine_upper] (bottom, top; rig.chest is the top one).
+ * Cached per RigInfo.
+ */
+export function chestBodiesOf(rig: RigInfo): Int32Array {
+  let v = CHEST_BODIES.get(rig);
+  if (!v) {
+    const names = legacyBodiesOf(rig.def, rig.partNames[rig.chest]!);
+    v = names.length === 2 ? Int32Array.from(names.map((n) => rig.partIndex(n))) : Int32Array.of(rig.chest);
+    CHEST_BODIES.set(rig, v);
+  }
+  return v;
+}
+const CHEST_BODIES = new WeakMap<RigInfo, Int32Array>();
+
+/**
+ * Today's chest point from body states (stride 13: position 0-2, velocity 7-9): position into out[o..o+2], velocity into
+ * out[o+3..o+5]. Today's rig: the chest body's own centre of mass and velocity (copied, bit for bit). Spine4 variant: the
+ * mass-weighted centre of mass / velocity of the two halves of today's chest body (the same point and velocity as today's
+ * body at rest and for the rigid pair), not the top half's own centre, which sits half a body higher. Allocation-free.
+ */
+export function chestPointInto(rig: RigInfo, st: ArrayLike<number>, out: Float64Array, o = 0): void {
+  const b = chestBodiesOf(rig);
+  if (b.length === 1) {
+    const c = b[0]! * 13;
+    out[o] = st[c]!; out[o + 1] = st[c + 1]!; out[o + 2] = st[c + 2]!;
+    out[o + 3] = st[c + 7]!; out[o + 4] = st[c + 8]!; out[o + 5] = st[c + 9]!;
+    return;
+  }
+  let m = 0, px = 0, py = 0, pz = 0, vx = 0, vy = 0, vz = 0;
+  for (let i = 0; i < b.length; i++) {
+    const p = b[i]!, w = rig.partMass[p]!, c = p * 13;
+    m += w; px += w * st[c]!; py += w * st[c + 1]!; pz += w * st[c + 2]!;
+    vx += w * st[c + 7]!; vy += w * st[c + 8]!; vz += w * st[c + 9]!;
+  }
+  out[o] = px / m; out[o + 1] = py / m; out[o + 2] = pz / m;
+  out[o + 3] = vx / m; out[o + 4] = vy / m; out[o + 5] = vz / m;
 }
 
 function halfRange(r: readonly [number, number]): [number, number] {
