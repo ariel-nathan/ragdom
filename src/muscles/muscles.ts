@@ -98,6 +98,7 @@ export function createMuscleSystem(
   const pairPP = new Int32Array(npair), pairPC = new Int32Array(npair);
   const pairPre = new Float64Array(npair * 4), pairPost = new Float64Array(npair * 4);
   const qa = new Float64Array(4), qb = new Float64Array(4);
+  const pairLast = new Float64Array(npair * 4); // last follower target sent (held while the leader's angle moves less than 1e-3 rad)
   for (let i = 0; i < npair; i++) {
     const l = pairL[i]!, f = pairF[i]!;
     pairPC[i] = rig.jointChild[l]!;
@@ -138,6 +139,14 @@ export function createMuscleSystem(
       const n = hypot4(x, y, z, w);
       x /= n; y /= n; z /= n; w /= n;
       if (w < 0) { x = -x; y = -y; z = -z; w = -w; }
+      // deadband: a body at rest sends the same target (a changed motor target wakes the bodies: the engine could never
+      // put a toned body to sleep, and the backend skips unchanged targets)
+      const o4 = 4 * i;
+      if (Math.abs(x * pairLast[o4]! + y * pairLast[o4 + 1]! + z * pairLast[o4 + 2]! + w * pairLast[o4 + 3]!) > SLAVE_DEADBAND) {
+        x = pairLast[o4]!; y = pairLast[o4 + 1]!; z = pairLast[o4 + 2]!; w = pairLast[o4 + 3]!;
+      } else {
+        pairLast[o4] = x; pairLast[o4 + 1] = y; pairLast[o4 + 2] = z; pairLast[o4 + 3] = w;
+      }
       const k4 = 4 * f;
       targets[k4] = x; targets[k4 + 1] = y; targets[k4 + 2] = z; targets[k4 + 3] = w;
       const kS = drives[3 * l]! * FOLLOW_STIFFNESS;
@@ -341,6 +350,8 @@ function splitSpine(frame: ControlFrame, pairL: Int32Array, pairF: Int32Array): 
  *  follower's chain inertia. */
 const FOLLOW_STIFFNESS = 16;
 const FOLLOW_DAMPING = 2;
+/** cos of half the angle (1e-3 rad) below which a follower target change is not sent. */
+const SLAVE_DEADBAND = Math.cos(0.5e-3);
 
 /** out[o..o+3] = a[ai..ai+3] · (bx, by, bz, bw) (xyzw). `out` may not alias `a` at the same offset. */
 function qmulInto(a: ArrayLike<number>, ai: number, bx: number, by: number, bz: number, bw: number, out: Float64Array, o: number): void {
