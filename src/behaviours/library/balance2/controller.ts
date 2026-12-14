@@ -165,6 +165,10 @@ export const BALANCE_B_TUNING = {
   liftRelT: 0.4, liftRelInset: 0.06,
   // liftGlide: after the set-down the balance point glides to the middle of the feet in liftGlide s
   liftGlide: 1.2,
+  // favour with staggered feet (thigh-25): favCf scales the comForward offset by 1 - favCf x favour; favRot removes favRot x favour of
+  // the offset's component along the sole-to-sole line where it moves the load toward the spared foot, and takes the share between the
+  // soles (not the ankles); 0 = off (favRot 2: phase 4 936 -> 938, thigh-left-25 9 -> 10, thigh-right-25 8 -> 9; favCf did not help)
+  favCf: 0, favRot: 0,
   // slideLoad > 0: in double support a planted foot sliding faster than slideV m/s keeps at least slideLoad of the load (an unloaded
   // foot has no friction: on a slope it slides downhill and the reference chases it)
   slideLoad: 0.15, slideV: 0.15,
@@ -1018,8 +1022,25 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     // favourLeft / favourRight: in double stance the reference sits at the load share 0.5 − FAVOUR_SHIFT·(f_k − f_other) of each ankle
     if (n === 2 && (favL > 0 || favR > 0)) {
       const wl = 0.5 - FAVOUR_SHIFT * (favL - favR), wr = 1 - wl;
-      xiRef[0] = wl * (planted[0]! - footFwd[0]! * ankleBack) + wr * (planted[3]! - footFwd[2]! * ankleBack) + hfx() * (params.comForward + BALANCE_B_TUNING.sinkFwd * sinkA);
-      xiRef[1] = wl * (planted[2]! - footFwd[1]! * ankleBack) + wr * (planted[5]! - footFwd[3]! * ankleBack) + hfz() * (params.comForward + BALANCE_B_TUNING.sinkFwd * sinkA);
+      const T = BALANCE_B_TUNING, fv = Math.max(favL, favR);
+      const lx = planted[0]! - footFwd[0]! * ankleBack, lz = planted[2]! - footFwd[1]! * ankleBack;
+      const rx = planted[3]! - footFwd[2]! * ankleBack, rz = planted[5]! - footFwd[3]! * ankleBack;
+      let cf = params.comForward + T.sinkFwd * sinkA;
+      if (T.favCf > 0) cf *= Math.max(0, 1 - T.favCf * fv);
+      let ox = hfx() * cf, oz = hfz() * cf;
+      if (T.favRot > 0) {
+        // the share is taken along the line between the soles; the ankles' offset behind the soles and the comForward lean are
+        // offsets of the whole stance: their component along that line (staggered feet) would move the load toward one foot
+        const sx = planted[3]! - planted[0]!, sz = planted[5]! - planted[2]!, sl2 = sx * sx + sz * sz;
+        ox -= 0.5 * (footFwd[0]! + footFwd[2]!) * ankleBack; oz -= 0.5 * (footFwd[1]! + footFwd[3]!) * ankleBack;
+        // (only the part that moves the load toward the spared foot: a lean toward the other foot helps)
+        if (sl2 > 1e-8) { const a = (ox * sx + oz * sz) / sl2 * Math.min(1, T.favRot * fv); if (a * (favL - favR) < 0) { ox -= sx * a; oz -= sz * a; } }
+        xiRef[0] = wl * planted[0]! + wr * planted[3]! + ox;
+        xiRef[1] = wl * planted[2]! + wr * planted[5]! + oz;
+      } else {
+        xiRef[0] = wl * lx + wr * rx + ox;
+        xiRef[1] = wl * lz + wr * rz + oz;
+      }
     }
     // after a recovery landing the reference stays on the new foot until the closing step (step-and-close)
     if (v.refHold) {
