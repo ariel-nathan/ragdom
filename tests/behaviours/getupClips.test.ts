@@ -21,6 +21,9 @@ import { partLowestY } from '../../src/behaviours/library/getup/geom.js';
 import { STATE_STRIDE } from '../../src/core/types.js';
 import type { QueryHit } from '../../src/backend/types.js';
 
+/** Bound on the median bytes per step of a whole get-up playback (see the allocation test). */
+const ALLOC_BOUND = 1024;
+
 const RIGS: [string, RigInfo][] = [['19 parts', createRigInfo(HUMANOID)], ['21 parts', createRigInfo(createHumanoid({ spineSegments: 4 }))]];
 
 /** A flat ground at y = 0 for the player's rays. */
@@ -145,21 +148,25 @@ for (const [label, rig] of RIGS) {
       expect(player.stats.playPenetration).toBeLessThan(0.002);
       expect(player.stats.slipHand).toBeLessThan(0.002);
       expect(steps / 60).toBeGreaterThan(src.duration);
-      // allocation: the whole clip again, measured per step (V8 total_allocated_bytes, best of 3 after 6 warm-up plays).
-      // NOT allocation-free: measured 2.6-2.7 kB per step (2026-12-14), V8 boxing of doubles in the IK solvers' and the clearance helpers'
-      // calls (the arm solver alone ~0.3 kB per solve; the same kind as AnimatedLocomotion's 2 kB bound). The bound guards
-      // against a per-step array / closure per part (several kB more).
+      // allocation per step. V8's total_allocated_bytes moves in chunks (one play of ~230 steps reads anywhere from 160 to
+      // 1800 B per step for the same code), so: warm up until the player is optimised (20 plays), then take the MEDIAN of 5
+      // windows of 8 plays (~1800 steps each). Measured 2026-12-14 with phase3 jobs running alongside: median of the windows
+      // 0.19-0.30 kB (19 parts) and 0.16-0.18 kB (21 parts) over 7 runs, worst single window 0.57 kB; the code before the
+      // allocation work (a returned double per part and clearance call, Math.hypot, one slerp call per joint) read 2.3 kB.
+      // The bound is > 3x the worst median seen and under half of the old figure, so a per-part array / closure / boxed
+      // helper in the step (kB) fails it.
       const heap = (): number => (v8.getHeapStatistics() as unknown as { total_allocated_bytes: number }).total_allocated_bytes;
-      for (let round = 0; round < 6; round++) { player.begin(st); while (player.step(1 / 60)); }
-      let best = Infinity;
-      for (let round = 0; round < 3; round++) {
-        player.begin(st);
-        const a = heap();
+      for (let round = 0; round < 20; round++) { player.begin(st); while (player.step(1 / 60)); }
+      const windows: number[] = [];
+      for (let w = 0; w < 5; w++) {
         let n = 0;
-        while (player.step(1 / 60)) n++;
-        best = Math.min(best, (heap() - a) / n);
+        const a = heap();
+        for (let round = 0; round < 8; round++) { player.begin(st); while (player.step(1 / 60)) n++; }
+        windows.push((heap() - a) / n);
       }
-      expect(best, `${best.toFixed(0)} B per step`).toBeLessThan(4096);
-    });
+      windows.sort((x, y) => x - y);
+      const median = windows[2]!;
+      expect(median, `${windows.map((x) => x.toFixed(0)).join(' ')} B per step`).toBeLessThan(ALLOC_BOUND);
+    }, 60000);
   });
 }
