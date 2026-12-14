@@ -1437,7 +1437,12 @@ export const armReach = defineBehaviour({
           PL[0] = 0; PL[1] = 0;
           if (stackTop >= 0 && !stackBack && dropT[1 - stackTop]! > 0) {
             const b = 1 - stackTop;
-            if (dropT[b]! >= dropWait[b]! + dropMove[b]! + DROP_LAY_WAIT - 1e-9) layT[stackTop] = 0;
+            if (dropT[b]! >= dropWait[b]! + dropMove[b]! + DROP_LAY_WAIT - 1e-9) {
+              // (its correction was wound up for the place on the back of the other hand: kept, it held the hand laid on the
+              // belly 2 cm off the wound)
+              if (layT[stackTop]! > 0) { const o3 = 3 * stackTop; corr[o3] = 0; corr[o3 + 1] = 0; corr[o3 + 2] = 0; }
+              layT[stackTop] = 0;
+            }
             // the top hand stops pressing (and hovers just off the bottom hand) while that slides out; it presses again as it lands
             let v = dropT[b]! / DROP_EASE;
             v = v > 1 ? 1 : v;
@@ -1458,7 +1463,18 @@ export const armReach = defineBehaviour({
           }
           for (let h = 0; h < 2; h++) {
             const dl = layT[h]! - lay[h]!, st1 = DROP_LAY * dt;
+            const was = lay[h]!;
             lay[h] = dl > st1 ? lay[h]! + st1 : dl < -st1 ? lay[h]! - st1 : layT[h]!;
+            if (was > 0 && lay[h] === 0 && h === stackTop && dropT[1 - h]! > 0) {
+              // laid down on the wound: the goal configuration is solved again from where the arm is (refined on from the
+              // stacked one, the palm kept that tilt and its heel sat 2.3 mm in the neck; a re-plan sent the hand off its place)
+              const st = ctx.sensors.states;
+              for (let k = 0; k < 4; k++) measureJoint(st, JOINTS[4 * h + k]!, measPose);
+              solvers[h]!.readPose(measPose, qStart[h]!);
+              contactRest(ctx, h);
+              if (part >= 0) { negN[0] = -N[0]!; negN[1] = -N[1]!; negN[2] = -N[2]!; }
+              setupSolver(h); goalAim(st, h); solveGoal(st, h, part >= 0 ? negN : null);
+            }
           }
         }
         if (ownArm !== 0) {
@@ -1776,6 +1792,13 @@ export const armReach = defineBehaviour({
               // hold budget: the press into the target eases back toward HOLD_PUSH
               const cn = cx * NR[0]! + cy * NR[1]! + cz * NR[2]!;
               if (cn < -HOLD_PUSH) { const k = (cn + HOLD_PUSH) * HOLD_EASE * dt; cx -= k * NR[0]!; cy -= k * NR[1]!; cz -= k * NR[2]!; }
+            }
+            if (lay[h]! > 0 || (stackTop >= 0 && !stackBack && h !== stackTop && !dropped[stackTop])) {
+              // stacked hands do not wind up a push into the body: the top hand pressed through the bottom one with it, 7-17
+              // mm into the neck (at any press share, even none), and a bottom hand held at its share pushed 5 mm into the
+              // chest when the top one let go and its full press came back
+              const cn = cx * NR[0]! + cy * NR[1]! + cz * NR[2]!;
+              if (cn < 0) { cx -= cn * NR[0]!; cy -= cn * NR[1]!; cz -= cn * NR[2]!; }
             }
             corr[3 * h] = cx; corr[3 * h + 1] = cy; corr[3 * h + 2] = cz;
           }
