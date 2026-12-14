@@ -111,6 +111,8 @@ export interface ReachRow {
   /** With releaseSeconds: after the reach, params.release; peak hand speed relative to the chest (m/s, either hand) and joint speeds (°/s)
    *  while the arm is let go, and the seconds until armReach finished (NaN = not within releaseSeconds). */
   relHandSpeed: number; relShoulder: number; relElbow: number; relTime: number;
+  /** Hand speed relative to the chest (m/s, either hand) at the step the release was asked for. */
+  relStartSpeed: number;
 }
 
 function rotQ(axis: [number, number, number], ang: number): [number, number, number, number] {
@@ -261,6 +263,7 @@ export async function runReachTable(opts: {
           if (k === steps) r.handle!.setParams?.({ release: true } as never);
           const row = r.row, st = r.ch.sensors.states, rg = r.ch.rig;
           const c = 13 * chestIdx; // relative to the chest (the 'ground' bodies are falling)
+          if (k === steps) for (const p of [handL, handR]) row.relStartSpeed = Math.max(row.relStartSpeed, Math.hypot(st[13 * p + 7]! - st[c + 7]!, st[13 * p + 8]! - st[c + 8]!, st[13 * p + 9]! - st[c + 9]!));
           for (const p of [handL, handR]) row.relHandSpeed = Math.max(row.relHandSpeed, Math.hypot(st[13 * p + 7]! - st[c + 7]!, st[13 * p + 8]! - st[c + 8]!, st[13 * p + 9]! - st[c + 9]!));
           row.relShoulder = Math.max(row.relShoulder, jointSpeed(r.ch, rg.jointIndex('shoulder_l')), jointSpeed(r.ch, rg.jointIndex('shoulder_r')));
           row.relElbow = Math.max(row.relElbow, jointSpeed(r.ch, rg.jointIndex('elbow_l')), jointSpeed(r.ch, rg.jointIndex('elbow_r')));
@@ -292,7 +295,7 @@ export async function runReachTable(opts: {
   return rows;
 
   function finish(r: Run, m: { dist: number; palm: number; contact: boolean; handRest: [number, number, number] }): void {
-      rows.push({ site: r.site, hand: r.hand, posture: r.posture, used: r.used, dist: m.dist, palm: m.palm, contact: m.contact, time: r.time, events: r.events, assist: r.assist, maxLimitViolationDeg: r.ch.diagnostics().maxLimitViolationDeg, offFor: r.tOff, steps: r.steps, balanceLost: r.balanceLost, minMargin: r.posture === BALANCED ? r.minMargin : 0, cpExcursion: r.cpExcursion, trunkLeanDeg: r.trunkLeanDeg, peakShoulder: r.peakShoulder, peakElbow: r.peakElbow, handRest: m.handRest, relHandSpeed: 0, relShoulder: 0, relElbow: 0, relTime: NaN });
+      rows.push({ site: r.site, hand: r.hand, posture: r.posture, used: r.used, dist: m.dist, palm: m.palm, contact: m.contact, time: r.time, events: r.events, assist: r.assist, maxLimitViolationDeg: r.ch.diagnostics().maxLimitViolationDeg, offFor: r.tOff, steps: r.steps, balanceLost: r.balanceLost, minMargin: r.posture === BALANCED ? r.minMargin : 0, cpExcursion: r.cpExcursion, trunkLeanDeg: r.trunkLeanDeg, peakShoulder: r.peakShoulder, peakElbow: r.peakElbow, handRest: m.handRest, relHandSpeed: 0, relShoulder: 0, relElbow: 0, relTime: NaN, relStartSpeed: 0 });
       r.row = rows[rows.length - 1];
   }
 

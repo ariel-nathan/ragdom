@@ -532,7 +532,7 @@ export const armReach = defineBehaviour({
     let PRESENT = PRESENT_LOW;
     const PV = new Float64Array(3);
     const PRESENT_TIME = 0.6;
-    const shJ = [cl.shoulder, cr.shoulder], elJ = [cl.elbow, cr.elbow];
+    const shJ = [cl.shoulder, cr.shoulder], elJ = [cl.elbow, cr.elbow], clJ = [cl.clavicle, cr.clavicle];
     /** Comfortable reach (m, rest): shoulder joint to the hand's contact centre with the elbow nearly straight. */
     const ARM_REACH = (() => {
       const a = cache.anchor, s3 = 3 * cl.shoulder, e3 = 3 * cl.elbow, w3 = 3 * cl.wrist;
@@ -1204,9 +1204,12 @@ export const armReach = defineBehaviour({
           PV[0] = PRESENT[3]! * up;
           addJointDofs(rig, ctx.below, out, scratch, elJ[a]!, PV);
           // held there with the reaching tone (the layers below may hang the arms relaxed): the
-          // hand lands on it, it does not give way
+          // hand lands on it, it does not give way. The clavicle too: left relaxed, a hand holding
+          // the forearm ('ground', relax below) pushed the shoulder girdle back, 1.0 -> 2.3 cm in 0.7 s
           out.tone[shJ[a]!] = params.tone; out.toneWeight[shJ[a]!] = 1;
           out.tone[elJ[a]!] = params.tone; out.toneWeight[elJ[a]!] = 1;
+          const cj = clJ[a]!;
+          if (cj >= 0) { out.tone[cj] = params.tone; out.toneWeight[cj] = 1; }
           if (pt < 0.6) { needPlan = true; return 'running'; }
         }
         if (declined) return 'running';

@@ -34,12 +34,22 @@ function silentMisses(rows: readonly ReachRow[]): ReachRow[] {
   return rows.filter((r) => r.dist > 0.02 && !r.events.some((e) => e.startsWith('unreachable') || e.startsWith('assistNeeded')));
 }
 
-/** The release (eased out, no layer below or relax below): hand ≤ 2.5 m/s relative to the chest, joints within the reach bounds. */
+/**
+ * The release (eased out, no layer below or relax below). The limit is on what the release ADDS: a hand at most
+ * MOVING_AT_START (relative to the chest) when the release is asked for must stay ≤ 2.5 m/s during it; a hand
+ * already moving faster (the reach itself still under way, e.g. a hand slipping off its target as it reports
+ * 'unreachable') must not be sped up: its peak stays ≤ its speed at the start + MOVING_AT_START. Those rows are
+ * listed as moving at release. Joints stay within the reach bounds (elbow 700°/s, shoulder 500°/s) either way.
+ */
+const MOVING_AT_START = 0.5;
 function checkRelease(rows: readonly ReachRow[], label: string): void {
-  const worst = [...rows].sort((a, b) => b.relHandSpeed - a.relHandSpeed)[0]!;
-  report(`  ${label} release: hand ≤ ${Math.max(...rows.map((r) => r.relHandSpeed)).toFixed(2)} m/s (${worst.site} ${worst.posture} ${worst.hand}), elbow ≤ ${Math.max(...rows.map((r) => r.relElbow)).toFixed(0)}°/s, shoulder ≤ ${Math.max(...rows.map((r) => r.relShoulder)).toFixed(0)}°/s, finished within ${RELEASE_S} s: ${rows.filter((r) => !Number.isNaN(r.relTime)).length}/${rows.length}`);
+  const still = rows.filter((r) => r.relStartSpeed <= MOVING_AT_START), moving = rows.filter((r) => r.relStartSpeed > MOVING_AT_START);
+  const worst = [...still].sort((a, b) => b.relHandSpeed - a.relHandSpeed)[0]!;
+  report(`  ${label} release: hand ≤ ${worst.relHandSpeed.toFixed(2)} m/s (${worst.site} ${worst.posture} ${worst.hand}), elbow ≤ ${Math.max(...rows.map((r) => r.relElbow)).toFixed(0)}°/s, shoulder ≤ ${Math.max(...rows.map((r) => r.relShoulder)).toFixed(0)}°/s, finished within ${RELEASE_S} s: ${rows.filter((r) => !Number.isNaN(r.relTime)).length}/${rows.length}`);
+  for (const r of moving) report(`  moving at release: ${r.site} ${r.posture} ${r.hand}: ${r.relStartSpeed.toFixed(2)} m/s at the start, peak ${r.relHandSpeed.toFixed(2)} m/s`);
+  for (const r of still) expect(r.relHandSpeed, `release hand speed ${r.site} ${r.posture} ${r.hand}`).toBeLessThanOrEqual(2.5);
+  for (const r of moving) expect(r.relHandSpeed, `release hand speed (moving at release, ${r.relStartSpeed.toFixed(2)} m/s) ${r.site} ${r.posture} ${r.hand}`).toBeLessThanOrEqual(r.relStartSpeed + MOVING_AT_START);
   for (const r of rows) {
-    expect(r.relHandSpeed, `release hand speed ${r.site} ${r.posture} ${r.hand}`).toBeLessThanOrEqual(2.5);
     expect(r.relElbow, `release elbow ${r.site} ${r.posture} ${r.hand}`).toBeLessThanOrEqual(700);
     expect(r.relShoulder, `release shoulder ${r.site} ${r.posture} ${r.hand}`).toBeLessThanOrEqual(500);
   }
@@ -170,5 +180,10 @@ describe('armReach reach table (real physics)', () => {
     for (const p of both) expect(p.d, `${p.a.posture} ${p.a.site}/${p.a.hand}`).toBeLessThan(0.015);
     // reached on one side only (a case tipped by the physics): at most 3 of the pairs
     expect(one.length).toBeLessThanOrEqual(3);
+    // and no silent misses in these worlds either (one case per world)
+    const silent = silentMisses(rows);
+    report(`  no silent misses (mirror runs): ${rows.length - silent.length}/${rows.length}`);
+    for (const r of silent) report(`  SILENT: ${line(r)} ${r.events.join(',')} (off 2 cm for the last ${r.offFor.toFixed(2)} s)`);
+    expect(silent.map((r) => `${r.site} ${r.posture} ${r.hand}`)).toEqual([]);
   }, 600_000);
 });
