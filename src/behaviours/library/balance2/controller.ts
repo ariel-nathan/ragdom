@@ -111,6 +111,12 @@ export const BALANCE_B_TUNING = {
   // slideLoad > 0: in double support a planted foot sliding faster than slideV m/s keeps at least slideLoad of the load (an unloaded
   // foot has no friction: on a slope it slides downhill and the reference chases it)
   slideLoad: 0.15, slideV: 0.15,
+  // splitGain > 0: in double support each stance leg's length target follows the commanded load split: an offset along the vertical,
+  // integrated from (commanded share - measured share) x splitGain (m/s per unit share), clamped to +-splitMax m, decaying with
+  // splitTau s outside double support; a foot without contact never extends (no winding up into empty space). The stance legs are
+  // position-controlled, so with both feet down the realised split is set by their position errors, not by the feed-forward forces.
+  // splitBias: test input only (dev tools), added to the commanded share of the second stance foot (0 = off)
+  splitGain: 0, splitMax: 0.02, splitTau: 0.1, splitBias: 0,
   // standing undisturbed, a planted foot carrying less than lowLoad of the weight: ankle tone x lowAnkle (it lies flat on the ground
   // instead of being rocked onto a corner by the ankle drive); 1 = off
   lowLoad: 0.15, lowAnkle: 0.3,
@@ -407,6 +413,8 @@ export interface BalanceBDebug {
   readonly descState: Float64Array;
   /** heelRise: commanded heel-up pitch per foot (rad) and the flat-foot dorsiflexion the stance IK asked for (rad). */
   readonly heel: Float64Array;
+  /** splitGain: [commanded share L, R (NaN outside double support), leg length offset L, R (m)]. */
+  readonly split: Float64Array;
   /** Capture point (x, z), its reference (x, z) and the heading (rad). */
   readonly xiDbg: Float64Array;
   recoverySteps: number;
@@ -539,6 +547,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   const tmpRect = makeRect(footHX, footHZ);
   /** heelRise: commanded heel-up pitch of each foot (rad) and its rate (rad/s). */
   const hrTh = new Float64Array(2), hrW = new Float64Array(2), hrF = new Float64Array(3);
+  const splitCmd = new Float64Array([NaN, NaN]), splitOff = new Float64Array(2);
+  let splitOn = false;
   const P = new Float64Array(3), Q = new Float64Array(4);
   const com = new Float64Array(3), vel = new Float64Array(3);
   const capP = new Float64Array(2);
@@ -590,6 +600,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     failReason: '', weakness: 1, ffClamp: 1, ffTorque: 0, marginNow: 0, marginPred: 0,
     xi, xiP, xiRef, copDes, swingRef, swingTarget, pelvisCmd, copEst, copI, ffJoint: tq.joint, swingIk: new Float64Array(4),
     extForce, extConf: 0, ffHoriz, descGoal: new Float64Array(2), descState: new Float64Array(2), heel: new Float64Array(4), xiDbg: new Float64Array(5),
+    split: new Float64Array(4),
   };
 
   const hfx = (): number => Math.sin(v.heading);
@@ -2070,6 +2081,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
 
   function feedForward(ctx: BehaviourContext): void {
     tq.clear();
+    splitOn = false; debug.split[0] = NaN; debug.split[1] = NaN;
     const ff = params.feedForward * (0.5 + 0.5 * v.weakness);
     const h = Math.max(0.3, com[1]! - v.groundY);
     // stance feet and their weights
@@ -2115,6 +2127,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         const ra = stRamp[a]!, rb = stRamp[b]!;
         const wa2 = (1 - wb) * ra, wb2 = wb * rb;
         wb = wa2 + wb2 > 1e-6 ? wb2 / (wa2 + wb2) : 0.5;
+        if (BALANCE_B_TUNING.splitBias !== 0) wb = Math.min(Math.max(wb + BALANCE_B_TUNING.splitBias, 0), 1);
+        splitCmd[a] = 1 - wb; splitCmd[b] = wb; splitOn = true; debug.split[a] = 1 - wb; debug.split[b] = wb;
       }
       const mg = M * G * ff;
       const drive = (BALANCE_B_TUNING.descDrive > 0 || BALANCE_B_TUNING.descCo > 0) && v.descOn && v.mode === MODE_SWING;
@@ -2517,6 +2531,23 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     L.solve(pel, 0, Qx, 0, solePt, 0, footQ, 0, kneeDir, 0, pose);
   }
 
+  /** splitGain: integrate stance leg k's length offset from its load-share error and lower its sole target by it. */
+  function splitLeg(k: number, dt: number): void {
+    const T = BALANCE_B_TUNING;
+    let o = splitOff[k]!;
+    if (splitOn && stance[k] === 1 && contact[k] === 1 && splitCmd[k] === splitCmd[k]) {
+      const e = splitCmd[k]! - load[k]!;
+      o += T.splitGain * e * dt;
+      // a foot that carries nothing and has lost contact is not pushed further down
+      o = Math.min(Math.max(o, -T.splitMax), T.splitMax);
+    } else {
+      o *= Math.exp(-dt / Math.max(1e-3, T.splitTau));
+      if (contact[k] !== 1 && o > 0) o = 0;
+    }
+    splitOff[k] = o; debug.split[2 + k] = o;
+    solePt[1] = solePt[1]! - o;
+  }
+
   function writeLegs(ctx: BehaviourContext): void {
     const out = ctx.out;
     // a supporting foot that has slipped is re-anchored where it is (never dragged back across the ground)
@@ -2544,6 +2575,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         solePt[0] = planted[3 * k]!; solePt[1] = planted[3 * k + 1]!; solePt[2] = planted[3 * k + 2]!;
         // a planted foot that is not (yet) supporting is pressed down a little
         if (stance[k] === 1 && contact[k] === 0) solePt[1] = solePt[1]! - 0.015;
+        if (BALANCE_B_TUNING.splitGain > 0) splitLeg(k, ctx.dt);
         if (contact[k] === 1) { nrm[0] = sNrm[3 * k]!; nrm[1] = sNrm[3 * k + 1]!; nrm[2] = sNrm[3 * k + 2]!; }
         else { nrm[0] = 0; nrm[1] = 1; nrm[2] = 0; }
         fwd[0] = Math.sin(plantedYaw[k]!); fwd[1] = 0; fwd[2] = Math.cos(plantedYaw[k]!);
