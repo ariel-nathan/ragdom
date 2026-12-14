@@ -5,6 +5,7 @@
 import { createBehaviourStack } from '../behaviours/index.js';
 import { createRng } from '../core/rng.js';
 import { createSensorSystem } from '../sensors/index.js';
+import type { BackendOptions } from '../backend/types.js';
 import type { MuscleOptions } from '../muscles/types.js';
 import { createWorldWith } from './createWorld.js';
 import type { CreateWorld } from './types.js';
@@ -22,7 +23,21 @@ function envMuscles(): MuscleOptions | undefined {
   return JSON.parse(raw) as MuscleOptions;
 }
 
-export const createWorld: CreateWorld = createWorldWith({ createSensorSystem, createBehaviourStack, createRng, muscles: envMuscles() });
+/**
+ * Experiment switch, like SINEW_MUSCLES: the environment variable SINEW_BACKEND, a JSON BackendOptions object without
+ * substeps (e.g. '{"penetrationSlop":0.02}'), is passed to the backend of every world `createWorld` makes itself.
+ * Unset (and always in a browser): the backend defaults.
+ */
+function envBackend(): Omit<BackendOptions, 'substeps'> | undefined {
+  const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
+  const raw = env?.SINEW_BACKEND;
+  if (raw === undefined || raw === '') return undefined;
+  const o = JSON.parse(raw) as BackendOptions & { substeps?: number };
+  const { substeps: _ignored, ...rest } = o;
+  return rest;
+}
+
+export const createWorld: CreateWorld = createWorldWith({ createSensorSystem, createBehaviourStack, createRng, muscles: envMuscles(), backendOptions: envBackend() });
 
 export { createWorldWith } from './createWorld.js';
 export type { QualityPolicyOptions, WorldDeps } from './createWorld.js';
