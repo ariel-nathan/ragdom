@@ -27,7 +27,7 @@ import { armReach } from '../armReach.js';
 import { limp } from '../limp.js';
 import { bodyBalanceB, SINK_RATE } from '../balance2/index.js';
 import { startDescent, startFall } from '../falls/index.js';
-import { createHitReactionDef, createInjuryConditionDef, InjuryBodyState, S_ARM_IN_L, S_CONSC, S_GUARD_F, S_GUARD_L, S_NECK, S_STRENGTH, S_STUN, S_TRUNK, S_BUCKLE_L, S_LEG_LOOSE } from './layers.js';
+import { createHitReactionDef, createInjuryConditionDef, InjuryBodyState, S_ARM_IN_L, S_CONSC, S_GUARD_F, S_GUARD_L, S_NECK, S_STRENGTH, S_STUN, S_TRUNK, S_BUCKLE_L, S_LEG_LOOSE, S_LIFT_L, S_LIFT_R, S_LIFT_LOOSE } from './layers.js';
 import { InjuryModel, STAGE_DEAD, STAGE_SINKING, STAGE_UNCONSCIOUS, type InjuryConfig, type InjuryEvent, type InjuryStage, type Wound } from './model.js';
 import { JOINT_SLOT_RIG, KIND_SPECS, LIMB_ARM_L, LIMB_ARM_R, zoneOf, ZONE_SPECS, type DamageType, type HitKind, type Zone } from './zones.js';
 
@@ -133,11 +133,15 @@ export interface InjuryDirectorOptions {
   readonly legGoneDelayMin?: number;
   readonly legGoneDelayMax?: number;
   /** legGone stands on the good leg with the dead foot lifted (bodyBalanceB `liftLeg`, when the balance has it) for a
-   *  seeded legGoneLiftDelayMin..legGoneLiftDelayMax s instead of legGoneDelayMin..Max (the lift takes ≈ 0.68 s), then
-   *  sets the foot down and descends over the good leg. Default true. */
+   *  seeded legGoneLiftDelayMin..legGoneLiftDelayMax s (default 1.6..2.2) instead of legGoneDelayMin..Max (after a hit
+   *  the foot leaves the ground ≈ 1.0-1.1 s after the command), then sets the foot down and descends over the good leg.
+   *  When single support fails the balance gives up (balanceLost 'singleSupport') and the fall starts there. Default true. */
   readonly legGoneLift?: boolean;
   readonly legGoneLiftDelayMin?: number;
   readonly legGoneLiftDelayMax?: number;
+  /** Share of a lifted foot's ankle looseness once the foot is off the ground (0 held .. 1 fully loose; default 1). While
+   *  the foot is still down the ankle is held: loose there, the body rolls onto that side and the weight shift fails. */
+  readonly legGoneLiftLoose?: number;
   /** An ankle with a structural loss (nerve / bone: a broken shin) is loose while standing (default true; hip and knee
    *  keep the limb-wide weakness); once any bodyFall runs, bodyFall holds it through its per-joint capability. */
   readonly looseLegs?: boolean;
@@ -262,7 +266,7 @@ export class InjuryDirector {
       reachTimeout: options.reachTimeout ?? 3, reachLostGrace: options.reachLostGrace ?? 1, reachRetry: options.reachRetry ?? 2, timeOrigin: options.timeOrigin ?? 0, twoHands: options.twoHands ?? true, reachVariation: options.reachVariation ?? 0,
       legGone: options.legGone ?? true, woundedBalance: options.woundedBalance ?? true, woundedStaggerFatigue: options.woundedStaggerFatigue ?? 0.15,
       woundedHipsLow: options.woundedHipsLow ?? 0.8, woundedFatigue: options.woundedFatigue ?? 'scaled', healthyStaggerFatigue: options.healthyStaggerFatigue ?? 0,
-      healthyHipsLow: options.healthyHipsLow ?? 0, legGoneCap: options.legGoneCap ?? 0.15, legGoneDelayMin: options.legGoneDelayMin ?? 0.5, legGoneDelayMax: options.legGoneDelayMax ?? 1, legGoneLift: options.legGoneLift ?? true, legGoneLiftDelayMin: options.legGoneLiftDelayMin ?? 1, legGoneLiftDelayMax: options.legGoneLiftDelayMax ?? 1.6, looseLegs: options.looseLegs ?? true,
+      healthyHipsLow: options.healthyHipsLow ?? 0, legGoneCap: options.legGoneCap ?? 0.15, legGoneDelayMin: options.legGoneDelayMin ?? 0.5, legGoneDelayMax: options.legGoneDelayMax ?? 1, legGoneLift: options.legGoneLift ?? true, legGoneLiftDelayMin: options.legGoneLiftDelayMin ?? 1.6, legGoneLiftDelayMax: options.legGoneLiftDelayMax ?? 2.2, legGoneLiftLoose: options.legGoneLiftLoose ?? 1, looseLegs: options.looseLegs ?? true,
       clutchGain: options.clutchGain ?? 16, clutchMin: options.clutchMin ?? 3, clutchMax: options.clutchMax ?? 20, guard: options.guard ?? true,
       legFavour: options.legFavour ?? true, favourMax: options.favourMax ?? 0.6, favourGain: options.favourGain ?? 1.5,
       collapse: options.collapse ?? (options.limpWhenUnconscious === false ? 'none' : 'falls'),
@@ -422,6 +426,7 @@ export class InjuryDirector {
     S[S_STUN] = m.stun;
     this.state.limb.set(m.limb);
     this.state.loose.set(m.jointLoose);
+    this.state.joint.set(m.joint);
     this.state.S[S_LEG_LOOSE] = this.legLooseGate();
     // sustained guarding targets from the open wounds (no allocation): hunch over the trunk wounds, lean toward their side,
     // an arm too weak to use held in against the body. Gone when unconscious (the collapse owns the body).
@@ -903,10 +908,11 @@ export class InjuryDirector {
     const ls = this.character.behaviours.layers;
     let bal: LayerHandle | null = null;
     for (let i = 0; i < ls.length; i++) if (ls[i]!.behaviour === this.opts.balanceId && ls[i]!.status === 'running') { bal = ls[i]!; break; }
-    if (!bal?.setParams) { this.liftCmd = 0; return; }
+    if (!bal?.setParams) { this.liftCmd = 0; this.state.S[S_LIFT_L] = 0; this.state.S[S_LIFT_R] = 0; return; }
     if (v === this.liftCmd && bal.id === this.liftLayer) return;
     bal.setParams({ liftLeg: v } as never);
     this.liftCmd = v; this.liftLayer = bal.id;
+    this.state.S[S_LIFT_L] = v === 1 ? 1 : 0; this.state.S[S_LIFT_R] = v === 2 ? 1 : 0; this.state.S[S_LIFT_LOOSE] = this.opts.legGoneLiftLoose;
   }
 
   /** Sink has had time to reach 1 (the balance applies it at ≤ BAL_SINK_RATE / s), or the balance has no sink. */
