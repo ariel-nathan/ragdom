@@ -153,6 +153,25 @@ describe('locomotion layer ownership (CharacterController)', () => {
     expect(running(c, 'bodyBalanceB')).toBe(false);
   }, 30000);
 
+  it('back on balance after a walk: the host-tuned bodyBalanceB params are reused (plus favour)', async () => {
+    const world = await createWorld({ seed: 1 });
+    const c = spawnOnTerrain(world, flatTerrain(world), { heading: 0 });
+    c.behaviours.start(bodyBalanceB, { stanceWidth: 0.3 }, { priority: PRIORITY.balance, fadeIn: 0 });
+    const cc = new CharacterController(c, { handleFalls: false, startBalance: false });
+    cc.setVelocity(0, 0.4);
+    run(world, cc, 2.5);
+    expect(running(c, 'bodyBalanceB')).toBe(false);
+    cc.setCondition({ favourLeft: 0.2 });
+    cc.setVelocity(0, 0);
+    let t = 0;
+    while (cc.state.mode !== 'idle' && t < 8) { world.step(); cc.update(); t += 1 / 60; }
+    expect(cc.state.mode).toBe('idle');
+    const bal = c.behaviours.layers.find((l) => l.behaviour === 'bodyBalanceB' && l.status === 'running') as unknown as { params: Record<string, unknown> };
+    expect(bal.params.stanceWidth).toBeCloseTo(0.3, 6);
+    expect(bal.params.favourLeft).toBeCloseTo(0.2, 6);
+    expect(bal.params.warmStart).toBe(false);
+  }, 30000);
+
   it('a fall started by someone else: fallen at once, and nothing restarted under it', async () => {
     const { c, cc, world } = await setup(false);
     run(world, cc, 0.5);

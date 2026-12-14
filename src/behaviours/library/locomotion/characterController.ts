@@ -16,7 +16,8 @@
  *  - idle → moving: a command above 0.05 m/s stops the balance layer (fade 0.15 s) and starts the locomotion layer
  *    (fade-in 0.15 s) at PRIORITY.locomotion; the locomotion layer begins in double support from the planted feet.
  *  - moving → idle: the locomotion layer reports 'standing' (no command, body at rest, capture point between the
- *    feet for 0.3 s): bodyBalanceB is started fresh (fade-in 0.3 s; it reads the planted feet) and the locomotion
+ *    feet for 0.3 s): bodyBalanceB is started fresh (fade-in 0.3 s; it reads the planted feet; with the params of the
+ *    bodyBalanceB stopped at the start of the walk, so a host's tuning survives, plus favour) and the locomotion
  *    layer stopped (fade 0.3 s).
  *  - moving → recovering: the locomotion layer reports 'recover' (the capture point beyond what the gait can catch):
  *    bodyBalanceB takes over at once (fade 0.1 s) and does its recovery stepping; when it reports
@@ -167,6 +168,9 @@ export class CharacterController {
   }
 
   private readonly params: Partial<LocomotionParams>;
+  /** Params of the last bodyBalanceB this controller stopped (the host's tuning, the injury director's sink …), reused
+   *  when it starts bodyBalanceB again. Read from the stack's layer object (duck-typed: not part of LayerHandle). */
+  private balParams: Record<string, unknown> = {};
   /** The current balLayer was started by this controller (stop() stops it; host layers are left alone). */
   private ownBalance = false;
 
@@ -213,7 +217,7 @@ export class CharacterController {
    *  bodyBalanceB (fade, s) and do nothing until resume(). Layers the host started are left alone. */
   stop(fade = 0.1, mode: LocomotionMode = 'yielded'): void {
     if (this.locoLayer && this.locoLayer.status === 'running') this.locoLayer.stop(fade);
-    if (this.ownBalance && this.balLayer && this.balLayer.status === 'running') this.balLayer.stop(fade);
+    if (this.ownBalance && this.balLayer && this.balLayer.status === 'running') { this.saveBalanceParams(this.balLayer); this.balLayer.stop(fade); }
     this.locoLayer = null; this.loco = null; this.balLayer = null; this.ownBalance = false;
     this.setMode(mode, this.character.sensors.time);
   }
@@ -239,7 +243,11 @@ export class CharacterController {
 
   private startLoco(): void {
     // every running standing-balance layer (the host may have started its own), and only those
-    for (const l of this.character.behaviours.layers) if (BALANCE_LAYER_IDS.includes(l.behaviour) && l.status === 'running') l.stop(BAL_FADE_OUT);
+    for (const l of this.character.behaviours.layers) {
+      if (!BALANCE_LAYER_IDS.includes(l.behaviour) || l.status !== 'running') continue;
+      this.saveBalanceParams(l);
+      l.stop(BAL_FADE_OUT);
+    }
     this.balLayer = null; this.ownBalance = false;
     this.locoLayer = this.character.behaviours.start(this.def, this.params as never, { priority: PRIORITY.locomotion, fadeIn: LOCO_FADE_IN, fadeOut: LOCO_FADE_OUT });
   }
@@ -247,10 +255,8 @@ export class CharacterController {
   /** Start a fresh bodyBalanceB. warm: on a moving body (hand-over from walking): no settling window, a step planned
    *  on the first frame, and no fade-in (a warm restart collapses while its legs fade in). */
   private startBalance(fadeIn: number, warm = false): void {
-    const fav = { favourLeft: this.condition.favourLeft, favourRight: this.condition.favourRight };
-    this.balLayer = warm
-      ? this.character.behaviours.start(bodyBalanceB, { warmStart: true, ...fav }, { fadeIn: 0 })
-      : this.character.behaviours.start(bodyBalanceB, fav, { fadeIn });
+    const p = { ...this.balParams, favourLeft: this.condition.favourLeft, favourRight: this.condition.favourRight, warmStart: warm };
+    this.balLayer = this.character.behaviours.start(bodyBalanceB, p as never, { fadeIn: warm ? 0 : fadeIn });
     this.ownBalance = true;
     this.balStepInFlight = false;
     if (this.locoLayer && this.locoLayer.status === 'running') this.locoLayer.stop(LOCO_FADE_OUT);
@@ -312,6 +318,15 @@ export class CharacterController {
       if (recovered && !this.balStepInFlight) { if (want) { this.startLoco(); this.setMode('moving', t); } else this.setMode('idle', t); }
     }
     this.readState();
+  }
+
+  private saveBalanceParams(l: LayerHandle): void {
+    if (l.behaviour !== bodyBalanceB.id) return; // another balance implementation's params do not fit bodyBalanceB
+    const p = (l as unknown as { params?: Record<string, unknown> }).params;
+    if (!p || typeof p !== 'object') return;
+    const out: Record<string, unknown> = {};
+    for (const k in p) if (k in bodyBalanceB.params) out[k] = p[k];
+    this.balParams = out;
   }
 
   private takenOver(): boolean {
