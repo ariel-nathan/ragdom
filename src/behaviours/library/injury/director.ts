@@ -154,6 +154,8 @@ export class InjuryDirector {
   private fallLayer: LayerHandle | null = null;
   private fallStrength = -1;
   private fallConsc = -1;
+  /** Limb capabilities last passed to the fall layer. */
+  private readonly fallCaps = new Float64Array(4);
   /** Why the fall started: '' none, 'descent', 'balanceLost', 'unconscious'. */
   private fallCause = '';
   private favourCmdL = 0;
@@ -511,7 +513,10 @@ export class InjuryDirector {
       if (cause === '' && m.stage >= STAGE_UNCONSCIOUS) cause = 'unconscious';
       if (cause === '' && m.stage >= STAGE_SINKING && this.sinkReady()) cause = 'descent';
       if (cause !== '') {
-        const p = { strength: str, consciousness: consc };
+        const L = m.limb;
+        // limb capabilities (0..1): the fall layer resists motion in an impaired limb in proportion to 1 − cap
+        const p = { strength: str, consciousness: consc, capArmL: L[0]!, capArmR: L[1]!, capLegL: L[2]!, capLegR: L[3]! };
+        this.fallCaps.set(L);
         // knocked out / killed while standing: startFall with consciousness 0 (fully passive: a loose neck stays loose)
         this.fallLayer = cause === 'descent' ? startDescent(c, p) : startFall(c, p);
         this.fallCause = cause;
@@ -520,10 +525,19 @@ export class InjuryDirector {
       }
       return;
     }
-    // live: in steps of 0.02 (consciousness 0 exactly: fully passive)
+    // live: in steps of 0.02 (consciousness 0 exactly: fully passive); limb capabilities likewise (bruises recover).
+    // Through startFall again (idempotent on a running bodyFall: passes the params on and cuts any remaining fade-in),
+    // the falls owner's call for live updates. Only the group that moved is sent (tone or caps). Only while the fall
+    // layer runs: once it has finished (at rest, 'succeeded') startFall would start a new fall.
+    if (this.fallLayer.status !== 'running') return;
     if (Math.abs(str - this.fallStrength) >= 0.02 || Math.abs(consc - this.fallConsc) >= 0.02 || (consc === 0 && this.fallConsc !== 0)) {
-      this.fallLayer.setParams?.({ strength: str, consciousness: consc } as never);
+      this.fallLayer = startFall(c, { strength: str, consciousness: consc });
       this.fallStrength = str; this.fallConsc = consc;
+    }
+    const L = m.limb, F = this.fallCaps;
+    if (Math.abs(L[0]! - F[0]!) >= 0.02 || Math.abs(L[1]! - F[1]!) >= 0.02 || Math.abs(L[2]! - F[2]!) >= 0.02 || Math.abs(L[3]! - F[3]!) >= 0.02) {
+      this.fallLayer = startFall(c, { capArmL: L[0]!, capArmR: L[1]!, capLegL: L[2]!, capLegR: L[3]! });
+      F.set(L);
     }
   }
 
