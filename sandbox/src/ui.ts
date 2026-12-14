@@ -20,7 +20,7 @@ function el<T extends HTMLElement>(id: string): T {
 }
 
 const STORE_KEY = 'sinew.playground';
-interface Stored { arms?: string; falls?: string; walking?: boolean; tire?: boolean; dev?: boolean; overlays?: Partial<OverlayFlags & { steps: boolean }>; pushed?: boolean }
+interface Stored { arms?: string; falls?: string; walking?: boolean; tire?: boolean; getUp?: boolean; dev?: boolean; overlays?: Partial<OverlayFlags & { steps: boolean }>; pushed?: boolean }
 function load(): Stored {
   try { return JSON.parse(localStorage.getItem(STORE_KEY) ?? '{}') as Stored; } catch { return {}; }
 }
@@ -56,6 +56,7 @@ export interface UiHandlers {
   onFalls(choice: string): void;
   onWalking(on: boolean): void;
   onTire(on: boolean): void;
+  onGetUp(on: boolean): void;
   onWalk(speed: number): void;
 }
 
@@ -206,6 +207,8 @@ export class Ui {
     walkChk.addEventListener('change', () => { save({ walking: walkChk.checked }); handlers.onWalking(walkChk.checked); walkChk.blur(); });
     const tireChk = el<HTMLInputElement>('chk-tire');
     tireChk.addEventListener('change', () => { save({ tire: tireChk.checked }); handlers.onTire(tireChk.checked); tireChk.blur(); });
+    const guChk = el<HTMLInputElement>('chk-getup');
+    guChk.addEventListener('change', () => { save({ getUp: guChk.checked }); handlers.onGetUp(guChk.checked); guChk.blur(); });
     this.walkBtns = Array.from(el('walk').querySelectorAll('button'));
     for (const b of this.walkBtns) b.addEventListener('click', () => { const v = Number(b.dataset.walk); if (v > 0) this.walkSpeed = v; handlers.onWalk(v); b.blur(); });
     const falls = el<HTMLSelectElement>('sel-falls');
@@ -248,6 +251,15 @@ export class Ui {
   /** "Tire in long staggers" remembered from the last visit. */
   get storedTire(): boolean {
     return load().tire === true;
+  }
+
+  /** Get-up switch remembered from the last visit. */
+  get storedGetUp(): boolean {
+    return load().getUp === true;
+  }
+
+  setGetUp(on: boolean): void {
+    el<HTMLInputElement>('chk-getup').checked = on;
   }
 
   /** Tick the switch; `available` false (balance not B) greys it out. */
