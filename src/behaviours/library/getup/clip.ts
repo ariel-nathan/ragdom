@@ -24,7 +24,7 @@
  */
 import type { PoseArray, RigInfo } from '../../../rig/types.js';
 import { mirrorPose } from '../../pose.js';
-import { slerpInto } from '../../quat.js';
+import { slerpInto, slerpRun } from '../../quat.js';
 import type { GetUpPose } from './classify.js';
 
 export const CONTACT_HAND_L = 0;
@@ -138,7 +138,7 @@ export class KeyframeClip implements GetUpPoseSource {
     if (x > last) x = last;
     const i0 = Math.floor(x), i1 = i0 < last ? i0 + 1 : last, u = x - i0;
     const P = out.pose, fp = f.pose;
-    for (let j = 0; j < J; j++) slerpInto(P, 4 * j, fp, (4 * J) * i0 + 4 * j, fp, (4 * J) * i1 + 4 * j, u);
+    slerpRun(P, 0, fp, (4 * J) * i0, fp, (4 * J) * i1, J, u);
     const rp = f.rootPosition, rr = f.rootRotation;
     for (let k = 0; k < 3; k++) out.rootPosition[k] = rp[3 * i0 + k]! + (rp[3 * i1 + k]! - rp[3 * i0 + k]!) * u;
     slerpInto(out.rootRotation, 0, rr, 4 * i0, rr, 4 * i1, u);

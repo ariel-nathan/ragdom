@@ -23,11 +23,12 @@
 import type { QueryFilter, QueryHit } from '../../../backend/types.js';
 import { STATE_STRIDE, type Vec3 } from '../../../core/types.js';
 import type { RigInfo } from '../../../rig/types.js';
+import { hypot2, hypot3 } from '../../../core/math.js';
 import { writeJointDofs } from '../../anatomy.js';
 import { ArmSolver, ARM_DOFS } from '../../ik/armSolver.js';
 import { createLegIk, type LegIk } from '../../ik/leg.js';
 import { forwardKinematics, jointWorldPosition } from '../../kinematics.js';
-import { mulInto, normalizeAt, rotateInto, slerpInto, smoothstep01 } from '../../quat.js';
+import { mulInto, normalizeAt, rotateInto, slerpInto, slerpRun, smoothstep01 } from '../../quat.js';
 import type { KinematicClipProvider } from '../locomotion/animated/animatedLocomotion.js';
 import { measurePose } from '../falls/fall.js';
 import { createGetUpSample, type GetUpPoseSource, type GetUpSample } from './clip.js';
@@ -338,11 +339,11 @@ export class GetUpPlayer implements KinematicClipProvider {
       if (smp.contact[c]! < 0.5) continue;
       if (c < 2 && pl.disabledArm === c) continue;
       const part = c < 2 ? this.handP[c]! : c < 4 ? rig.partIndex(c === 2 ? 'shin_l' : 'shin_r') : this.footP[c - 4]!;
-      const cl = this.clearance(st, part);
-      if (cl < fit) fit = cl;
+      this.clearance(st, part);
+      if (this.cl[0]! < fit) fit = this.cl[0]!;
       any = true;
     }
-    if (!any) for (let i = 0; i < P; i++) { const cl = this.clearance(st, i); if (cl < fit) fit = cl; }
+    if (!any) for (let i = 0; i < P; i++) { this.clearance(st, i); if (this.cl[0]! < fit) fit = this.cl[0]!; }
     if (Number.isFinite(fit) && Math.abs(fit) > 1e-5) this.shift(st, -fit / Math.max(0.2, n[1]!));
     // ---- 5. contacts: lock, IK
     this.contacts(st, dt);
@@ -359,10 +360,7 @@ export class GetUpPlayer implements KinematicClipProvider {
         for (let k = 0; k < 3; k++) this.clipFoot[3 * a + k] = st[o + k]!;
         for (let k = 0; k < 4; k++) this.clipFootQ[4 * a + k] = st[o + 3 + k]!;
       }
-      for (let j = 0; j < J; j++) {
-        const o = 4 * j;
-        slerpInto(pose, o, this.m0Pose, o, pose, o, w);
-      }
+      slerpRun(pose, 0, this.m0Pose, 0, pose, 0, J, w);
       // root: the clip pose's pelvis (after the ground fit and IK) blended from the measured one
       const br = this.blendRot, bp = this.blendPos;
       for (let k = 0; k < 4; k++) br[k] = st[PS * rig.pelvis + 3 + k]!;
@@ -379,7 +377,7 @@ export class GetUpPlayer implements KinematicClipProvider {
     // ---- 7. guard: no part below the ground plane (the measured start penetration allowed, fading with the blend)
     const allow = this.m0Pen * (1 - w);
     let low = Infinity, lowI = -1;
-    for (let i = 0; i < P; i++) { const cl = this.clearance(st, i); if (cl < low) { low = cl; lowI = i; } }
+    for (let i = 0; i < P; i++) { this.clearance(st, i); if (this.cl[0]! < low) { low = this.cl[0]!; lowI = i; } }
     if (DEBUG && (low < allow - 0.005 || (ub < 1 && ub > 0.25 && ub < 0.5))) console.log(`gu lift t=${this.t.toFixed(2)} ub=${ub.toFixed(2)} part=${rig.partNames[lowI]} low=${low.toFixed(3)} allow=${allow.toFixed(3)}`);
     let lift = 0;
     if (low < allow - 1e-4) { lift = (allow - low) / Math.max(0.2, n[1]!); this.shift(st, lift); low = allow; }
@@ -391,7 +389,7 @@ export class GetUpPlayer implements KinematicClipProvider {
     let vmax = 0, vI = -1;
     for (let i = 0; i < P; i++) {
       const o = PS * i;
-      const d = Math.hypot(st[o]! - this.prevTargets[o]!, st[o + 1]! - this.prevTargets[o + 1]!, st[o + 2]! - this.prevTargets[o + 2]!);
+      const d = hypot3(st[o]! - this.prevTargets[o]!, st[o + 1]! - this.prevTargets[o + 1]!, st[o + 2]! - this.prevTargets[o + 2]!);
       if (d > vmax) { vmax = d; vI = i; }
     }
     if (DEBUG && vmax / dt > 2.5) console.log(`gu speed t=${this.t.toFixed(2)} ub=${ub.toFixed(2)} part=${rig.partNames[vI]} v=${(vmax / dt).toFixed(2)}`);
@@ -476,7 +474,10 @@ export class GetUpPlayer implements KinematicClipProvider {
       const isHand = e < 2, side = e & 1;
       const end = isHand ? this.handP[side]! : this.footP[side]!;
       const mid = isHand ? this.armParts[side]![1]! : this.shinP[side]!;
-      const low = Math.min(this.clearance(st, end), this.clearance(st, mid));
+      this.clearance(st, end);
+      const clEnd = this.cl[0]!;
+      this.clearance(st, mid);
+      const low = Math.min(clEnd, this.cl[0]!);
       if (low >= LIFT_MARGIN) continue;
       const up = (LIFT_MARGIN - low) / ny, o = PS * end;
       if (isHand) {
@@ -510,11 +511,11 @@ export class GetUpPlayer implements KinematicClipProvider {
     jointWorldPosition(rig, st, this.legJ[3 * side + 1]!, n, PS);
     jointWorldPosition(rig, st, this.legJ[3 * side + 2]!, a, PS);
     k[0] = n[0]! - 0.5 * (h[0]! + a[0]!); k[1] = n[1]! - 0.5 * (h[1]! + a[1]!); k[2] = n[2]! - 0.5 * (h[2]! + a[2]!);
-    if (Math.hypot(k[0]!, k[1]!, k[2]!) < 0.02) rotateInto(k, 0, st, PS * this.footP[side]! + 3, FWD, 0);
+    if (hypot3(k[0]!, k[1]!, k[2]!) < 0.02) rotateInto(k, 0, st, PS * this.footP[side]! + 3, FWD, 0);
   }
 
-  /** Signed clearance of part i above the ground plane, along its normal. */
-  private clearance(st: Float64Array, i: number): number {
+  /** Signed clearance of part i above the ground plane, along its normal, into this.cl[0] (a returned double is boxed). */
+  private clearance(st: Float64Array, i: number): void {
     // geom.ts partClearance, inlined on Float64Array targets (the generic helper boxes its doubles: ~50 B per call)
     const o = PS * i, pl = this.placement, n = pl.normal, sh = this.shapes, d = 3 * i;
     const nx = n[0]!, ny = n[1]!, nz = n[2]!;
@@ -522,14 +523,14 @@ export class GetUpPlayer implements KinematicClipProvider {
     const py = pl.groundY - (nx * (x - pl.ox) + nz * (z - pl.oz)) / (ny > 0.2 ? ny : 0.2);
     const c = ny * (st[o + 1]! - py);
     const k = sh.kind[i]!;
-    if (k === 2) return c - sh.dims[d]!;
+    if (k === 2) { this.cl[0] = c - sh.dims[d]!; return; }
     const qx = st[o + 3]!, qy = st[o + 4]!, qz = st[o + 5]!, qw = st[o + 6]!;
     // n · (R e_y)
     const dy = nx * (2 * (qx * qy - qw * qz)) + ny * (1 - 2 * (qx * qx + qz * qz)) + nz * (2 * (qy * qz + qw * qx));
-    if (k === 1) return c - sh.dims[d]! * Math.abs(dy) - sh.dims[d + 1]!;
+    if (k === 1) { this.cl[0] = c - sh.dims[d]! * Math.abs(dy) - sh.dims[d + 1]!; return; }
     const dx = nx * (1 - 2 * (qy * qy + qz * qz)) + ny * (2 * (qx * qy + qw * qz)) + nz * (2 * (qx * qz - qw * qy));
     const dz = nx * (2 * (qx * qz + qw * qy)) + ny * (2 * (qy * qz - qw * qx)) + nz * (1 - 2 * (qx * qx + qy * qy));
-    return c - sh.dims[d]! * Math.abs(dx) - sh.dims[d + 1]! * Math.abs(dy) - sh.dims[d + 2]! * Math.abs(dz);
+    this.cl[0] = c - sh.dims[d]! * Math.abs(dx) - sh.dims[d + 1]! * Math.abs(dy) - sh.dims[d + 2]! * Math.abs(dz);
   }
 
   private shift(st: Float64Array, dy: number): void {
@@ -612,13 +613,14 @@ export class GetUpPlayer implements KinematicClipProvider {
       if (this.lockOn[e] !== 1) continue;
       const o = PS * (e < 2 ? this.handP[e]! : this.footP[e - 2]!);
       if (this.lockLast[3 * e] === this.lockLast[3 * e]) {
-        const d = Math.hypot(st[o]! - this.lockLast[3 * e]!, st[o + 2]! - this.lockLast[3 * e + 2]!);
+        const d = hypot2(st[o]! - this.lockLast[3 * e]!, st[o + 2]! - this.lockLast[3 * e + 2]!);
         if (e < 2) { if (d > s.slipHand) s.slipHand = d; } else if (d > s.slipFoot) s.slipFoot = d;
       }
       this.lockLast[3 * e] = st[o]!; this.lockLast[3 * e + 1] = st[o + 1]!; this.lockLast[3 * e + 2] = st[o + 2]!;
     }
   }
 
+  private readonly cl = new Float64Array(1);
   private readonly rp3 = new Float64Array(3);
   private readonly rq4 = new Float64Array(4);
   private rootPosOf(st: Float64Array): Float64Array { const o = PS * this.rig.pelvis; this.rp3[0] = st[o]!; this.rp3[1] = st[o + 1]!; this.rp3[2] = st[o + 2]!; return this.rp3; }
@@ -626,7 +628,7 @@ export class GetUpPlayer implements KinematicClipProvider {
 
   /** Sole-centre world point of foot `side` whose body origin is at p with rotation q, into out. */
   private soleOf(side: number, p: Float64Array, q: Float64Array, out: Float64Array): void {
-    const sh = partShapes(this.rig), fp = this.footP[side]!;
+    const sh = this.shapes, fp = this.footP[side]!;
     const hy = sh.dims[3 * fp + 1]!;
     out[3] = 0; out[4] = -hy; out[5] = 0;
     rotateInto(out, 0, q, 0, out, 3);

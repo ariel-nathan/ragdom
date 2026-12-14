@@ -43,6 +43,41 @@ export function slerpInto(out: NumArray, o: number, a: ArrayLike<number>, ai: nu
   out[o] = x; out[o + 1] = y; out[o + 2] = z; out[o + 3] = w;
 }
 
+/**
+ * slerpInto of `n` consecutive quaternions (4 numbers each) with one t: out[o + 4k] = slerp(a[ai + 4k], b[bi + 4k], t).
+ * Bit-identical to n slerpInto calls; t is boxed once per call, not once per quaternion (a double argument of a call that is
+ * not inlined is a heap number).
+ */
+export function slerpRun(out: NumArray, o: number, a: ArrayLike<number>, ai: number, b: ArrayLike<number>, bi: number, n: number, t: number): void {
+  for (let k = 0; k < n; k++) {
+    const p = 4 * k;
+    let ax = a[ai + p]!, ay = a[ai + p + 1]!, az = a[ai + p + 2]!, aw = a[ai + p + 3]!;
+    let bx = b[bi + p]!, by = b[bi + p + 1]!, bz = b[bi + p + 2]!, bw = b[bi + p + 3]!;
+    let la = Math.sqrt(ax * ax + ay * ay + az * az + aw * aw);
+    if (!(la > 1e-12)) { ax = 0; ay = 0; az = 0; aw = 1; la = 1; }
+    let lb = Math.sqrt(bx * bx + by * by + bz * bz + bw * bw);
+    if (!(lb > 1e-12)) { bx = 0; by = 0; bz = 0; bw = 1; lb = 1; }
+    ax /= la; ay /= la; az /= la; aw /= la;
+    bx /= lb; by /= lb; bz /= lb; bw /= lb;
+    let dot = ax * bx + ay * by + az * bz + aw * bw;
+    if (dot < 0) { bx = -bx; by = -by; bz = -bz; bw = -bw; dot = -dot; }
+    let wa: number, wb: number;
+    if (dot > SLERP_NLERP_THRESHOLD) {
+      wa = 1 - t;
+      wb = t;
+    } else {
+      const theta = Math.acos(dot);
+      const s = Math.sin(theta);
+      wa = Math.sin((1 - t) * theta) / s;
+      wb = Math.sin(t * theta) / s;
+    }
+    let x = wa * ax + wb * bx, y = wa * ay + wb * by, z = wa * az + wb * bz, w = wa * aw + wb * bw;
+    const l = Math.sqrt(x * x + y * y + z * z + w * w);
+    if (l > 1e-12) { x /= l; y /= l; z /= l; w /= l; } else { x = 0; y = 0; z = 0; w = 1; }
+    out[o + p] = x; out[o + p + 1] = y; out[o + p + 2] = z; out[o + p + 3] = w;
+  }
+}
+
 /** out[o] = a[ai] · b[bi] (Hamilton product). `out` may alias either input. */
 export function mulInto(out: NumArray, o: number, a: ArrayLike<number>, ai: number, b: ArrayLike<number>, bi: number): void {
   const ax = a[ai]!, ay = a[ai + 1]!, az = a[ai + 2]!, aw = a[ai + 3]!;
