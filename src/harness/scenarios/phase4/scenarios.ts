@@ -149,6 +149,10 @@ function entryPoint(c: Character, part: number, d: Vec3, offset: number, aim?: r
   const wd = new Float64Array([-d[0] + (offset / 0.12) * lx, 0, -d[2] + (offset / 0.12) * lz]);
   const loc = new Float64Array(3), sp = new Float64Array(3), n = new Float64Array(3), w = new Float64Array(3);
   worldDirToPartRest(rig, st, part, wd, loc);
+  // side shots: aim at the segment middle. projectToSurface is radial from the nearest point of a capsule's axis, so a
+  // 1 m direction with a slight tilt of a near-vertical limb lands up to a cap away (upper arm: entry 1.322 vs 1.379 m,
+  // zone shoulder instead of upperArm); a short vector keeps the direction with the axis point at the centre.
+  if (side) { const l = Math.hypot(loc[0]!, loc[1]!, loc[2]!); if (l > 0) for (let i = 0; i < 3; i++) loc[i] = loc[i]! * 1e-3 / l; }
   projectToSurface(rig, part, loc, sp, n);
   partPointToWorld(rig, st, part, sp, w);
   return [w[0]!, w[1]!, w[2]!];

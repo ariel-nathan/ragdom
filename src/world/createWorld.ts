@@ -79,8 +79,8 @@ const CONTACTS_PER_CHARACTER = 512;
  * reporting a manifold while the surfaces stay within it; those points have separation > 0 and are
  * kept out of PartContacts (so out of touching / contact evidence / support points / foot-load
  * weights). Resting contacts sit at separation <= 0 (the solver holds them at or inside the
- * surface; Jolt's penetration slop is 2 cm): standing still for 10 s the largest foot-point
- * separation measured is -0.16 mm passive and +0.17 mm under bodyBalanceB, so 1 mm leaves a 6x
+ * surface; the penetration slop is DEFAULT_PENETRATION_SLOP, Jolt's 2 cm): standing still for 10 s
+ * the largest foot-point separation measured is -0.16 mm passive and +0.17 mm under bodyBalanceB, so 1 mm leaves a 6x
  * margin and nothing flickers (tests/core/contacts.test.ts), while a gap larger than 1 mm (a foot
  * hovering 2 mm above the ground at the spawn clearance, a heel lifting) is not reported as
  * contact. A lifting foot passes 1 mm within one step above 0.06 m/s. Deterministic, no

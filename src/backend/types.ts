@@ -183,12 +183,37 @@ export interface BackendCapabilities {
  */
 export const DEFAULT_VELOCITY_ITERATIONS = 40;
 
+/**
+ * Default contact penetration slop (m, BackendOptions.penetrationSlop): how deep two bodies may sink
+ * into each other before the position solver pushes them apart.
+ *
+ * 2 cm, Jolt's own default, so results are unchanged. It is known to cost left/right symmetry.
+ * Within the slop nothing restores a penetration, so whatever tilt a foot picks up while it lands stays
+ * for good. The velocity solver goes through a manifold's contact points in order, and that order is the
+ * same on both feet in each foot's own frame. A proper rotation cannot mirror it, because a face polygon
+ * is always ordered counter-clockwise. So a heavy body landing on two light feet tilts both feet THE SAME
+ * WAY in the foot frame (a 36 kg load on a lone foot box, 40 iterations: 0.045 rad/s about both foot
+ * axes). At 2 cm that tilt stays: a character with no behaviours stands 1.7 mm right of centre, its left
+ * load share is 0.475, and both feet sit rolled 3 mrad the same way. At 1 mm or less (0.5 mm measured)
+ * the position solver flattens the feet: 0.500 and 0.2 mm, and mirrored small pushes are half as
+ * asymmetric.
+ * It is NOT the default yet. The controllers were tuned with feet that may sink up to 2 cm, notably
+ * into the rough height field. At 0.5 mm the phase 2 decision suite drops from 1524 to 1442 of 1810
+ * (rough-terrain quiet standing 10 -> 0 of 10) and phase 3 protective from 450 to 425 of 540
+ * (reports/mir). Changing it needs a balance / falls retune first.
+ * The transient bias of the velocity solver itself stays at any slop: it shrinks with more iterations
+ * or substeps (tests/integration/world/mirror.real.test.ts).
+ */
+export const DEFAULT_PENETRATION_SLOP = 0.02;
+
 export interface BackendOptions {
   readonly gravity?: Vec3; // default (0, -9.81, 0)
   /** Collision + solver substeps per `step`. Default 2. */
   readonly substeps?: number;
   readonly velocityIterations?: number; // default DEFAULT_VELOCITY_ITERATIONS (40)
   readonly positionIterations?: number; // default 4
+  /** Contact penetration slop (m). Default DEFAULT_PENETRATION_SLOP (2 cm, Jolt's). */
+  readonly penetrationSlop?: number;
   /** Upper bounds, for preallocation. */
   readonly maxBodies?: number; // default 2048
   readonly maxContacts?: number; // default 4096 (contact buffer capacity; extra contacts are dropped)
