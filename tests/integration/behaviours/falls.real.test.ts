@@ -230,7 +230,7 @@ describe('bodyFall entry points (real world)', () => {
       } finally { delete process.env.P3_FALL; }
       return { load, elbowMin, chestY, endSpeed, unloads };
     };
-    const off = await run('{}'), on = await run('{"restUnload":true}');
+    const off = await run('{"restUnload":false}'), on = await run('{}');
     expect(off.unloads).toBe(0);
     expect(off.load).toBeGreaterThan(60);
     expect(off.elbowMin).toBeLessThan(10);
@@ -239,4 +239,29 @@ describe('bodyFall entry points (real world)', () => {
     expect(on.chestY).toBeLessThan(off.chestY - 0.15); // lying back, not sitting up
     expect(on.endSpeed).toBeLessThan(0.1);
   }, 120_000);
+
+  it('rest unload: an impaired arm (capability < 0.5) and a knocked-out body are not unloaded', async () => {
+    // the same propped seated case (slope-up-backward seed 2): both arms are unloaded at the defaults
+    const base = PHASE3_SCENARIOS.find((s) => s.name === 'p3-slope-up-backward@protective') as AfterStepScenario;
+    const arms = async (fall: string): Promise<string[]> => {
+      process.env.P3_FALL = fall;
+      const out: string[] = [];
+      try {
+        const sc: AfterStepScenario = { ...base, onAfterStep(ctx: ScenarioContext) {
+          base.onAfterStep?.(ctx);
+          for (const e of ctx.character.behaviours.events) {
+            const d = e.data as { arm?: string; phase?: string } | undefined;
+            if (e.type === 'restUnload' && d?.phase === 'start') out.push(d.arm!);
+          }
+        } };
+        await runScenario(sc, (s) => createWorld({ seed: s }), { seeds: [2] });
+      } finally { delete process.env.P3_FALL; }
+      return out.sort();
+    };
+    expect(await arms('{}')).toEqual(['left', 'right']);
+    // left arm at capability 0.4: only the right arm is unloaded
+    expect(await arms('{"capArmL":0.4}')).not.toContain('left');
+    // knocked out (consciousness 0, koRelease): nothing is unloaded
+    expect(await arms('{"consciousness":0}')).toEqual([]);
+  }, 180_000);
 });

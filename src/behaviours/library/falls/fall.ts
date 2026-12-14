@@ -1256,7 +1256,7 @@ export class BodyFall {
    * tone left on, the target is the measured pose of every joint (no drive in any direction).
    */
   /**
-   * Rest unload (restUnload): a resting body must not stay loaded on a locked or folded arm. Per arm with capability, from the end
+   * Rest unload (restUnload, on by default): a resting body must not stay loaded on a locked or folded arm. Per arm with capability, from the end
    * of the settle blend (a propped arm) or of the hold blend (alongside the rest ease): hand + forearm contact load >= unloadLoad for 0.3 s (propped) / 0.5 s with the elbow straight (<= unloadLockDeg: propped) or
    * folded (>= unloadFoldDeg) or the elbow or wrist within 1 deg of a limit (under the body) starts the unload, once per arm. Propped: the arm lets go
    * of the prop (its joints to the lying rest pose's arm at unloadYieldTone, overdamped): the trunk lowers. Jammed: the arm moves to
