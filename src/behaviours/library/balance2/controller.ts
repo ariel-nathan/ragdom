@@ -394,6 +394,9 @@ export const BALANCE_B_TUNING = {
   // stepMin (m): every non-voluntary step's target at least stepMin from where the foot lifts, also when replanned (0 = off)
   // stepMinLevel: only on level ground (on rough ground a short step to a good foothold is kept)
   stepMin: 0, stepMinLevel: 0,
+  // unplLead (s): an unplanned step (a foot knocked off the ground) is announced at position + velocity x unplLead (at most
+  // unplLeadMax m ahead), once it has been active unplWait s (0 = off: announced where it is)
+  unplLead: 0, unplLeadMax: 0.15, unplWait: 0.05,
   closeEarly: 0.03, closeOff: 0, // (round 8, level ground only: push 30 pass 70 -> 80, push 75 7 -> 18; on slopes it cost slope-up pass) closeOff: closeOff: s off the ground (0 = off)
   // planner capturability test: longest step sequence (0 = off); see planner.ts and BalanceBDebug.notCapturable
   // capMargin (m): notCapturable only beyond this residual (push 60-75 recoveries miss by <= 1.1 m in the model, falls at
@@ -1589,7 +1592,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     // (holdT: the trailing foot right after a recovery landing is about to get a planned swing)
     const hold = holdT > 0 && v.disturbed && v.mode === MODE_STAND && v.lastFoot === 1 - k && v.time - v.lastLand < holdT;
     const unpl = !hold && (!swinging || v.air) && !falling && !(T.failNoUnpl === 1 && v.mode === MODE_FAIL) && everTouched[k] === 1 && clearance[k]! > T.unplClr
-      && (touchOff[k]! * dt >= T.unplT || actT >= T.unplActive) && actT <= T.unplLate;
+      && (touchOff[k]! * dt >= T.unplT || actT >= T.unplActive) && actT <= T.unplLate && (T.unplLead <= 0 || actT >= T.unplWait);
     // lateT: a foot active (off the ground or sliding) for longer than the judge's pairing window cannot be paired
     // with this announcement any more (e.g. knocked off by the push): announcing it would only add a phantom step
     const late = lateT > 0 && actT > lateT;
@@ -1625,7 +1628,16 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         const planned = e === 1 || e === 4;
         if (planned) annPoint(k);
         if (e === 5) { annP[0] = hopCl[0]!; annP[1] = hopCl[1]!; }
-        const x = planned || e === 5 ? annP[0]! : footPos[3 * k]!, z = planned || e === 5 ? annP[1]! : footPos[3 * k + 2]!;
+        if (e === 2 && T.unplLead > 0) {
+          // unplLead: a foot knocked off the ground is announced where it is heading (position + velocity x unplLead, at most
+          // unplLeadMax), not where it is
+          let lx = footVel[3 * k]! * T.unplLead, lz = footVel[3 * k + 2]! * T.unplLead;
+          const ll = Math.sqrt(lx * lx + lz * lz);
+          if (ll > T.unplLeadMax) { lx *= T.unplLeadMax / ll; lz *= T.unplLeadMax / ll; }
+          annP[0] = footPos[3 * k]! + lx; annP[1] = footPos[3 * k + 2]! + lz;
+        }
+        const ap = planned || e === 5 || (e === 2 && T.unplLead > 0);
+        const x = ap ? annP[0]! : footPos[3 * k]!, z = ap ? annP[1]! : footPos[3 * k + 2]!;
         const sx = planned ? swingStart[0]! : footPos[3 * k]!, sz = planned ? swingStart[2]! : footPos[3 * k + 2]!;
         // (a delayed announcement adopts a foot that was already moving, maybe thrown and not judged as a step: it is not
         // retargeted, since a retarget without the judge's open step is invalid; with eventLift only steps announced at
