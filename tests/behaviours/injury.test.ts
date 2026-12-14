@@ -1,0 +1,282 @@
+/**
+ * Unit tests of the injury module (Phase 4): the pure InjuryModel (events, stages on the analytic
+ * timeline, knockout / instant kill / flesh wound, pressure / bandage / heal, freeze, snapshot), and
+ * the two layers on the (kinematic) neutral sensor frame: neutral when unhurt, active when hurt,
+ * deterministic, allocation-free. Physics behaviour is measured by `npm run phase4:report`.
+ */
+import { Session } from 'node:inspector/promises';
+import { describe, expect, it, vi } from 'vitest';
+import { createBehaviourStack, createRng, PRIORITY, type ControlFrame } from '../../src/behaviours/index.js';
+import {
+  createHitReactionDef, createInjuryConditionDef, InjuryBodyState, InjuryModel, zoneOf,
+  type HitKind, type InjuryEvent, type ResolvedHit, type Zone,
+} from '../../src/behaviours/library/injury/index.js';
+import { buildRig, DT, neutralSensors, noWorld } from './fixtures.js';
+
+const rig = buildRig();
+
+function hit(part: string, impulse: number, kind: HitKind, extra: Partial<ResolvedHit> = {}): ResolvedHit {
+  return {
+    part, partIndex: rig.partIndex(part), local: [0, 0, 0.1], normal: [0, 0, 1], point: [0, 1, 0.1], direction: [0, 0, -1],
+    impulse, kind, ...extra,
+  };
+}
+function drainTypes(m: InjuryModel): string[] {
+  const out: InjuryEvent[] = [];
+  m.drain(out);
+  return out.map((e) => e.type);
+}
+function runFor(m: InjuryModel, seconds: number, events: InjuryEvent[] = []): InjuryEvent[] {
+  const n = Math.round(seconds / DT);
+  for (let i = 0; i < n; i++) { m.advance(DT); m.drain(events); }
+  return events;
+}
+
+describe('zones', () => {
+  it('maps part + local point to anatomical zones', () => {
+    expect(zoneOf('spine_upper', [0, 0, 0.1])).toEqual({ zone: 'chest', side: 0 });
+    expect(zoneOf('spine_upper', [0, 0, -0.1]).zone).toBe('upperBack');
+    expect(zoneOf('spine_lower', [0, 0, 0.1]).zone).toBe('abdomen');
+    expect(zoneOf('thigh_l', [0, 0, 0])).toEqual({ zone: 'thigh', side: 1 });
+    expect(zoneOf('head', [0, 0, 0]).zone).toBe('head');
+  });
+});
+
+describe('InjuryModel', () => {
+  it('a thigh bullet: events in order, once each, with payloads', () => {
+    const m = new InjuryModel();
+    const w = m.applyHit(hit('thigh_l', 12, 'bullet', { damage: 0.8 }), 'thigh' as Zone, 1);
+    expect(w.severity).toBeCloseTo(0.8);
+    expect(w.bleedRate0).toBeGreaterThan(0);
+    const out: InjuryEvent[] = [];
+    m.drain(out);
+    expect(out.map((e) => e.type)).toEqual(['hit', 'wound', 'limbImpaired', 'bleedStart', 'stageChanged']);
+    const sc = out[4] as Extract<InjuryEvent, { type: 'stageChanged' }>;
+    expect([sc.from, sc.to]).toEqual(['healthy', 'wounded']);
+    expect(m.limb[2]).toBeCloseTo(0.2); // left leg: capability 1 - impair·severity
+    expect(drainTypes(m)).toEqual([]); // drained
+  });
+
+  it('bleed-out: stages in order on the analytic timeline, one dead event, then nothing', () => {
+    const cfg = { timeScale: 10, pressureFactor: 0 };
+    const m = new InjuryModel(cfg);
+    const w = m.applyHit(hit('thigh_l', 12, 'bullet', { damage: 0.8 }), 'thigh' as Zone, 1);
+    m.drain([]);
+    const rate = w.bleedRate0; // thigh: no clotting → constant rate
+    const ev = runFor(m, 40);
+    const stages = ev.filter((e) => e.type === 'stageChanged') as Extract<InjuryEvent, { type: 'stageChanged' }>[];
+    expect(stages.map((e) => e.to)).toEqual(['weakening', 'sinking', 'downed', 'unconscious', 'dead']);
+    const V = m.config.bloodVolume;
+    const expect_ = [m.config.weakLoss, m.config.sinkLoss, m.config.downedLoss];
+    for (let i = 0; i < 3; i++) expect(Math.abs(stages[i]!.time - expect_[i]! * V / rate)).toBeLessThan(2 * DT);
+    expect(ev.filter((e) => e.type === 'dead')).toHaveLength(1);
+    expect(ev.filter((e) => e.type === 'unconscious')).toHaveLength(1);
+    expect(m.dead).toBe(true);
+    expect(m.consciousness).toBe(0);
+    expect(runFor(m, 2)).toEqual([]);
+  });
+
+  it('a blunt head hit knocks out, and the character comes round', () => {
+    const m = new InjuryModel();
+    m.applyHit(hit('head', 60, 'blunt'), 'head' as Zone, 0);
+    const first = drainTypes(m);
+    expect(first).toContain('knockout');
+    expect(first).not.toContain('dead');
+    expect(m.consciousness).toBeLessThan(0.1);
+    const ev = runFor(m, 30);
+    expect(ev.map((e) => e.type)).toContain('conscious');
+    expect(m.consciousness).toBeGreaterThan(0.5);
+  });
+
+  it('a penetrating head hit at lethal severity kills at once; lethal: false forbids it', () => {
+    const m = new InjuryModel();
+    m.applyHit(hit('head', 30, 'bullet'), 'head' as Zone, 0);
+    const types = drainTypes(m);
+    expect(types.filter((t) => t === 'dead')).toHaveLength(1);
+    expect(m.stageName).toBe('dead');
+    const m2 = new InjuryModel();
+    m2.applyHit(hit('head', 30, 'bullet', { lethal: false }), 'head' as Zone, 0);
+    expect(drainTypes(m2)).not.toContain('dead');
+  });
+
+  it('a hand flesh wound clots and never gets past wounded', () => {
+    const m = new InjuryModel({ timeScale: 10 });
+    m.applyHit(hit('hand_l', 8, 'bullet'), 'hand' as Zone, 1);
+    m.drain([]);
+    const ev = runFor(m, 30);
+    expect(ev.filter((e) => e.type === 'stageChanged')).toEqual([]);
+    expect(m.stageName).toBe('wounded');
+  });
+
+  it('pressure and bandage slow the bleed; heal reverses the stage; freeze stops time', () => {
+    const m = new InjuryModel({ timeScale: 10 });
+    const w = m.applyHit(hit('thigh_l', 12, 'bullet', { damage: 0.8 }), 'thigh' as Zone, 1);
+    m.advance(DT);
+    const r0 = w.bleedRate;
+    m.setPressure(w.id, true);
+    m.advance(DT);
+    expect(w.bleedRate).toBeCloseTo(r0 * (1 - m.config.pressureFactor), 6);
+    m.bandage(w.id);
+    m.advance(DT);
+    expect(w.bleedRate).toBeLessThan(r0 * 0.1);
+    runFor(new InjuryModel(), 0); // no-op
+    m.setPressure(w.id, false);
+    const lostBefore = m.bloodLost;
+    m.frozen = true;
+    runFor(m, 5);
+    expect(m.bloodLost).toBe(lostBefore);
+    m.frozen = false;
+    // drive into weakening, then heal back
+    m.bloodLost = m.config.bloodVolume * (m.config.weakLoss + 0.02);
+    m.advance(DT);
+    expect(m.stageName).toBe('weakening');
+    m.heal({ blood: 1, closeWounds: true });
+    const ev: InjuryEvent[] = [];
+    m.advance(DT); m.drain(ev);
+    expect(m.bloodLost).toBe(0);
+    expect(m.stage).toBeLessThanOrEqual(1);
+    expect(ev.some((e) => e.type === 'stageChanged')).toBe(true);
+  });
+
+  it('snapshot / restore continues identically', () => {
+    const a = new InjuryModel({ timeScale: 5 });
+    a.applyHit(hit('spine_upper', 25, 'bullet'), 'chest' as Zone, 0);
+    a.applyHit(hit('thigh_r', 10, 'blade'), 'thigh' as Zone, -1);
+    runFor(a, 3);
+    const s = JSON.parse(JSON.stringify(a.snapshot()));
+    const b = InjuryModel.restore(s);
+    const ea = runFor(a, 10), eb = runFor(b, 10);
+    expect(eb).toEqual(ea);
+    expect(b.bloodLost).toBe(a.bloodLost);
+    expect(b.stage).toBe(a.stage);
+  });
+
+  it('rejects unknown config keys', () => {
+    expect(() => new InjuryModel({ bogus: 1 } as never)).toThrow(/unknown config key/);
+  });
+});
+
+describe('injury layers', () => {
+  const sensors = neutralSensors(rig);
+  const frameHash = (f: ControlFrame): number => {
+    let h = 2166136261;
+    for (const arr of [f.pose, f.poseWeight, f.tone, f.toneWeight, f.toneScale, f.torqueScale]) {
+      const a = arr as unknown as Float32Array | Float64Array;
+      const u = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
+      for (let i = 0; i < u.length; i++) h = Math.imul(h ^ u[i]!, 0x01000193) >>> 0;
+    }
+    return h;
+  };
+  const build = (state: InjuryBodyState | null, seed = 3) => {
+    const s = createBehaviourStack(rig, createRng(seed));
+    if (state) {
+      s.start(createInjuryConditionDef(state), {}, { priority: PRIORITY.condition, fadeIn: 0 });
+      s.start(createHitReactionDef(state), {}, { priority: PRIORITY.reactionHigh, fadeIn: 0 });
+    }
+    return s;
+  };
+  const run = (s: ReturnType<typeof build>, n: number): ControlFrame => {
+    let f!: ControlFrame;
+    for (let k = 0; k < n; k++) f = s.update(sensors, noWorld, k * DT, DT);
+    return f;
+  };
+
+  it('unhurt: the stack frame is bit-identical with and without the injury layers', () => {
+    const a = run(build(null), 120), ha = frameHash(a);
+    const b = run(build(new InjuryBodyState()), 120);
+    expect(frameHash(b)).toBe(ha);
+  });
+
+  it('a chest hit moves the trunk, then the reaction fades back to the unhurt frame', () => {
+    const ref = frameHash(run(build(null), 240));
+    const st = new InjuryBodyState();
+    const s = build(st);
+    run(s, 30);
+    st.trigger(1, 'chest', 1, [0, 0, -1], [0, 0.6, 0]);
+    let moved = false;
+    for (let k = 0; k < 20; k++) {
+      const f = s.update(sensors, noWorld, (30 + k) * DT, DT);
+      if (k === 19) moved = frameHash(f) !== ref;
+    }
+    expect(moved).toBe(true);
+    const f = run(s, 240);
+    expect(frameHash(f)).toBe(frameHash(run(build(null), 240)));
+  });
+
+  it('an impaired leg lowers that leg\'s torque scale only; strength scales all', () => {
+    const st = new InjuryBodyState();
+    st.limb[2] = 0.2;
+    const f = run(build(st), 10);
+    const kl = rig.jointIndex('knee_l'), kr = rig.jointIndex('knee_r');
+    const ts = f.torqueScale as unknown as Float64Array;
+    // torqueScale per joint (first DOF slot)
+    const at = (j: number): number => ts[j]!;
+    expect(at(kl)).toBeLessThan(0.7);
+    expect(at(kr)).toBeCloseTo(1, 6);
+  });
+
+  it('same inputs → identical frames (determinism)', () => {
+    const go = (): number => {
+      const st = new InjuryBodyState();
+      st.limb[0] = 0.4;
+      const s = build(st, 9);
+      run(s, 20);
+      st.trigger(0.8, 'abdomen', 0, [0, 0, -1], [0.1, 0.2, 0]);
+      return frameHash(run(s, 60));
+    };
+    expect(go()).toBe(go());
+  });
+
+  it('update() of both layers + the model\'s advance() allocate < 16 B per step in steady state (hurt, reacting)', async () => {
+    interface PNode { callFrame: { url: string; functionName: string; lineNumber: number }; selfSize: number; children: PNode[] }
+    type Lib = typeof import('../../src/behaviours/index.js');
+    type Inj = typeof import('../../src/behaviours/library/injury/index.js');
+    vi.resetModules();
+    const B = (await import('../../src/behaviours/index.js')) as Lib;
+    const I = (await import('../../src/behaviours/library/injury/index.js')) as Inj;
+    const make = (): { s: ReturnType<Lib['createBehaviourStack']>; st: InstanceType<Inj['InjuryBodyState']> } => {
+      const st = new I.InjuryBodyState();
+      st.limb[0] = 0.5; st.limb[3] = 0.6; st.S[1] = 0.9; st.S[0] = 0.8;
+      const s = B.createBehaviourStack(rig, B.createRng(5));
+      s.start(I.createInjuryConditionDef(st), {}, { priority: B.PRIORITY.condition, fadeIn: 0 });
+      s.start(I.createHitReactionDef(st), { favour: 1 }, { priority: B.PRIORITY.reactionHigh, fadeIn: 0 });
+      return { s, st };
+    };
+    const T = 12.5;
+    const dir = new Float64Array([0, 0, -1]), mom = new Float64Array([0, 0.5, 0.1]);
+    const step = (x: ReturnType<typeof make>, k: number): void => {
+      for (let i = 0; i < k; i++) {
+        if (i % 30 === 0) x.st.trigger(0.7, 'chest', 1, dir, mom); // keep the reaction slots busy
+        x.s.update(sensors, noWorld, T, DT);
+      }
+    };
+    const pre = make(); step(pre, 3000);
+    const x = make(); step(x, 20000);
+    // the model too: advance + drain with no events pending
+    const m = new I.InjuryModel({ timeScale: 0.01 }); // slow: stays 'wounded' (no events) through warm-up and measurement
+    m.applyHit(hit('thigh_l', 12, 'bullet', { damage: 0.3 }), 'thigh', 1);
+    const sink: InjuryEvent[] = [];
+    m.drain(sink);
+    for (let i = 0; i < 200000; i++) { m.advance(DT); sink.length = 0; m.drain(sink); }
+    const ses = new Session();
+    ses.connect();
+    await ses.post('HeapProfiler.startSampling', { samplingInterval: 16, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
+    const N = 20000;
+    step(x, N);
+    for (let i = 0; i < N; i++) { m.advance(DT); sink.length = 0; m.drain(sink); }
+    const { profile } = (await ses.post('HeapProfiler.stopSampling')) as unknown as { profile: { head: PNode } };
+    ses.disconnect();
+    let bytes = 0;
+    const sites: [string, number][] = [];
+    const walk = (n: PNode, inside: boolean): void => {
+      const ins = inside || n.callFrame.url.includes('/src/behaviours/');
+      if (ins && n.selfSize > 0) { bytes += n.selfSize; sites.push([`${n.callFrame.functionName}@${n.callFrame.url.split('/').pop()}:${n.callFrame.lineNumber + 1}`, n.selfSize]); }
+      for (const c of n.children) walk(c, ins);
+    };
+    walk(profile.head, false);
+    sites.sort((p, q) => q[1] - p[1]);
+    const per = bytes / N;
+    process.stderr.write(`\ninjury layers + model: ${per.toFixed(1)} B/update; top: ${sites.slice(0, 5).map(([k, v]) => `${k} ${(v / N).toFixed(1)}`).join(', ')}\n`);
+    expect(per, sites.slice(0, 4).map(([k, v]) => `${k} ${v}`).join(', ')).toBeLessThan(16);
+  }, 60_000);
+});
