@@ -11,6 +11,7 @@ import { formatCheck } from '../../src/harness/report';
 import type { OverlayFlags } from './overlays';
 import { KIND_WORDS, TOOLS, groundWord, type CharacterState, type ToolDef } from './words';
 import { HIT_KINDS, KIND_SPECS, type HitKind } from '../../src/behaviours/library/injury/index';
+import { bindWoundsCheckbox } from './woundsPref';
 
 function el<T extends HTMLElement>(id: string): T {
   const e = document.getElementById(id);
@@ -189,6 +190,7 @@ export class Ui {
     const steps = el<HTMLInputElement>('chk-ov-steps');
     steps.checked = ov.steps ?? false;
     steps.addEventListener('change', () => { handlers.onFootsteps(steps.checked); save({ overlays: { ...load().overlays, steps: steps.checked } }); steps.blur(); });
+    bindWoundsCheckbox(el<HTMLInputElement>('chk-ov-wounds'));
     const arms = el<HTMLSelectElement>('sel-arms');
     arms.addEventListener('change', () => { save({ arms: arms.value }); handlers.onArms(arms.value); arms.blur(); });
     const bal = el<HTMLSelectElement>('sel-balance');

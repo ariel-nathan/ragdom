@@ -21,6 +21,7 @@ import type { FootEvent } from './footMarkers';
 import { characterState, conditionWords, type CharacterState } from './words';
 import { InjuryDirector, type HitKind, type InjuryEvent, type Wound } from '../../src/behaviours/library/injury/index';
 import type { Vec3 } from '../../src/core/types';
+import { bodyLocalPoint } from './recordedWounds';
 
 /** Bleed speed-up for the playground: a serious wound bleeds out in tens of seconds, not many minutes. */
 export const DEFAULT_BLEED_TIMESCALE = 10;
@@ -115,6 +116,8 @@ export class LiveSession {
   private track: { lost: boolean; lastStep: number }[] = [];
   /** One InjuryDirector per character (recreated on reset). Unwounded, it changes nothing. */
   injuries: InjuryDirector[] = [];
+  private poseScratch: Float32Array = new Float32Array(0);
+  private readonly woundScratch = new Float64Array(3);
   readonly injurySettings: InjurySettings = { timeScale: DEFAULT_BLEED_TIMESCALE, frozen: false };
 
   private constructor(readonly world: World, readonly seed: number, private readonly opts: LiveOptions) {}
@@ -236,13 +239,41 @@ export class LiveSession {
     if (!d) return undefined;
     const w = d.applyHit({ part, point, direction, impulse, kind, ...(damage !== undefined ? { damage } : {}) });
     this.mark('hit', { character: ci, part: w.part, zone: w.zone, kind, impulse, severity: w.severity });
+    if (this.recorder) this.markWound(ci, d, w);
     return w;
   }
 
-  bandage(ci: number): void { this.injuries[ci]?.bandage(); }
+  /**
+   * Self-sufficient wound mark for the recording player: the body (by name) and the wound point in that body's
+   * frame, from the same instant's pose, so the player can place it with the recorded poses alone.
+   */
+  private markWound(ci: number, d: InjuryDirector, w: Wound): void {
+    const views = this.world.bodyViews;
+    const bi = views.findIndex((b) => b.character === ci && b.part === w.partIndex);
+    if (bi < 0) return;
+    this.poseScratch = this.world.readPoses(this.poseScratch.length === views.length * 7 ? this.poseScratch : undefined);
+    const local: [number, number, number] = [0, 0, 0];
+    bodyLocalPoint(this.poseScratch, bi, d.woundWorldPoint(w, this.woundScratch), local);
+    this.mark('injury:wound', {
+      character: ci, id: w.id, part: views[bi]!.name, lx: local[0], ly: local[1], lz: local[2],
+      kind: w.kind, zone: w.zone, severity: w.severity, bleeding: w.bleeding, bandaged: w.bandaged,
+    });
+  }
+
+  bandage(ci: number): void {
+    const d = this.injuries[ci];
+    if (!d) return;
+    d.bandage();
+    if (d.wounds.length > 0) this.mark('injury:bandage', { character: ci });
+  }
 
   /** Close every wound and restore the blood (also brings the dead back; it does not stand the body up). */
-  heal(ci: number): void { this.injuries[ci]?.heal({ blood: Infinity, closeWounds: true, revive: true, pain: true }); }
+  heal(ci: number): void {
+    const d = this.injuries[ci];
+    if (!d) return;
+    d.heal({ blood: Infinity, closeWounds: true, revive: true, pain: true });
+    this.mark('injury:heal', { character: ci });
+  }
 
   setBleedTimeScale(x: number): void {
     this.injurySettings.timeScale = x;
@@ -378,6 +409,7 @@ export class LiveSession {
     this.characters.forEach((c, i) => c.reset(this.terrain.spawnAt(i * SPACING, 0), 0));
     this.startBase();
     this.startInjuries();
+    for (let i = 0; i < this.characters.length; i++) this.mark('injury:clear', { character: i });
     if (this.pinnedFlag) for (const c of this.characters) c.setPinned('pelvis', true);
     this.eventLog.length = 0;
     this.foot.length = 0;
@@ -407,7 +439,7 @@ export class LiveSession {
       d.update();
       for (const e of d.events) {
         this.logInjury(i, e);
-        if (e.type !== 'hit') this.mark(`injury:${e.type}`, { character: i });
+        if (e.type !== 'hit' && e.type !== 'wound') this.mark(`injury:${e.type}`, injuryMarkData(i, e, d, this.characters[i]!));
       }
     }
     this.recorder?.capture();
@@ -448,6 +480,14 @@ export class LiveSession {
   startRecording(): void {
     this.recorder = new Recorder(this.world, { scenario: 'live-session', seed: this.seed, diagnosticsEvery: 5, expectedSteps: 3600 });
     this.recorder.setMeta({ source: 'sandbox live', characters: this.characters.length, tone: this.tone.tone, pinned: this.pinnedFlag, terrain: this.opts.terrain, balance: this.opts.balance ? this.opts.balanceImpl : 'off', arms: this.armsChoice });
+    // Wounds that already exist when recording starts, so the recording stands on its own.
+    this.injuries.forEach((d, ci) => {
+      if (d.stage !== 'healthy') this.mark('injury:stageChanged', { character: ci, from: 'healthy', to: d.stage, bloodLoss: d.bloodLoss });
+      for (const w of d.wounds) {
+        this.markWound(ci, d, w);
+        if (w.pressure) this.mark('injury:pressure', { character: ci, wound: w.id, on: true, hand: d.heldHand });
+      }
+    });
   }
 
   /** Mark an event on the recording timeline (e.g. a click-to-shoot hit). */
@@ -527,5 +567,24 @@ export class LiveSession {
   dispose(): void {
     this.recorder = undefined;
     this.world.dispose();
+  }
+}
+
+/** Recording mark data for an injury event: enough for the player to rebuild wounds and conditions. */
+function injuryMarkData(ci: number, e: InjuryEvent, d: InjuryDirector, c: Character): Record<string, number | string | boolean> {
+  switch (e.type) {
+    case 'bleedStart': return { character: ci, wound: e.woundId, part: e.part };
+    case 'bleedStop': return { character: ci, wound: e.woundId, reason: e.reason };
+    case 'pressure': {
+      // The hand that actually reached / let go (the reach's own event), else the director's choice ('auto' lets the reach pick).
+      const r = c.behaviours.events.find((x) => x.type === (e.on ? 'reached' : 'lost') && typeof x.data?.hand === 'string');
+      return { character: ci, wound: e.woundId, on: e.on, hand: (r?.data?.hand as string | undefined) ?? d.heldHand };
+    }
+    case 'stageChanged': return { character: ci, from: e.from, to: e.to, bloodLoss: e.bloodLoss };
+    case 'limbImpaired': return { character: ci, limb: e.limb, capability: e.capability };
+    case 'stun': return { character: ci, level: e.level };
+    case 'knockout': return { character: ci, duration: e.duration };
+    case 'unconscious': case 'dead': return { character: ci, cause: e.cause };
+    default: return { character: ci };
   }
 }

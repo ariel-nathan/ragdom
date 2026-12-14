@@ -22,6 +22,7 @@ import { Overlays } from './overlays';
 import { SPEEDS, Ui } from './ui';
 import { KIND_WORDS, TOOLS, partWord, severityWord, strengthWord } from './words';
 import { WoundMarkers } from './woundMarkers';
+import { setWoundsShown, woundsShown } from './woundsPref';
 import { View } from './view';
 import { ReplayApp, installDropTarget, liveUrl, loadRecording } from './replay';
 import type { LoadedRecording, ReplaySource } from './replay';
@@ -367,6 +368,7 @@ async function main(): Promise<void> {
       case '`': case '~': ui.toggleDev(); break;
       case '?': ui.toggleHelp(); break;
       case 'b': case 'B': session.bandage(selected); break;
+      case 'w': case 'W': setWoundsShown(!woundsShown()); break;
       case 'Escape': ui.toggleHelp(false); break;
       default: {
         const t = TOOLS.find((x) => x.key === e.key.toLowerCase());
