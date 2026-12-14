@@ -1,0 +1,59 @@
+/**
+ * Falls (phase 3): `bodyFall`, the protective fall, and `startFall`, the hand-over from balance.
+ *
+ * Hand-over (arbitration rule): from the frame the host sees `balanceLost` (or decides to knock the character down), the fall
+ * layer owns EVERY joint (legs, spine, neck, head, arms; pose and tone at weight 1) at FALL_PRIORITY. `startFall` stops the
+ * balance layer(s) at once with a short fade (BALANCE_FADE, 0.1 s) so their give-up pose, tone ramp and gravity-support
+ * assists do not act against the fall; upper-body layers (headLook, armReach, armsCounterbalance, flinch) keep running below
+ * and are simply overridden; a limp / death override (priority 100) still wins over the fall.
+ *
+ *   character.behaviours.start(bodyBalanceB);
+ *   // each step, after world.step():
+ *   if (character.behaviours.events.some((e) => e.type === 'balanceLost')) startFall(character);
+ *   // thrown or shot: startFall(character, { start: 'direct' }); knocked out: startFall(character, { consciousness: 0 })
+ *
+ * Research notes (what was taken from where; from memory, not re-read for this phase):
+ *  - NaturalMotion Euphoria's public behaviour descriptions (bodyFall, catchFall, rollDownStairs, "yanked"/"shot" relax): a
+ *    fall is a continuously updated reaction (catch with the arms toward the predicted ground contact, then relax into the
+ *    impact, then a rest state other behaviours can take over from) rather than an animation; stiffness tuned per phase.
+ *  - Fall biomechanics: unexpected falls from standing reach the ground in about 0.7-1 s; people reliably put out their hands
+ *    in forward and sideways falls and arrest with the elbows flexing under load (DeGoede & Ashton-Miller 2002; Hsiao &
+ *    Robinovitch 1998); in backward falls the chin is tucked and the hips/knees flex to land on the buttocks first.
+ *  - Martial-arts break falls (ukemi; Groen, Weerdesteyn et al. 2007-2008): rounded back and tucked chin backward, lower arm
+ *    slaps out sideways while the hip lands first, then the shoulder; reported to lower hip impact force versus untrained falls.
+ */
+import { defineBehaviour } from '../../params.js';
+import type { LayerHandle } from '../../types.js';
+import type { Character } from '../../../world/types.js';
+import { createBodyFall, type FallParams } from './fall.js';
+import { FALL_PARAMS } from './params.js';
+
+/** Priority of the fall layer: above reactions (30-40), below overrides (limp / death, 100). */
+export const FALL_PRIORITY = 45;
+/** Fade-out given to the balance layer when the fall takes over (s). */
+export const BALANCE_FADE = 0.1;
+/** Fade-in of the fall layer (s): quick, the fall has already begun. */
+export const FALL_FADE_IN = 0.05;
+
+export const bodyFall = defineBehaviour({
+  id: 'bodyFall',
+  doc: 'Protective fall: classifies the fall continuously, braces / tucks / rolls by direction, yields at impact, settles into a lying rest pose and reports atRest.',
+  params: FALL_PARAMS,
+  create(params, rig) {
+    return createBodyFall(params as unknown as FallParams, rig);
+  },
+});
+
+/**
+ * Hand a character over to `bodyFall`: stops every layer whose behaviour id matches /balance/i (fade BALANCE_FADE) and
+ * starts the fall at FALL_PRIORITY. Returns the fall layer.
+ */
+export function startFall(character: Character, params: Partial<FallParams> = {}): LayerHandle {
+  for (const l of character.behaviours.layers) if (/balance/i.test(l.behaviour) && l.status === 'running') l.stop(BALANCE_FADE);
+  return character.behaviours.start(bodyFall, params as never, { priority: FALL_PRIORITY, fadeIn: FALL_FADE_IN });
+}
+
+export { FALL_PARAMS } from './params.js';
+export { BodyFall, createBodyFall, FALL_CLASSES, PHASE_IMPACT, PHASE_PROTECT, PHASE_REST, PHASE_ROLL, PHASE_SETTLE, type FallClass, type FallDebug, type FallParams } from './fall.js';
+export { describeRest, type RestDescription } from './rest.js';
+export * as fallPoses from './poses.js';

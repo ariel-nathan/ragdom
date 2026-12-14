@@ -1,0 +1,94 @@
+/**
+ * Fall poses: anatomical joint angles (degrees, `jointDofs` order) for the protective reactions by fall direction and for
+ * the lying rest poses. Written for the humanoid's joint names; a joint missing from a spec is 0 (rest).
+ *
+ *   hip [flexion, abduction, rotation]   knee [flexion]   ankle [dorsiflexion, inversion, rotation]
+ *   shoulder [flexion, abduction, rotation]   elbow [flexion]   wrist [flexion, radialDeviation, pronation]
+ *   clavicle [elevation, protraction, rotation]   lumbar/thoracic/neck/head [flexion, lateralBend(+left), rotation(+left)]
+ *
+ * Sources for the shapes (see the falls README section in index.ts): forward = hands to the ground ahead of the shoulders
+ * with the elbows bent and the wrists extended, head extended and turned, knees down first (DeGoede & Ashton-Miller 2002,
+ * Hsiao & Robinovitch 1998); backward = chin tucked, trunk rounded, hips and knees flexed to sit down into it, arms back and
+ * out (judo ushiro ukemi, Groen et al. 2007); sideways = lower arm braces out to the side, upper arm guards the head, hip
+ * then shoulder (yoko ukemi, Weerdesteyn et al. 2008); collapse = a fold at hips and knees.
+ */
+export type Dofs3 = readonly [number, number?, number?];
+export type FallPoseSpec = Readonly<Record<string, Dofs3>>;
+
+const SYM = (spec: Record<string, Dofs3>): FallPoseSpec => {
+  const out: Record<string, Dofs3> = {};
+  for (const [k, v] of Object.entries(spec)) {
+    if (k.endsWith('_')) {
+      out[`${k}l`] = v;
+      out[`${k}r`] = v;
+    } else out[k] = v;
+  }
+  return out;
+};
+
+/** Falling forward: brace on the hands ahead, elbows bent, wrists extended, head back, knees down. */
+export const FORWARD: FallPoseSpec = SYM({
+  lumbar: [10], thoracic: [5], neck: [-25], head: [-20],
+  clavicle_: [0, 10], shoulder_: [75, 15, 0], elbow_: [25], wrist_: [-45],
+  hip_: [35], knee_: [55], ankle_: [-10],
+});
+
+/** Falling backward: chin tucked, back rounded, sit down into it, arms back and out with bent elbows. */
+export const BACKWARD: FallPoseSpec = SYM({
+  lumbar: [25], thoracic: [25], neck: [35], head: [25],
+  shoulder_: [-35, 45, 0], elbow_: [30], wrist_: [-30],
+  hip_: [80], knee_: [90], ankle_: [10],
+});
+
+/** Falling toward the character's LEFT: left (lower) arm braces out, right (upper) arm guards the head, head bent away. */
+export const SIDE_LEFT: FallPoseSpec = {
+  lumbar: [15, -10], thoracic: [10, -10], neck: [15, -20], head: [10, -15],
+  clavicle_l: [0, 0], shoulder_l: [25, 70, 0], elbow_l: [25], wrist_l: [-30],
+  clavicle_r: [10, 15], shoulder_r: [100, -5, 40], elbow_r: [110], wrist_r: [0],
+  hip_l: [45, 10], knee_l: [60], hip_r: [50], knee_r: [70],
+};
+
+/** Straight-down collapse: fold at hips and knees, trunk and head forward, arms loosely in front. */
+export const COLLAPSE: FallPoseSpec = SYM({
+  lumbar: [20], thoracic: [15], neck: [20], head: [10],
+  shoulder_: [35, 10, 0], elbow_: [60],
+  hip_: [75, 5], knee_: [110], ankle_: [20],
+});
+
+/** Spinning: arms tucked in front of the head, chin in, knees up. */
+export const SPIN: FallPoseSpec = SYM({
+  lumbar: [20], thoracic: [15], neck: [30], head: [15],
+  shoulder_: [70, -10, 30], elbow_: [110],
+  hip_: [50], knee_: [70],
+});
+
+/** Lying face down: arms bent beside the head, legs nearly straight, feet relaxed into plantarflexion. */
+export const REST_PRONE: FallPoseSpec = SYM({
+  neck: [-10], shoulder_: [30, 50, 0], elbow_: [70], hip_: [5, 5], knee_: [15], ankle_: [-20],
+});
+
+/** Lying on the back: arms a little out, knees slightly bent. */
+export const REST_SUPINE: FallPoseSpec = SYM({
+  neck: [5], shoulder_: [10, 30, 0], elbow_: [20], hip_: [10, 10], knee_: [15], ankle_: [-15],
+});
+
+/** Lying on the LEFT side: lower arm forward, upper arm across, top leg drawn up (a recovery-like position). */
+export const REST_SIDE_LEFT: FallPoseSpec = {
+  lumbar: [10], thoracic: [5],
+  shoulder_l: [80, 10, 0], elbow_l: [40], shoulder_r: [40, 0, 0], elbow_r: [60],
+  hip_l: [20], knee_l: [30], hip_r: [45], knee_r: [60],
+};
+
+/** Mirror a spec across the sagittal plane: swap _l/_r, negate the spine's lateral bend and rotation. */
+export function mirrorSpec(spec: FallPoseSpec): FallPoseSpec {
+  const out: Record<string, Dofs3> = {};
+  for (const [k, v] of Object.entries(spec)) {
+    if (k.endsWith('_l')) out[`${k.slice(0, -2)}_r`] = v;
+    else if (k.endsWith('_r')) out[`${k.slice(0, -2)}_l`] = v;
+    else out[k] = [v[0], -(v[1] ?? 0), -(v[2] ?? 0)];
+  }
+  return out;
+}
+
+export const SIDE_RIGHT = mirrorSpec(SIDE_LEFT);
+export const REST_SIDE_RIGHT = mirrorSpec(REST_SIDE_LEFT);

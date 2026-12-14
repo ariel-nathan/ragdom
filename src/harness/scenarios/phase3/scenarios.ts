@@ -1,0 +1,197 @@
+/**
+ * Phase 3 scenario families (tag `phase3`): falls. Every scenario exists once per MODE, so one report holds the protective fall
+ * and its baselines side by side:
+ *   protective : `bodyFall` (src/behaviours/library/falls) takes over at `balanceLost` (or is started directly: thrown, collapse)
+ *   limp       : at the same moment all tone goes to zero (library `limp`, instant) - the "ragdoll" baseline
+ *   rigid      : at the same moment the last commanded pose is frozen at nominal tone 1 - the "stiff plank" baseline
+ *   today      : nothing is added; bodyBalanceB's own give-up (frozen pose, tone ramp to 0.2 over 0.5 s, then the stack's
+ *                rest pose at tone 1 once the balance layer is removed) - what the module does before phase 3
+ * The hand-over is taken from the behaviour event stream: `onStep` runs before `world.step()`, so the take-over happens on the
+ * step after the one whose update emitted `balanceLost` (one frame, 17 ms, after the event).
+ */
+import { FIXED_DT, type Vec3 } from '../../../core/types.js';
+import { bodyBalanceB } from '../../../behaviours/library/balance2/index.js';
+import { limp } from '../../../behaviours/library/limp.js';
+import { startFall } from '../../../behaviours/library/falls/index.js';
+import type { BehaviourDef } from '../../../behaviours/types.js';
+import type { Character, World } from '../../../world/types.js';
+import type { Check, Recording, ScenarioContext } from '../../types.js';
+import type { AfterStepScenario } from '../../runner.js';
+import { at, markRigRoles, metaAt0, stepScript, type StepAction } from '../kit.js';
+import { flatTerrain, ledgeGround, slopeGround, stairsGround, type Terrain } from '../terrain.js';
+import { holdSpawnPose, spawnOnTerrain } from '../terrainSpawn.js';
+import { phase3Probe } from './probe.js';
+import { analyseFall, fallChecks } from './judge.js';
+import { DURATION, FALL_MODES, PUSH_DIRECTIONS, PUSH_IMPULSES, PUSH_TIME, type FallMode } from './targets.js';
+
+/** World direction for an angle in the character's frame (0 = forward, 90 = toward its left). */
+export function dirVector(degrees: number, heading = 0): Vec3 {
+  const a = (degrees * Math.PI) / 180 + heading;
+  return [Math.sin(a), 0, Math.cos(a)];
+}
+
+/** Stairs going up toward +Z with a landing on top (z >= 2.1 at 0.75 m): stand on the landing facing -Z to fall down them. */
+export function stairsWithLanding(world: World): Terrain {
+  const s = stairsGround(world, { count: 5, rise: 0.15, run: 0.3, z0: 0.6, width: 3 });
+  world.addStatic({ name: 'landing', shape: { kind: 'box', halfExtents: [1.5, 0.375, 1.5] }, position: [0, 0.375, 2.1 + 1.5], friction: 0.9 });
+  return { name: 'stairsLanding', heightAt: (x, z) => (z >= 2.1 && z <= 5.1 ? 0.75 : s.heightAt(x, z)), spawnAt: (x, z) => [x, (z >= 2.1 && z <= 5.1 ? 0.75 : s.heightAt(x, z)) + 0.002, z] };
+}
+
+/** Freeze a given pose at a fixed tone on every joint (the rigid baseline). */
+function freezeDef(pose: Float32Array, tone: number): BehaviourDef {
+  return {
+    id: 'harness.rigid',
+    doc: 'Phase 3 baseline: the last commanded pose frozen at a fixed tone.',
+    params: {},
+    create: () => ({
+      update(ctx) {
+        const o = ctx.out;
+        o.pose.set(pose);
+        o.poseWeight.fill(1);
+        o.tone.fill(tone);
+        o.toneWeight.fill(1);
+        o.dampingRatio.fill(1);
+        return 'running';
+      },
+    }),
+  };
+}
+
+/** Take over in `mode` now (the balance layer, if any, is stopped first). Exported for the sandbox and tests. */
+export function takeOver(c: Character, mode: FallMode, direct: boolean): void {
+  if (mode === 'today') return;
+  if (mode === 'protective') {
+    startFall(c, direct ? { start: 'direct' } : {});
+    return;
+  }
+  const pose = new Float32Array(c.control.pose);
+  for (const l of c.behaviours.layers) if (/balance/i.test(l.behaviour)) l.stop(0);
+  if (mode === 'limp') c.behaviours.start(limp, {}, { fadeIn: 0, priority: 100 });
+  else c.behaviours.start(freezeDef(pose, 1), {}, { fadeIn: 0, priority: 100 });
+}
+
+interface PushSpec { readonly part: string; readonly impulse: Vec3 }
+
+interface Spec {
+  readonly family: string;
+  readonly variant: string;
+  readonly description: string;
+  readonly terrain?: (w: World) => Terrain;
+  readonly spawn?: { readonly x?: number; readonly z?: number; readonly heading?: number };
+  readonly pushes: readonly PushSpec[];
+  /** Start the fall layer at PUSH_TIME instead of waiting for balanceLost (thrown, collapse). */
+  readonly direct?: boolean;
+}
+
+const TERRAIN_OF = new Map<string, (w: World) => Terrain>();
+const STUB_WORLD = { addStatic: () => 0 } as unknown as World;
+
+function make(spec: Spec, mode: FallMode): AfterStepScenario {
+  const name = `p3-${spec.family}-${spec.variant}@${mode}`;
+  const terrainFn = spec.terrain ?? flatTerrain;
+  TERRAIN_OF.set(name, terrainFn);
+  const meta = { p3family: spec.family, p3variant: spec.variant, mode, direct: !!spec.direct, pushTime: PUSH_TIME, J: spec.pushes.reduce((a, p) => a + Math.hypot(...p.impulse), 0) };
+  const state = new WeakMap<World, { taken: boolean }>();
+  const handover: StepAction = (ctx: ScenarioContext) => {
+    let s = state.get(ctx.world);
+    if (!s) { s = { taken: false }; state.set(ctx.world, s); }
+    if (s.taken) return;
+    const t0 = Math.round(PUSH_TIME / FIXED_DT);
+    if (spec.direct && ctx.step === t0) {
+      s.taken = true;
+      ctx.mark('fallStart', { cause: 'direct' });
+      takeOver(ctx.character, mode, true);
+      return;
+    }
+    if (ctx.character.behaviours.events.some((e) => e.type === 'balanceLost')) {
+      s.taken = true;
+      ctx.mark('fallStart', { cause: 'balanceLost' });
+      takeOver(ctx.character, mode, false);
+    }
+  };
+  const pushes = spec.pushes.map((p) => at(PUSH_TIME, (ctx) => {
+    ctx.character.applyImpulse(p.part, p.impulse);
+    ctx.mark('push', { part: p.part, magnitude: Math.hypot(...p.impulse), x: p.impulse[0], y: p.impulse[1], z: p.impulse[2] });
+  }));
+  return {
+    name,
+    description: `${spec.description} [${mode}]`,
+    tags: ['phase3', `p3-${spec.family}`, `mode-${mode}`],
+    duration: DURATION,
+    setup(world) {
+      const terrain = terrainFn(world);
+      const c = spawnOnTerrain(world, terrain, spec.spawn ?? {});
+      c.behaviours.start(bodyBalanceB);
+      holdSpawnPose(c);
+    },
+    // pushes first, then the hand-over check (a direct start happens on the push step, after the impulse)
+    onStep: stepScript(metaAt0(meta), at(0, markRigRoles), ...pushes, handover),
+    onAfterStep: phase3Probe,
+    evaluate(rec: Recording): readonly Check[] {
+      const heightAt = terrainFn(STUB_WORLD).heightAt;
+      return fallChecks(rec, analyseFall(rec, heightAt));
+    },
+  };
+}
+
+/** Terrain height function of a phase 3 recording (analytic), for the judge outside `evaluate`. */
+export function phase3HeightAt(scenario: string): (x: number, z: number) => number {
+  const f = TERRAIN_OF.get(scenario);
+  return f ? f(STUB_WORLD).heightAt : () => 0;
+}
+
+const pad = (n: number): string => String(Math.round(n)).padStart(3, '0');
+
+export function fallSpecs(): Spec[] {
+  const out: Spec[] = [];
+  for (const J of PUSH_IMPULSES) {
+    for (const d of PUSH_DIRECTIONS) {
+      const v = dirVector(d);
+      out.push({ family: `push${J}`, variant: pad(d), description: `${J} N·s on the chest from ${d} deg (character frame) at ${PUSH_TIME} s; balance B decides when it is lost.`, pushes: [{ part: 'spine_upper', impulse: [v[0] * J, 0, v[2] * J] }] });
+    }
+  }
+  // trips: the feet are swept, the trunk keeps going
+  out.push({ family: 'trip', variant: 'forward', description: 'Trip: both feet swept backward (30 N·s each) while the chest gets 60 N·s forward.', pushes: [
+    { part: 'foot_l', impulse: [0, 0, -30] }, { part: 'foot_r', impulse: [0, 0, -30] }, { part: 'spine_upper', impulse: [0, 0, 60] }] });
+  out.push({ family: 'trip', variant: 'slip', description: 'Slip: both feet shoot forward (35 N·s each) with 30 N·s backward on the chest.', pushes: [
+    { part: 'foot_l', impulse: [0, 0, 35] }, { part: 'foot_r', impulse: [0, 0, 35] }, { part: 'spine_upper', impulse: [0, 0, -30] }] });
+  out.push({ family: 'trip', variant: 'sweep', description: 'Side sweep: both feet swept toward the left (30 N·s each), 40 N·s toward the right on the chest.', pushes: [
+    { part: 'foot_l', impulse: [30, 0, 0] }, { part: 'foot_r', impulse: [30, 0, 0] }, { part: 'spine_upper', impulse: [-40, 0, 0] }] });
+  // terrain
+  const SLOPE = 15;
+  out.push({ family: 'slope', variant: 'down-forward', description: `${SLOPE} deg slope, facing downhill, 150 N·s forward.`, terrain: (w) => slopeGround(w, SLOPE), spawn: { heading: Math.PI },
+    pushes: [{ part: 'spine_upper', impulse: scale(dirVector(0, Math.PI), 150) }] });
+  out.push({ family: 'slope', variant: 'up-backward', description: `${SLOPE} deg slope, facing uphill, 150 N·s backward (falls downhill on the back).`, terrain: (w) => slopeGround(w, SLOPE), spawn: { heading: 0 },
+    pushes: [{ part: 'spine_upper', impulse: scale(dirVector(180), 150) }] });
+  out.push({ family: 'slope', variant: 'across-side', description: `${SLOPE} deg slope, facing across, 150 N·s toward the downhill side.`, terrain: (w) => slopeGround(w, SLOPE), spawn: { heading: Math.PI / 2 },
+    pushes: [{ part: 'spine_upper', impulse: scale(dirVector(90, Math.PI / 2), 150) }] });
+  out.push({ family: 'stairs', variant: 'up-forward', description: 'Stairs (5 x 15 cm) start 0.6 m ahead; 150 N·s forward: falls onto the steps.', terrain: (w) => stairsGround(w, { count: 5, rise: 0.15, run: 0.3, z0: 0.6, width: 3 }),
+    pushes: [{ part: 'spine_upper', impulse: [0, 0, 150] }] });
+  out.push({ family: 'stairs', variant: 'down-forward', description: 'On the top landing, the stairs going down 0.6 m ahead; 120 N·s forward: falls down the steps.', terrain: stairsWithLanding, spawn: { z: 2.7, heading: Math.PI },
+    pushes: [{ part: 'spine_upper', impulse: scale(dirVector(0, Math.PI), 120) }] });
+  out.push({ family: 'ledge', variant: 'forward', description: 'A 0.5 m drop 0.4 m ahead; 150 N·s forward.', terrain: (w) => ledgeGround(w, 0.4, 0.5), pushes: [{ part: 'spine_upper', impulse: [0, 0, 150] }] });
+  out.push({ family: 'ledge', variant: 'backward', description: 'A 0.5 m drop 0.4 m behind; 150 N·s backward.', terrain: (w) => ledgeGround(w, 0.4, 0.5), spawn: { heading: Math.PI },
+    pushes: [{ part: 'spine_upper', impulse: scale(dirVector(180, Math.PI), 150) }] });
+  // thrown: a blast lifts and throws the body; the fall layer starts at once
+  out.push({ family: 'thrown', variant: 'backward', description: 'Thrown backward: 120 N·s back + 60 up on the chest, 80 back + 60 up on the pelvis; fall layer started directly.', direct: true,
+    pushes: [{ part: 'spine_upper', impulse: [0, 60, -120] }, { part: 'pelvis', impulse: [0, 60, -80] }] });
+  out.push({ family: 'thrown', variant: 'side', description: 'Thrown toward the right: 120 N·s + 60 up on the chest, 80 + 60 up on the pelvis; fall layer started directly.', direct: true,
+    pushes: [{ part: 'spine_upper', impulse: [-120, 60, 0] }, { part: 'pelvis', impulse: [-80, 60, 0] }] });
+  out.push({ family: 'thrown', variant: 'forward', description: 'Thrown forward: 120 N·s + 40 up on the back of the chest, 80 on the pelvis; fall layer started directly.', direct: true,
+    pushes: [{ part: 'spine_upper', impulse: [0, 40, 120] }, { part: 'pelvis', impulse: [0, 40, 80] }] });
+  // collapse: legs give way from quiet standing (no push); the fall layer starts directly
+  out.push({ family: 'collapse', variant: 'standing', description: 'Collapse from quiet standing (no push): the fall layer starts directly.', direct: true, pushes: [] });
+  return out;
+}
+
+function scale(v: Vec3, k: number): Vec3 {
+  return [v[0] * k, v[1] * k, v[2] * k];
+}
+
+export function buildPhase3Scenarios(modes: readonly FallMode[] = FALL_MODES): AfterStepScenario[] {
+  const out: AfterStepScenario[] = [];
+  for (const spec of fallSpecs()) for (const m of modes) out.push(make(spec, m));
+  return out;
+}
+
+
