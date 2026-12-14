@@ -402,10 +402,10 @@ export const BALANCE_B_TUNING = {
   dragAirIn: 0.03, dragAirT: 0,
   // stepMin (m): every non-voluntary step's target at least stepMin from where the foot lifts, also when replanned (0 = off)
   // stepMinLevel: only on level ground (on rough ground a short step to a good foothold is kept)
-  stepMin: 0, stepMinLevel: 0,
+  stepMin: 0.14, stepMinLevel: 1,
   // unplLead (s): an unplanned step (a foot knocked off the ground) is announced at position + velocity x unplLead (at most
   // unplLeadMax m ahead), once it has been active unplWait s (0 = off: announced where it is)
-  unplLead: 0, unplLeadMax: 0.15, unplWait: 0.05,
+  unplLead: 0.05, unplLeadMax: 0.15, unplWait: 0.07,
   closeEarly: 0.03, closeOff: 0, // (round 8, level ground only: push 30 pass 70 -> 80, push 75 7 -> 18; on slopes it cost slope-up pass) closeOff: closeOff: s off the ground (0 = off)
   // planner capturability test: longest step sequence (0 = off); see planner.ts and BalanceBDebug.notCapturable
   // capMargin (m): notCapturable only beyond this residual (push 60-75 recoveries miss by <= 1.1 m in the model, falls at
