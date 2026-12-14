@@ -27,7 +27,7 @@ import { armReach } from '../armReach.js';
 import { limp } from '../limp.js';
 import { bodyBalanceB } from '../balance2/index.js';
 import { startDescent, startFall } from '../falls/index.js';
-import { createHitReactionDef, createInjuryConditionDef, InjuryBodyState, S_ARM_IN_L, S_CONSC, S_GUARD_F, S_GUARD_L, S_NECK, S_STRENGTH, S_STUN, S_TRUNK, S_BUCKLE_L } from './layers.js';
+import { createHitReactionDef, createInjuryConditionDef, InjuryBodyState, S_ARM_IN_L, S_CONSC, S_GUARD_F, S_GUARD_L, S_NECK, S_STRENGTH, S_STUN, S_TRUNK, S_BUCKLE_L, S_LEG_LOOSE } from './layers.js';
 import { InjuryModel, STAGE_DEAD, STAGE_SINKING, STAGE_UNCONSCIOUS, type InjuryConfig, type InjuryEvent, type InjuryStage, type Wound } from './model.js';
 import { JOINT_SLOT_RIG, KIND_SPECS, LIMB_ARM_L, LIMB_ARM_R, zoneOf, ZONE_SPECS, type DamageType, type HitKind, type Zone } from './zones.js';
 
@@ -131,6 +131,9 @@ export interface InjuryDirectorOptions {
   readonly legGoneCap?: number;
   readonly legGoneDelayMin?: number;
   readonly legGoneDelayMax?: number;
+  /** An ankle with a structural loss (nerve / bone: a broken shin) is loose while standing (default true; hip and knee
+   *  keep the limb-wide weakness); once any bodyFall runs, bodyFall holds it through its per-joint capability. */
+  readonly looseLegs?: boolean;
   /** World time at which this director starts: the model clock (and every event's `time`) starts here (default 0). */
   readonly timeOrigin?: number;
   /** Spare an injured leg through the balance layer's favourLeft / favourRight: favour = min(favourMax, favourGain ×
@@ -249,7 +252,7 @@ export class InjuryDirector {
       reachTimeout: options.reachTimeout ?? 3, reachLostGrace: options.reachLostGrace ?? 1, reachRetry: options.reachRetry ?? 2, timeOrigin: options.timeOrigin ?? 0, twoHands: options.twoHands ?? true, reachVariation: options.reachVariation ?? 0,
       legGone: options.legGone ?? true, woundedBalance: options.woundedBalance ?? true, woundedStaggerFatigue: options.woundedStaggerFatigue ?? 0.15,
       woundedHipsLow: options.woundedHipsLow ?? 0.8, woundedFatigue: options.woundedFatigue ?? 'scaled', healthyStaggerFatigue: options.healthyStaggerFatigue ?? 0,
-      healthyHipsLow: options.healthyHipsLow ?? 0, legGoneCap: options.legGoneCap ?? 0.15, legGoneDelayMin: options.legGoneDelayMin ?? 0.5, legGoneDelayMax: options.legGoneDelayMax ?? 1,
+      healthyHipsLow: options.healthyHipsLow ?? 0, legGoneCap: options.legGoneCap ?? 0.15, legGoneDelayMin: options.legGoneDelayMin ?? 0.5, legGoneDelayMax: options.legGoneDelayMax ?? 1, looseLegs: options.looseLegs ?? true,
       clutchGain: options.clutchGain ?? 16, clutchMin: options.clutchMin ?? 3, clutchMax: options.clutchMax ?? 20, guard: options.guard ?? true,
       legFavour: options.legFavour ?? true, favourMax: options.favourMax ?? 0.6, favourGain: options.favourGain ?? 1.5,
       collapse: options.collapse ?? (options.limpWhenUnconscious === false ? 'none' : 'falls'),
@@ -347,6 +350,7 @@ export class InjuryDirector {
     this.manageCrouch();
     this.manageFavour();
     this.manageBalanceGuard();
+    this.state.S[S_LEG_LOOSE] = this.legLooseGate(); // a fall started this step
     const cb = this.options.onEvent;
     if (cb) for (const e of this.events) cb(e);
   }
@@ -407,6 +411,7 @@ export class InjuryDirector {
     S[S_STUN] = m.stun;
     this.state.limb.set(m.limb);
     this.state.loose.set(m.jointLoose);
+    this.state.S[S_LEG_LOOSE] = this.legLooseGate();
     // sustained guarding targets from the open wounds (no allocation): hunch over the trunk wounds, lean toward their side,
     // an arm too weak to use held in against the body. Gone when unconscious (the collapse owns the body).
     let gf = 0, gl = 0;
@@ -802,6 +807,15 @@ export class InjuryDirector {
       F.set(L);
     }
     this.passJointCaps();
+  }
+
+  /** Leg looseness gate for the condition layer: 1 while standing, 0 once any bodyFall layer is on the character (the
+   *  director's or a host's / scenario's own): bodyFall holds an impaired joint with tone, which a loose joint would zero. */
+  private legLooseGate(): number {
+    if (!this.opts.looseLegs || this.fallLayer) return 0;
+    const ls = this.character.behaviours.layers;
+    for (let i = 0; i < ls.length; i++) { const l = ls[i]!; if (l.behaviour === 'bodyFall' && l.status === 'running') return 0; }
+    return 1;
   }
 
   /** The fall layer can take per-joint capabilities (bodyFall.setJointCapability reachable from its handle). */

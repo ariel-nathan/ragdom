@@ -33,12 +33,16 @@ export const S_STRENGTH = 0, S_CONSC = 1, S_NECK = 2, S_TRUNK = 3, S_BUCKLE_L = 
 /** Sustained guarding targets (written by the director from the open wounds; rad): trunk flexion, lateral bend (left +),
  *  and per arm how far an injured arm is held in against the body (0..1). */
 export const S_GUARD_F = 7, S_GUARD_L = 8, S_ARM_IN_L = 9, S_ARM_IN_R = 10;
+/** Leg looseness gate (0..1, written by the director): 1 while standing, 0 once a fall owns the body (bodyFall then holds
+ *  each leg joint through its per-joint capability; a loose joint here would take that hold away, scales multiply). */
+export const S_LEG_LOOSE = 11;
 
 export class InjuryBodyState {
   /** Capability per limb (LIMB_*): 0..1. */
   readonly limb = new Float64Array(4).fill(1);
   /** Structural loss per joint slot (JOINT_SLOTS: limb × 3, proximal to distal), 0..1: nerve / bone damage. The
-   *  condition layer makes an arm joint loose with it (no drive in any direction), on top of the limb-wide weakness. */
+   *  condition layer makes the joint loose with it (no drive in any direction), on top of the limb-wide weakness; a leg
+   *  joint only while standing (S_LEG_LOOSE). */
   readonly loose = new Float64Array(12);
   /** Scalars, see S_*. Transients (neck, trunk, buckles) decay inside the condition layer. */
   readonly S = new Float64Array(12);
@@ -72,6 +76,9 @@ const Z_PELVIS = Z('pelvis'), Z_BUTT = Z('buttock'), Z_SHOULDER = Z('shoulder'),
 const Z_THIGH = Z('thigh'), Z_KNEE = Z('knee'), Z_SHIN = Z('shin'), Z_FOOT = Z('foot');
 
 /** Joint indices per region, resolved once. */
+/** Time constant of the leg looseness gate (s). */
+const LEG_GATE_TAU = 0.1;
+
 function legJoints(rig: RigInfo, side: 'l' | 'r'): Int32Array {
   return Int32Array.from(['hip', 'knee', 'ankle'].map((n) => rig.jointIndex(`${n}_${side}`)).filter((j) => j >= 0));
 }
@@ -99,6 +106,8 @@ export function createInjuryConditionDef(state: InjuryBodyState) {
       const legs = [legJoints(rig, 'l'), legJoints(rig, 'r')] as const;
       const arms = [armJoints(rig, 'l'), armJoints(rig, 'r')] as const;
       const armSlots = [slotsOf(rig, 'l', true), slotsOf(rig, 'r', true)] as const;
+      const legSlots = [slotsOf(rig, 'l', false), slotsOf(rig, 'r', false)] as const;
+      let legGate = 0; // S_LEG_LOOSE, eased (LEG_GATE_TAU) so an ankle does not snap from loose to held when a fall starts
       const LO = state.loose;
       const spine = Int32Array.from(['lumbar', 'thoracic'].map((n) => rig.jointIndex(n)).filter((j) => j >= 0));
       const neck = Int32Array.from(['neck', 'head'].map((n) => rig.jointIndex(n)).filter((j) => j >= 0));
@@ -111,16 +120,24 @@ export function createInjuryConditionDef(state: InjuryBodyState) {
           S[S_TRUNK] = S[S_TRUNK]! * Math.exp(-dt / params.trunkTau);
           S[S_NECK] = S[S_NECK]! * Math.exp(-dt / params.neckTau);
           const g = 0.3 + 0.7 * S[S_STRENGTH]!;
+          const gt = S[S_LEG_LOOSE]!;
+          legGate = gt + (legGate - gt) * Math.exp(-dt / LEG_GATE_TAU);
           for (let k = 0; k < 2; k++) {
             const cap = L[2 + k]!, b = S[S_BUCKLE_L + k]!;
             const ts = (0.35 + 0.65 * cap) * (1 - params.buckleDepth * b) * g;
             const tn = 1 - 0.85 * b;
-            // legs: the limb-wide scale only. A loose leg joint here would also take away the fall layer's hold on it
-            // (bodyFall resists motion in an impaired joint with tone: zeroed below, a shot knee is pushed straight
-            // under the falling body). Standing on a leg that cannot carry is the director's (favour, legGone); falling
-            // on it is bodyFall's, with the per-joint capabilities.
-            const J = legs[k]!;
-            for (let i = 0; i < J.length; i++) { const j = J[i]!; out.torqueScale[j] = ts; out.toneScale[j] = tn; }
+            // legs: the limb-wide scale, and while standing (legGate) a structural loss makes the ankle loose (a broken
+            // shin: the foot flops and the leg gives under load; the knee follows passively). Hip and knee keep the
+            // limb-wide scale: a loose knee while
+            // standing folds under the body and is then extended by the fall (measured: phase 3 woundedDir 56 -> 40/60,
+            // head impacts and knee extension past the hand-over angle). Once a fall owns the body the gate closes:
+            // bodyFall resists motion in an impaired joint with tone, which a zero here would take away (scales multiply);
+            // it gets the per-joint capabilities from the director instead.
+            const J = legs[k]!, JS = legSlots[k]!, ol = 6 + 3 * k;
+            for (let i = 0; i < J.length; i++) {
+              const j = J[i]!, sl = JS[i]!, lo = sl === 2 ? 1 - legGate * LO[ol + sl]! : 1;
+              out.torqueScale[j] = ts * lo; out.toneScale[j] = tn * lo;
+            }
             const ca = L[k]!;
             // arms per joint: a structural loss (nerve / bone) makes that joint loose on top of the limb-wide scale (a
             // forearm slash: the wrist hangs, shoulder and elbow keep working)

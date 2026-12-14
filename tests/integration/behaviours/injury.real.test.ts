@@ -130,4 +130,36 @@ describe('InjuryDirector (real world)', () => {
     expect(d.fall).not.toBeNull();
     d.dispose();
   }, 60_000);
+  it('a broken shin gives while standing: ankle (and passively knee) swing freely under a poke (looseLegs); a thigh muscle wound does not', async () => {
+    const S = 13;
+    const rel = (st: Float32Array, a: number, b: number): number => {
+      const oa = a * S + 3, ob = b * S + 3;
+      const dot = Math.abs(st[oa]! * st[ob]! + st[oa + 1]! * st[ob + 1]! + st[oa + 2]! * st[ob + 2]! + st[oa + 3]! * st[ob + 3]!);
+      return 2 * Math.acos(Math.min(1, dot));
+    };
+    // poke the foot 20 steps after the hit (legGone's stagger, still standing): largest ankle / knee excursion in 20 steps
+    const poke = async (part: 'shin_r' | 'thigh_r', looseLegs: boolean): Promise<[number, number]> => {
+      const { world, c } = await standing(1);
+      const d = new InjuryDirector(c, { looseLegs });
+      const P = (n: string): number => c.rig.partNames.indexOf(n);
+      const thigh = P('thigh_r'), shin = P('shin_r'), foot = P('foot_r'), st = c.sensors.states;
+      for (let k = 0; k < 60; k++) { world.step(); d.update(); }
+      d.applyHit({ part, direction: [0, 0, -1], impulse: 3, kind: 'bullet', damage: 0.7, ...(part === 'shin_r' ? { damageType: 'bone' as const } : {}) });
+      let a1 = 0, k1 = 0, pa = 0, pk = 0;
+      for (let k = 0; k <= 40; k++) {
+        world.step(); d.update();
+        expect(d.fall, `standing at step ${k}`).toBeNull();
+        if (k === 20) { a1 = rel(st, shin, foot); k1 = rel(st, thigh, shin); c.applyImpulse(foot, [0, 0, 1], [st[foot * S]!, st[foot * S + 1]!, st[foot * S + 2]!]); }
+        if (k > 20) { pa = Math.max(pa, Math.abs(rel(st, shin, foot) - a1)); pk = Math.max(pk, Math.abs(rel(st, thigh, shin) - k1)); }
+      }
+      d.dispose(); world.dispose();
+      return [pa, pk];
+    };
+    const [aHeld, kHeld] = await poke('shin_r', false), [aLoose, kLoose] = await poke('shin_r', true);
+    expect(aLoose, `ankle ${aHeld} -> ${aLoose} rad`).toBeGreaterThan(5 * aHeld);
+    expect(aLoose).toBeGreaterThan(0.17); // ~10 degrees
+    expect(kLoose, `knee ${kHeld} -> ${kLoose} rad`).toBeGreaterThan(5 * kHeld);
+    const [aT0, kT0] = await poke('thigh_r', false), [aT1, kT1] = await poke('thigh_r', true);
+    expect([aT1, kT1]).toEqual([aT0, kT0]); // muscle damage: no structural loss, nothing loose
+  }, 60_000);
 });
