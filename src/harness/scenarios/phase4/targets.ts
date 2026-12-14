@@ -116,6 +116,9 @@ export const ZONE_CASES: readonly ZoneCase[] = [
 export const ZONE_IMPULSE = 25;
 
 /** Hold while stepping: abdomen wound, then a pelvis shove (no wound) that makes the body step; the hand stays on. */
+/** A long hold: a conscious, standing, wounded body keeps the hand on the wound (or puts it back) until it goes down.
+ *  Share of frames pressing between the first contact and going down (downed stage, the fall layer's start, or the end). */
+export const HOLD_LONG = { impulse: 10, after: 29, pressureShareMin: 0.85, twoImpulse: 15, twoGap: 1.42, reachedPerWoundMax: 3 } as const;
 export const HOLD_STEP = { woundImpulse: 10, pushAt: 2.6, push: 45, after: 4.5, pressureShareMin: 0.7 } as const;
 
 export const BLEED = {
@@ -141,8 +144,8 @@ export const BLEED = {
 } as const;
 
 /** Knockout: a 60 N·s blunt head hit (the phase 2 measurement: balance gives up within 0.3 s; head to 14 m/s). */
-export const KNOCKOUT = { impulse: 60, after: 5, unconsciousWithin: 1 / 60 + 1e-6 } as const;
+export const KNOCKOUT = { impulse: 60, after: 7, unconsciousWithin: 1 / 60 + 1e-6 } as const;
 /** Instant kill: a bullet to the head at severity ≥ 0.75. */
-export const INSTANT = { impulse: 30, after: 6 } as const;
+export const INSTANT = { impulse: 30, after: 7 } as const;
 /** Flesh wound: hand hit, never past 'wounded' in 30 s at timeScale 10 (clots: tau 40 s). */
 export const FLESH = { part: 'hand_l', impulse: 8, after: 30, timeScale: 10 } as const;

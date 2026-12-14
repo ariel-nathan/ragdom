@@ -31,8 +31,10 @@ Host controls: `bandage(woundId?)`, `heal({ blood, closeWounds, revive, pain })`
 forgotten), `setFrozen(true)` (no bleeding, no recovery), `snapshot()` / `InjuryModel.restore()` (JSON-safe),
 `dispose()`.
 
-Director options (defaults): `reach` true, `reachDelay` 0.3 s, `reachMinSeverity` 0.1, `reachTimeout` 3 s, `guard`
-true, `legFavour` true (`favourMax` 0.6, `favourGain` 1.5), `limpWhenUnconscious` true, `sinkCrouch` true (`baseKneeBend` 8°, `sinkKneeBend` 30°), `reachParams`,
+Director options (defaults): `reach` true, `reachDelay` 0.3 s, `reachMinSeverity` 0.1, `reachTimeout` 3 s, `reachLostGrace` 1 s,
+`reachRetry` 2 s, `timeOrigin` 0, `guard`
+true, `legFavour` true (`favourMax` 0.6, `favourGain` 1.5), `collapse` 'falls' (or 'limp', 'none'), `sinkCrouch` true
+(`baseKneeBend` 8°, `sinkKneeBend` 30° for a balance without `sink`), `reachParams`,
 `reactionParams`, `conditionParams`, `onEvent`.
 
 ## Wound record
@@ -47,7 +49,9 @@ limb impairment: `ZONE_SPECS` in `zones.ts`.
 
 ## Events
 
-Each has `type` and `time` (model seconds). `update()` drains them into `injury.events`; the hits applied since
+Each has `type` and `time` (model seconds). The model clock starts at `timeOrigin` (default 0) when the director is
+made: pass the world time there (`new InjuryDirector(c, { timeOrigin: world.time })`) and every event and
+`wound.time` is in world time; `injury.model.time` reads the clock. `update()` drains them into `injury.events`; the hits applied since
 the previous update come with it.
 
 On a hit, in this order (each only when it applies):
@@ -67,9 +71,12 @@ Later: `bleedStop` {woundId, reason: clotted | bandaged | healed}, `bleedStart` 
 
 From the director, the hand on a wound: `hand` {woundId, hand, state}. A `start` always comes first. After it:
 `reached` (pressing: the bleed drops by `pressureFactor`), `lost` (knocked off, e.g. by a step: it goes back and
-reports `reached` again), `unreachable` (that hand cannot get there: the other hand takes over if it is usable),
-`timeout` (no `reached` / `unreachable` within `reachTimeout`: treated as lost, the other hand tries), `released`
-(unconscious, no usable hand left, the reach stopped). `hand` is `auto` while the reach picks the nearer free hand;
+reports `reached` again; not back within `reachLostGrace` → `timeout`), `unreachable` (that hand cannot get there:
+the other hand takes over if it is usable), `timeout` (no `reached` / `unreachable` within `reachTimeout`: treated as
+lost, the other hand tries), `released` (unconscious, falling (the falls layer takes every joint), no usable arm, the
+reach stopped). When every usable hand has failed on a wound the director waits `reachRetry` s (doubling, up to 4×)
+and starts again with both: a conscious, standing body keeps going back to the wound until it goes down. A wound is
+given up for good only when no arm is usable (an arm wound on the other arm, capability < 0.3); `heal()` resets it. `hand` is `auto` while the reach picks the nearer free hand;
 `reached` / `lost` / `unreachable` name the hand that did.
 
 ## Stages
@@ -102,7 +109,9 @@ Example: a bullet with damage 0.8 in the thigh bleeds 0.012 × 1 × 0.8 = 9.6 ml
 0.096 L/s. Weakening comes at 0.15 × 5 / 0.096 = 7.8 s, sinking at 13.0 s, downed at 16.7 s, death at 26 s. These
 are the times the phase 4 judge checks.
 
-- Faster or slower bleed-outs: `timeScale` (5–20 suits games). Earlier or later stages: the `*Loss` fractions.
+- Faster or slower bleed-outs: `timeScale` (5–20 suits games). A wound's rate is fixed when it is made, so writing
+  `config.timeScale` affects only later wounds; `injury.model.setTimeScale(k)` changes it live (existing wounds'
+  rates are rescaled; clotting times are not). Earlier or later stages: the `*Loss` fractions.
 - No instant kills: `instantKill: false`, or `lethal: false` per hit.
 - Knockouts: `knockoutTime` and `stunTau` (and the zone `knockout` thresholds).
 - Pain: `painTau`, `painFloor`.
@@ -121,7 +130,19 @@ at 0.5 / s, so it comes in over ~1 s). Condition (`conditionParams`, layer `inju
 | injuryCondition | condition (−100) | torque / tone scales: strength, limb capability, leg buckle, trunk give, neck yield; exactly 1 when unhurt |
 | hitReaction | reactionHigh (40) | additive reactions per hit (up to 4 combine), sustained guarding |
 | armReach | upperBody + 5 | the hand to the worst bleeding wound, pressing |
-| limp | override | unconscious / dead (placeholder until the falls behaviour takes over the descent) |
+| bodyFall (falls module) | 45 | going down and lying (collapse 'falls', below) |
+| limp | override | collapse 'limp' only: unconscious / dead |
+
+## Going down (collapse 'falls')
+
+- weakening: bodyBalanceB `sink` ramps with blood loss to 0.5 at the sinking threshold (a half-squat with balance still
+  active). A balance without `sink` gets `kneeBend` instead.
+- sinking: `sink` → 1; 0.5 s after it has had time to get there (the balance applies it at ≤ 0.5 / s) the director
+  calls `startDescent(character, { strength, consciousness })`.
+- `balanceLost` at any stage: `startFall(character, { strength, consciousness })`.
+- unconscious or dead while still up: `startFall` with consciousness 0 (fully passive: a knocked-out neck stays loose).
+- From then on `strength` and `consciousness` are passed to the fall layer live (`injury.fall` is its handle); the
+  hand leaves the wound (a `hand` released event).
 
 An unwounded character with a director moves bit-identically to one without (test
 `tests/integration/behaviours/injury.real.test.ts`). The steady-state update does not allocate

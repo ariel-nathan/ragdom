@@ -9,7 +9,7 @@ import { ZONE_SPECS, KIND_SPECS } from '../../../behaviours/library/injury/zones
 import { expectAtLeast, expectAtMost, expectEqual, expectTrue } from '../../checks.js';
 import { countNonFinite, countNonFinitePoses } from '../../metrics.js';
 import type { Check, RecordedEvent, Recording } from '../../types.js';
-import { BLEED, HOLD_STEP, REACT, travelOf } from './targets.js';
+import { BLEED, HOLD_LONG, HOLD_STEP, REACT, travelOf } from './targets.js';
 import type { Phase4Spec } from './scenarios.js';
 
 const info = (name: string, value: number, unit = ''): Check => ({ name: `info: ${name}`, pass: true, value, limit: Number.NaN, unit, op: '==' });
@@ -90,6 +90,7 @@ export function eventChecks(rec: Recording, spec: Phase4Spec): Check[] {
     if (st === 'start') started.add(id); else if (!started.has(id)) handBad++;
   }
   out.push(expectEqual('events: hand events follow a start for their wound', handBad, 0, 'violations'));
+  out.push(info('balance lost after the first hit (the body fell)', rec.events.filter((e) => e.type === 'balanceLost' && e.step >= stepOf(spec.hits[0]!.t)).length));
   out.push(info('hand timeouts (a reach with no reached / unreachable in time)', injEvents(rec, 'hand').filter((e) => e.data?.state === 'timeout').length));
   return out;
 }
@@ -214,9 +215,12 @@ function reachChecks(rec: Recording, spec: Phase4Spec): Check[] {
   const reach = rec.events.filter((e) => e.source.includes('armReach'));
   const reached = reach.find((e) => e.type === 'reached' && e.step >= H);
   const declined = reach.find((e) => (e.type === 'unreachable' || e.type === 'assistNeeded') && e.step >= H)
-    ?? rec.events.find((e) => e.type === 'inj:hand' && e.data?.state === 'timeout' && e.step >= H);
+    ?? rec.events.find((e) => e.type === 'inj:hand' && e.data?.state === 'timeout' && e.step >= H)
+    // the body fell (balanceLost → the falls module owns every joint): the director releases the hand and says so
+    ?? rec.events.find((e) => e.type === 'inj:hand' && e.data?.state === 'released' && e.step >= H && rec.events.some((f) => f.type === 'balanceLost' && f.step >= H && f.step <= e.step));
   if (!reached) {
-    return [expectTrue(`hand to wound: reached, or reported unreachable (${declined ? declined.type : 'silent miss'})`, !!declined)];
+    const why = declined ? (declined.type === 'inj:hand' ? `hand ${String(declined.data?.state)}` : declined.type) : 'silent miss';
+    return [expectTrue(`hand to wound: reached, or reported unreachable / timed out / released by a fall (${why})`, !!declined)];
   }
   const t = (reached.step - H) * FIXED_DT;
   const hw = track(rec, 'handWound');
@@ -256,8 +260,31 @@ function bleedChecks(rec: Recording, spec: Phase4Spec): Check[] {
   out.push(expectAtMost('descent: head speed on reaching the ground (head below 0.15 m)', Number.isFinite(impact) ? impact : 0, BLEED.headImpactMax, 'm/s'));
   const py = track(rec, 'pelvisY');
   out.push(expectAtMost('bleed-out: on the ground at the end (pelvis height)', py[n - 1]!, BLEED.finalPelvisMax, 'm'));
+  out.push(...heldUntilDown(rec, spec));
   out.push(...finalPassive(rec));
   return out;
+}
+
+/** Pressure held from the first contact until the body goes down (downed stage, the fall layer's start, or the end of the run). */
+function heldUntilDown(rec: Recording, spec: Phase4Spec): Check[] {
+  const H = stepOf(spec.hits[0]!.t);
+  const first = rec.events.find((e) => e.type === 'inj:hand' && e.data?.state === 'reached' && e.step >= H);
+  const down = rec.events.find((e) => e.step >= H && ((e.type === 'inj:stageChanged' && (e.data?.to === 'downed' || e.data?.to === 'unconscious' || e.data?.to === 'dead')) || e.type === 'fallStart'));
+  const end = down ? down.step : rec.steps;
+  const pr = track(rec, 'pressure');
+  let on = 0, k = 0;
+  if (first) for (let i = first.step; i < end; i++) { k++; if (pr[i]! > 0) on++; }
+  const perWound = new Map<number, number>();
+  for (const e of rec.events) if (e.type === 'inj:hand' && e.data?.state === 'reached' && e.step >= H && e.step < end) { const id = Number(e.data?.woundId); perWound.set(id, (perWound.get(id) ?? 0) + 1); }
+  let maxReached = 0;
+  for (const v of perWound.values()) maxReached = Math.max(maxReached, v);
+  const offs = rec.events.filter((e) => e.type === 'inj:hand' && e.step >= H && e.step < end && (e.data?.state === 'lost' || e.data?.state === 'timeout' || e.data?.state === 'unreachable')).length;
+  return [
+    info('hold: seconds from first contact to going down', first ? (end - first.step) * FIXED_DT : 0, 's'),
+    info('hold: hand lost / timed out / unreachable events before going down', offs),
+    expectAtLeast('hold: share of frames pressing, from first contact until going down', k > 0 ? on / k : 0, HOLD_LONG.pressureShareMin, ''),
+    expectAtMost('hold: most reached events on one wound before going down (no on/off cycling)', maxReached, HOLD_LONG.reachedPerWoundMax, ''),
+  ];
 }
 
 function finalPassive(rec: Recording): Check[] {
@@ -290,6 +317,9 @@ export function judge(rec: Recording, spec: Phase4Spec): Check[] {
       out.push(expectAtLeast('hold while stepping: share of frames pressing, from the shove to the end', k > 0 ? on / k : 0, HOLD_STEP.pressureShareMin, ''));
       break;
     }
+    case 'holdLong':
+      out.push(...reachChecks(rec, spec), ...heldUntilDown(rec, spec));
+      break;
     case 'repeat': {
       const lr = track(rec, 'lumR'), tr = track(rec, 'thoR'), b = H - 1, base = lr[b]! + tr[b]!;
       const f = (i: number): number => lr[i]! + tr[i]! - base;

@@ -99,6 +99,16 @@ describe('InjuryModel', () => {
     expect(drainTypes(m2)).not.toContain('dead');
   });
 
+  it('setTimeScale changes existing wounds live; writing config.timeScale only affects later wounds', () => {
+    const a = new InjuryModel({ timeScale: 1 }), b = new InjuryModel({ timeScale: 1 });
+    for (const m of [a, b]) m.applyHit(hit('thigh_l', 12, 'bullet', { damage: 0.5 }), 'thigh', 1);
+    b.setTimeScale(10);
+    expect(b.wounds[0]!.bleedRate0 / a.wounds[0]!.bleedRate0).toBeCloseTo(10, 9);
+    for (let i = 0; i < 60; i++) { a.advance(DT); b.advance(DT); }
+    expect(b.bloodLost / a.bloodLost).toBeCloseTo(10, 6);
+    expect(b.config.timeScale).toBe(10);
+  });
+
   it('a hand flesh wound clots and never gets past wounded', () => {
     const m = new InjuryModel({ timeScale: 10 });
     m.applyHit(hit('hand_l', 8, 'bullet'), 'hand' as Zone, 1);
@@ -251,33 +261,42 @@ describe('injury layers', () => {
         x.s.update(sensors, noWorld, T, DT);
       }
     };
+    // Under parallel load (the full suite) a single window once read > 16 B: V8 tier-up / deopt allocations land in
+    // the sampled frames. As in tests/behaviours/balance2/alloc.test.ts: warm up well past tier-up, then take the
+    // median of several measurement windows. The bound stays 16 B.
     const pre = make(); step(pre, 3000);
-    const x = make(); step(x, 20000);
+    const x = make(); step(x, 60000);
     // the model too: advance + drain with no events pending
     const m = new I.InjuryModel({ timeScale: 0.01 }); // slow: stays 'wounded' (no events) through warm-up and measurement
     m.applyHit(hit('thigh_l', 12, 'bullet', { damage: 0.3 }), 'thigh', 1);
     const sink: InjuryEvent[] = [];
     m.drain(sink);
-    for (let i = 0; i < 200000; i++) { m.advance(DT); sink.length = 0; m.drain(sink); }
+    for (let i = 0; i < 300000; i++) { m.advance(DT); sink.length = 0; m.drain(sink); }
+    const N = 20000, WINDOWS = 5;
     const ses = new Session();
     ses.connect();
-    await ses.post('HeapProfiler.startSampling', { samplingInterval: 16, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
-    const N = 20000;
-    step(x, N);
-    for (let i = 0; i < N; i++) { m.advance(DT); sink.length = 0; m.drain(sink); }
-    const { profile } = (await ses.post('HeapProfiler.stopSampling')) as unknown as { profile: { head: PNode } };
+    const wins: { per: number; sites: [string, number][] }[] = [];
+    for (let w = 0; w < WINDOWS; w++) {
+      await ses.post('HeapProfiler.startSampling', { samplingInterval: 16, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
+      step(x, N);
+      for (let i = 0; i < N; i++) { m.advance(DT); sink.length = 0; m.drain(sink); }
+      const { profile } = (await ses.post('HeapProfiler.stopSampling')) as unknown as { profile: { head: PNode } };
+      let bytes = 0;
+      const sites: [string, number][] = [];
+      const walk = (n: PNode, inside: boolean): void => {
+        const ins = inside || n.callFrame.url.includes('/src/behaviours/');
+        if (ins && n.selfSize > 0) { bytes += n.selfSize; sites.push([`${n.callFrame.functionName}@${n.callFrame.url.split('/').pop()}:${n.callFrame.lineNumber + 1}`, n.selfSize]); }
+        for (const c of n.children) walk(c, ins);
+      };
+      walk(profile.head, false);
+      sites.sort((p, q) => q[1] - p[1]);
+      wins.push({ per: bytes / N, sites });
+    }
     ses.disconnect();
-    let bytes = 0;
-    const sites: [string, number][] = [];
-    const walk = (n: PNode, inside: boolean): void => {
-      const ins = inside || n.callFrame.url.includes('/src/behaviours/');
-      if (ins && n.selfSize > 0) { bytes += n.selfSize; sites.push([`${n.callFrame.functionName}@${n.callFrame.url.split('/').pop()}:${n.callFrame.lineNumber + 1}`, n.selfSize]); }
-      for (const c of n.children) walk(c, ins);
-    };
-    walk(profile.head, false);
-    sites.sort((p, q) => q[1] - p[1]);
-    const per = bytes / N;
-    process.stderr.write(`\ninjury layers + model: ${per.toFixed(1)} B/update; top: ${sites.slice(0, 5).map(([k, v]) => `${k} ${(v / N).toFixed(1)}`).join(', ')}\n`);
+    wins.sort((p, q) => p.per - q.per);
+    const med = wins[WINDOWS >> 1]!;
+    const per = med.per, sites = med.sites;
+    process.stderr.write(`\ninjury layers + model: median ${per.toFixed(1)} B/update (windows ${wins.map((w) => w.per.toFixed(1)).join(' ')}); top: ${sites.slice(0, 5).map(([k, v]) => `${k} ${(v / N).toFixed(1)}`).join(', ')}\n`);
     expect(per, sites.slice(0, 4).map(([k, v]) => `${k} ${v}`).join(', ')).toBeLessThan(16);
-  }, 60_000);
+  }, 120_000);
 });

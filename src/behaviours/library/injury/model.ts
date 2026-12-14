@@ -285,6 +285,16 @@ export class InjuryModel {
     this.refresh();
   }
 
+  /** Change timeScale live: existing wounds' bleed rates are rescaled (a wound's rate is fixed at creation from the
+   *  timeScale then; writing config.timeScale directly affects only later wounds). Clotting time is not scaled. */
+  setTimeScale(k: number): void {
+    const old = this.config.timeScale;
+    if (!(k > 0) || k === old) return;
+    const f = k / old;
+    for (const w of this.wounds) { (w as { bleedRate0: number }).bleedRate0 *= f; w.bleedRate *= f; }
+    (this.config as { timeScale: number }).timeScale = k;
+  }
+
   /** Hand pressure on a wound (the director sets it from the reach). */
   setPressure(woundId: number, on: boolean): void {
     const w = this.wounds.find((x) => x.id === woundId);
