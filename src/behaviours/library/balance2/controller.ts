@@ -367,6 +367,12 @@ export const BALANCE_B_TUNING = {
   // minus dorsiCap (facing uphill on 10 deg the stance ankles sit on the 25 deg hard stop, which pins the CoP at the toes, uphill
   // of the COM: slope-up creep). The model: shank tilt = hip-ankle line angle + the knee triangle's ankle angle, plus the slope
   // along the foot; capped by the leg's reach (0.98 LEG).
+  // hopThrust (x m g, 0 = off): push-off thrust of the loaded leg on the first short step of a fast sideways fall (firstShort): for the
+  // first hopT s of that swing, while its foot still touches, the swinging leg pushes the ground with hopThrust m g at its outer
+  // sole edge (hopEdge m inside it), along the line from that point to the COM (internal joint torques through the leg chain,
+  // within the joint limits); the other foot keeps hopIn of its usual force. hopPose 1: the leg's pose target meanwhile holds the
+  // sole where it is from the pelvis raised by hopRise m (straight knee) instead of the swing reference.
+  hopThrust: 0, hopT: 0.05, hopIn: 0, hopEdge: 0.01, hopPose: 1, hopRise: 0.03,
   dorsiCap: 0, dorsiModes: 7, dorsiSw: 1, dorsiSlope: 4, dorsiReach: 0, // (dorsiReach 1: in a swing never above the swing foot's touchdown reach height; (dorsiSlope: deg, only feet on ground rising forward by more than this; dorsiModes: bitmask of the modes it acts in, 1 << mode: STAND 1, SHIFT 2, SWING 4; dorsiSw: in a swing only up to this phase)
   closeEarly: 0.03, closeOff: 0, // (round 8, level ground only: push 30 pass 70 -> 80, push 75 7 -> 18; on slopes it cost slope-up pass) closeOff: closeOff: s off the ground (0 = off)
   // planner capturability test: longest step sequence (0 = off); see planner.ts and BalanceBDebug.notCapturable
@@ -438,6 +444,8 @@ export interface BalanceBDebug {
   readonly heel: Float64Array;
   /** splitGain: [commanded share L, R (NaN outside double support), leg length offset L, R (m)]. */
   readonly split: Float64Array;
+  /** hopThrust: commanded vertical and horizontal thrust (N) this frame (0 outside the thrust window). */
+  readonly hop: Float64Array;
   /** Capture point (x, z), its reference (x, z) and the heading (rad). */
   readonly xiDbg: Float64Array;
   recoverySteps: number;
@@ -625,6 +633,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     xi, xiP, xiRef, copDes, swingRef, swingTarget, pelvisCmd, copEst, copI, ffJoint: tq.joint, swingIk: new Float64Array(4),
     extForce, extConf: 0, ffHoriz, descGoal: new Float64Array(2), descState: new Float64Array(2), heel: new Float64Array(4), xiDbg: new Float64Array(5),
     split: new Float64Array(4),
+    hop: new Float64Array(2),
   };
 
   const hfx = (): number => Math.sin(v.heading);
@@ -891,6 +900,12 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       v.crossFoot = lat < 0 ? 0 : 1;
     }
     return v.crossState === 1 ? v.crossFoot : -1;
+  }
+
+  /** hopThrust: the push-off thrust window of the first short swing (its foot still touching). */
+  function hopActive(): boolean {
+    const T = BALANCE_B_TUNING;
+    return T.hopThrust > 0 && v.mode === MODE_SWING && !v.air && v.swingT < T.hopT && touching[v.swingSide] === 1 && firstShort();
   }
 
   /** The first short step applies (see BALANCE_B_TUNING.firstDur). */
@@ -2131,8 +2146,10 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   function feedForward(ctx: BehaviourContext): void {
     tq.clear();
     splitOn = false; debug.split[0] = NaN; debug.split[1] = NaN;
+    debug.hop[0] = 0; debug.hop[1] = 0;
     const ff = params.feedForward * (0.5 + 0.5 * v.weakness);
     const h = Math.max(0.3, com[1]! - v.groundY);
+    const hop = hopActive();
     // stance feet and their weights
     let a = -1, b = -1;
     for (let k = 0; k < 2; k++) {
@@ -2190,7 +2207,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       for (let i = 0; i < 2; i++) {
         const k = i === 0 ? a : b;
         if (k < 0) continue;
-        const w = i === 0 ? 1 - wb : wb;
+        const w = (i === 0 ? 1 - wb : wb) * (hop ? BALANCE_B_TUNING.hopIn : 1);
         if (w < 1e-3) continue;
         const px = i === 0 ? v2[0]! : v2b[0]!, pz = i === 0 ? v2[1]! : v2b[1]!;
         // vertical: weight plus a height servo on the pelvis (the leg pose targets follow the actual length)
@@ -2228,7 +2245,19 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       (tq.gravityScale = ff, tq.addGravityS(kin, g.hipJoint));
       (tq.gravityScale = ff, tq.addGravityS(kin, g.kneeJoint));
       (tq.gravityScale = ff, tq.addGravityS(kin, g.ankleJoint));
-      const m = BALANCE_B_TUNING.swingEffMass * BALANCE_B_TUNING.swingMassFF * ff;
+      const m = hop ? 0 : BALANCE_B_TUNING.swingEffMass * BALANCE_B_TUNING.swingMassFF * ff;
+      if (hop) {
+        // the thrust: at the outer sole edge (away from the other foot), toward the COM
+        const r = rect[k]!, o = 1 - k;
+        let lx = r.fz, lz = -r.fx;
+        if (lx * (footPos[3 * k]! - footPos[3 * o]!) + lz * (footPos[3 * k + 2]! - footPos[3 * o + 2]!) < 0) { lx = -lx; lz = -lz; }
+        const e = Math.max(0, r.hx - BALANCE_B_TUNING.hopEdge);
+        const px = r.cx + lx * e, pz = r.cz + lz * e, py = com[1]! - h;
+        const fy = BALANCE_B_TUNING.hopThrust * M * G * ff;
+        const fx = fy * (com[0]! - px) / h, fz = fy * (com[2]! - pz) / h;
+        (tq.arg[0] = px, tq.arg[1] = py, tq.arg[2] = pz, tq.arg[3] = fx, tq.arg[4] = fy, tq.arg[5] = fz, tq.addForceArg(kin, stanceChain[k]!, -1));
+        debug.hop[0] = fy; debug.hop[1] = Math.sqrt(fx * fx + fz * fz);
+      }
       if (m > 0) (tq.arg[0] = footPos[3 * k]!, tq.arg[1] = footPos[3 * k + 1]!, tq.arg[2] = footPos[3 * k + 2]!, tq.arg[3] = m * swingAcc[0]!, tq.arg[4] = m * swingAcc[1]!, tq.arg[5] = m * swingAcc[2]!, tq.addForceArg(kin, swingChain[k]!, 1));
     }
     // limits: a fraction of each joint's peak torque (strength and the layers below included)
@@ -2689,6 +2718,17 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
           stanceSolve(k, pelvisCmd, Qs, ctx.dt, out.pose);
         }
         if (stance[k] !== 1 || contact[k] !== 1) { hrTh[k] = 0; hrW[k] = 0; }
+      } else if (BALANCE_B_TUNING.hopPose > 0 && hopActive()) {
+        // hopThrust: the pushing leg holds its sole and straightens (the swing rise starts after the thrust)
+        hrTh[k] = 0; hrW[k] = 0;
+        solePt[0] = footPos[3 * k]!; solePt[1] = footPos[3 * k + 1]!; solePt[2] = footPos[3 * k + 2]!;
+        if (contact[k] === 1) { nrm[0] = sNrm[3 * k]!; nrm[1] = sNrm[3 * k + 1]!; nrm[2] = sNrm[3 * k + 2]!; }
+        else { nrm[0] = 0; nrm[1] = 1; nrm[2] = 0; }
+        fwd[0] = Math.sin(plantedYaw[k]!); fwd[1] = 0; fwd[2] = Math.cos(plantedYaw[k]!);
+        footRotation(nrm, 0, fwd, 0, mat, footQ, 0);
+        kneeDir[0] = fwd[0]!; kneeDir[1] = 0; kneeDir[2] = fwd[2]!;
+        pVirt[0] = P[0]!; pVirt[1] = P[1]! + BALANCE_B_TUNING.hopRise; pVirt[2] = P[2]!;
+        ik[k]!.solve(pVirt, 0, Qdes, 0, solePt, 0, footQ, 0, kneeDir, 0, out.pose);
       } else {
         hrTh[k] = 0; hrW[k] = 0;
         const total = v.swingDur + v.swingHold;
