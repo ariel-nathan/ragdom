@@ -154,7 +154,8 @@ failed and removed (an `error` event carries the message); others carry on.
    tone ramps out.
    Its limit is on what the release adds: a hand at most 0.5 m/s (relative to the
    chest) when the release starts stays ≤ 2.5 m/s; a hand already moving faster
-   (the reach still under way) must not be sped up, peak ≤ start speed + 0.5 m/s
+   (the reach still under way) must not be sped up, peak ≤ start speed + 0.5 m/s,
+   the start being when the release's own commands begin to act
    (`tests/integration/behaviours/reachTable.real.test.ts`, checkRelease).
 6. **Assists sparingly.** `ctx.out.assists.addForce(part, f, point?)` /
    `addTorque` are recorded, non-physical help (scaled by layer weight). Use

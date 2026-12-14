@@ -39,7 +39,8 @@ function silentMisses(rows: readonly ReachRow[]): ReachRow[] {
  * MOVING_AT_START (relative to the chest) when the release is asked for must stay ≤ 2.5 m/s during it; a hand
  * already moving faster (the reach itself still under way, e.g. a hand slipping off its target as it reports
  * 'unreachable') must not be sped up: its peak stays ≤ its speed at the start + MOVING_AT_START. Those rows are
- * listed as moving at release. Joints stay within the reach bounds (elbow 700°/s, shoulder 500°/s) either way.
+ * listed as moving at release. 'At the start' is when the release's own commands start acting (the update that
+ * takes the request still outputs the reach's, which it eases from). Joints stay within the reach bounds (elbow 700°/s, shoulder 500°/s) either way.
  */
 const MOVING_AT_START = 0.5;
 function checkRelease(rows: readonly ReachRow[], label: string): void {

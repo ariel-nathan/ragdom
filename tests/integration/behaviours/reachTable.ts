@@ -111,7 +111,8 @@ export interface ReachRow {
   /** With releaseSeconds: after the reach, params.release; peak hand speed relative to the chest (m/s, either hand) and joint speeds (°/s)
    *  while the arm is let go, and the seconds until armReach finished (NaN = not within releaseSeconds). */
   relHandSpeed: number; relShoulder: number; relElbow: number; relTime: number;
-  /** Hand speed relative to the chest (m/s, either hand) at the step the release was asked for. */
+  /** Hand speed relative to the chest (m/s, either hand) when the release starts acting: after the update that
+   *  takes the request (it still outputs the reach's commands, the frame the release eases from). */
   relStartSpeed: number;
 }
 
@@ -263,7 +264,9 @@ export async function runReachTable(opts: {
           if (k === steps) r.handle!.setParams?.({ release: true } as never);
           const row = r.row, st = r.ch.sensors.states, rg = r.ch.rig;
           const c = 13 * chestIdx; // relative to the chest (the 'ground' bodies are falling)
-          if (k === steps) for (const p of [handL, handR]) row.relStartSpeed = Math.max(row.relStartSpeed, Math.hypot(st[13 * p + 7]! - st[c + 7]!, st[13 * p + 8]! - st[c + 8]!, st[13 * p + 9]! - st[c + 9]!));
+          // the release starts in the next update, which still outputs the reach's commands (they are what it
+          // eases from): its first own commands act from the step after, so the speed at the start is taken here
+          if (k === steps + 1) for (const p of [handL, handR]) row.relStartSpeed = Math.max(row.relStartSpeed, Math.hypot(st[13 * p + 7]! - st[c + 7]!, st[13 * p + 8]! - st[c + 8]!, st[13 * p + 9]! - st[c + 9]!));
           for (const p of [handL, handR]) row.relHandSpeed = Math.max(row.relHandSpeed, Math.hypot(st[13 * p + 7]! - st[c + 7]!, st[13 * p + 8]! - st[c + 8]!, st[13 * p + 9]! - st[c + 9]!));
           row.relShoulder = Math.max(row.relShoulder, jointSpeed(r.ch, rg.jointIndex('shoulder_l')), jointSpeed(r.ch, rg.jointIndex('shoulder_r')));
           row.relElbow = Math.max(row.relElbow, jointSpeed(r.ch, rg.jointIndex('elbow_l')), jointSpeed(r.ch, rg.jointIndex('elbow_r')));
