@@ -17,7 +17,7 @@ import { holdSpawnPose, spawnOnTerrain } from '../../../src/harness/scenarios/te
 import { runScenario, type AfterStepScenario } from '../../../src/harness/runner.js';
 import type { ScenarioContext } from '../../../src/harness/types.js';
 import { PHASE3_SCENARIOS } from '../../../src/harness/scenarios/phase3/index.js';
-import { measurePose } from '../../../src/behaviours/library/falls/fall.js';
+import { measureJoint, measurePose } from '../../../src/behaviours/library/falls/fall.js';
 import { easeModes, easePose } from '../../../src/behaviours/library/falls/ease.js';
 
 describe('bodyFall entry points (real world)', () => {
@@ -202,5 +202,41 @@ describe('bodyFall entry points (real world)', () => {
     expect(on.joints, on.joints.join(',')).toEqual([]);
     expect(on.restPhase).toBe(true);
     expect(on.endSpeed).toBeLessThan(0.1); // the phase 3 residual-motion limit (max part speed over the last 1 s)
+  }, 120_000);
+
+  it('rest unload: a body left seated and propped on locked straight arms lets the prop go and lies down, at rest in time', async () => {
+    // phase 3 slope-up-backward seed 2: without restUnload it ends seated, both elbows straight carrying ~80-100 N each
+    const base = PHASE3_SCENARIOS.find((s) => s.name === 'p3-slope-up-backward@protective') as AfterStepScenario;
+    const run = async (fall: string): Promise<{ load: number; elbowMin: number; chestY: number; endSpeed: number; unloads: number }> => {
+      process.env.P3_FALL = fall;
+      let step = 0, load = 0, elbowMin = 0, chestY = 0, endSpeed = 0, unloads = 0;
+      const N = Math.round(base.duration * 60), q = new Float64Array(4);
+      try {
+        const sc: AfterStepScenario = { ...base, onAfterStep(ctx: ScenarioContext) {
+          base.onAfterStep?.(ctx); step++;
+          const c = ctx.character, rig = c.rig, st = c.sensors.states, f = c.sensors.partForce!;
+          for (const e of c.behaviours.events) if (e.type === 'restUnload' && (e.data as { phase?: string } | undefined)?.phase === 'start') unloads++;
+          if (step > N - 60) endSpeed = Math.max(endSpeed, c.sensors.maxPartSpeed);
+          if (step !== N) return;
+          elbowMin = Infinity;
+          for (const sd of ['l', 'r']) {
+            load = Math.max(load, f[rig.partIndex('hand_' + sd)]! + f[rig.partIndex('forearm_' + sd)]!);
+            measureJoint(rig, st, rig.jointIndex('elbow_' + sd), q, 0);
+            elbowMin = Math.min(elbowMin, (2 * Math.atan2(Math.hypot(q[0]!, q[1]!, q[2]!), Math.abs(q[3]!)) * 180) / Math.PI);
+          }
+          chestY = st[rig.partIndex('spine_upper') * 13 + 1]!;
+        } };
+        await runScenario(sc, (s) => createWorld({ seed: s }), { seeds: [2] });
+      } finally { delete process.env.P3_FALL; }
+      return { load, elbowMin, chestY, endSpeed, unloads };
+    };
+    const off = await run('{}'), on = await run('{"restUnload":true}');
+    expect(off.unloads).toBe(0);
+    expect(off.load).toBeGreaterThan(60);
+    expect(off.elbowMin).toBeLessThan(10);
+    expect(on.unloads).toBe(2);
+    expect(on.load).toBeLessThan(20);
+    expect(on.chestY).toBeLessThan(off.chestY - 0.15); // lying back, not sitting up
+    expect(on.endSpeed).toBeLessThan(0.1);
   }, 120_000);
 });
