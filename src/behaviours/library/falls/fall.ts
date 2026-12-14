@@ -19,6 +19,9 @@
  *             restDamping.
  *  4 REST     after the blend, once the sensors report restDwell s at rest: `atRest` is emitted (once) with the
  *             `describeRest` description; the layer keeps holding the relaxed pose and runs until stopped (a get-up takes over).
+ *             restEase > 0 (off by default): after the hold blend the hold eases over restEaseTime to the same pose with
+ *             every joint restEase deg off its limits (ease.ts; those joints at restEaseTone), then the measured pose is
+ *             held again once still. Impaired joints stay passive (the capability blend pulls their target to the measured pose).
  * Consciousness c: every tone is passive + c·(active − passive) and the pose weight is scaled by c. Injured limbs: passive
  * tone and pose weight 0. koRelease (on by default): at consciousness 0 the layer lets go entirely, a plain ragdoll from that
  * step (any staged descent abandoned, its wait included; passive tone; a constant command so a body at rest can sleep; no extra
@@ -39,6 +42,7 @@ import { describeRest } from './rest.js';
 import { ArmSolver, ARM_DOFS } from '../../ik/armSolver.js';
 import type { QueryHit } from '../../../backend/types.js';
 import { hypot2 } from '../../../core/math.js';
+import { easeModes, easePose } from './ease.js';
 
 const DEG = Math.PI / 180;
 const STRIDE = 13;
@@ -62,7 +66,7 @@ export interface FallParams {
   braceTone: number; headTone: number; trunkTone: number; legTone: number;
   yieldTone: number; yieldDamping: number; trunkYieldTone: number; yieldTime: number;
   settleDelay: number; settleSpeed: number; settleTimeout: number; relaxTime: number;
-  restTone: number; restNeckTone: number; restDamping: number; restDwell: number; lowerTime: number; holdSpeed: number; holdBlend: number; fallSubsteps: number;
+  restTone: number; restNeckTone: number; restDamping: number; restDwell: number; lowerTime: number; holdSpeed: number; holdBlend: number; restEase: number; restEaseTime: number; restEaseTone: number; fallSubsteps: number;
   stallHeadN: number; stallTime: number;
   reach: number; reachDrop: number; reachLateral: number; reachLead: number; reachMinElbow: number; reachIterations: number;
   impactBraceTone: number; impactBraceTime: number; yieldRamp: number;
@@ -123,6 +127,14 @@ export class BodyFall {
   /** koRelease: 1 while knocked out (consciousness 0), and the pose held as the constant target from the knockout on. */
   private ko = 0;
   private readonly koPose: Float32Array;
+  /** restEase: per-joint ease mode (ease.ts), the ease target (4 floats per joint), the state (0 none, 1 easing from the
+   *  hold to the ease target, 2 blending from the ease target to the re-measured hold), its start time and the still time. */
+  private readonly easeMode: Int8Array;
+  private readonly easeP: Float32Array;
+  private readonly easeJ: Uint8Array;
+  private easeSt = 0;
+  private easeT0 = 0;
+  private easeLow = 0;
   /** start=descend: the measured pose at the start, blended toward the descent pose (4 floats per joint). */
   private readonly startPose: Float32Array;
   private readonly feet: Int32Array;
@@ -206,6 +218,9 @@ export class BodyFall {
     this.J = J;
     this.hold = new Float32Array(J * 4);
     this.koPose = new Float32Array(J * 4);
+    this.easeMode = easeModes(rig);
+    this.easeP = new Float32Array(J * 4);
+    this.easeJ = new Uint8Array(J);
     this.startPose = new Float32Array(J * 4);
     this.jointCapOverride = new Float32Array(J).fill(-1);
     this.capB = new Float64Array(J);
@@ -279,6 +294,7 @@ export class BodyFall {
     this.dropK = 0;
     this.yieldF.fill(0); this.armYield = 0; this.yieldArm = -1;
     this.ko = 0;
+    this.easeSt = 0;
     this.lowered = 0; this.rollLow = 0; this.rollDone = 0; this.assistOn = 0;
     this.stallT = 0;
     this.stallAt = -1;
@@ -555,6 +571,22 @@ export class BodyFall {
           phase = PHASE_REST;
           measurePose(this.rig, s.states, this.hold);
           this.holdT0 = t;
+        }
+      }
+      // rest ease (restEase, passive straightening): after the hold blend, the hold eases over restEaseTime to the same pose
+      // with every joint off its limits by restEase (ease.ts); once the body is still again the measured pose is the hold
+      // again, blended in over holdBlend (no PD error left pushing a limb that could not get there)
+      if (phase === PHASE_REST && p.restEase > 0 && this.ko === 0) {
+        if (this.easeSt === 0 && t - this.holdT0 >= p.holdBlend) {
+          easePose(this.rig, this.easeMode, p.restEase * DEG, this.hold, this.easeP, this.easeJ);
+          this.easeSt = 1; this.easeT0 = t; this.easeLow = 0;
+        } else if (this.easeSt === 1 && t - this.easeT0 >= p.restEaseTime) {
+          this.easeLow = s.maxPartSpeed < p.holdSpeed ? this.easeLow + dt : 0;
+          if (this.easeLow >= 0.2) {
+            this.hold.set(this.easeP);
+            measurePose(this.rig, s.states, this.easeP);
+            this.easeSt = 2; this.easeT0 = t;
+          }
         }
       }
       if (phase === PHASE_REST && S[5] !== 1 && s.restTime >= p.restDwell) {
@@ -992,6 +1024,12 @@ export class BodyFall {
     // rest hold blend (the same for every joint)
     let uHold = 1;
     if (phase === PHASE_REST && p.holdBlend > 0) { const x = (ctx.elapsed - this.holdT0) / p.holdBlend, q = x <= 0 ? 0 : x >= 1 ? 1 : x; uHold = q * q * q * (10 - 15 * q + 6 * q * q); }
+    // rest ease blend: hold → ease target over restEaseTime (state 1), over holdBlend (state 2: ease target → re-measured hold)
+    let uE = 0;
+    if (phase === PHASE_REST && this.easeSt > 0) {
+      const T = this.easeSt === 1 ? p.restEaseTime : p.holdBlend;
+      const x = T > 0 ? (ctx.elapsed - this.easeT0) / T : 1, q = x <= 0 ? 0 : x >= 1 ? 1 : x; uE = q * q * q * (10 - 15 * q + 6 * q * q);
+    }
     const rest = phase >= PHASE_SETTLE ? this.rest[this.S[6]!]! : this.rest[0]!;
     const impact = phase >= PHASE_IMPACT;
     const descending = (p.start === 'descend' && !impact) || this.dc > 0;
@@ -1033,10 +1071,19 @@ export class BodyFall {
         // limbs were resting against and sets them moving again: ~0.15 m/s for 0.2 s, push100 v10 notes)
         const o = 4 * j, H = this.hold;
         const u = uHold;
-        const d = out.pose[o]! * H[o]! + out.pose[o + 1]! * H[o + 1]! + out.pose[o + 2]! * H[o + 2]! + out.pose[o + 3]! * H[o + 3]!;
+        let h0 = H[o]!, h1 = H[o + 1]!, h2 = H[o + 2]!, h3 = H[o + 3]!;
+        if (uE > 0) {
+          // the hold eased toward easeP (normalised blend on the near hemisphere)
+          const E = this.easeP;
+          const de = h0 * E[o]! + h1 * E[o + 1]! + h2 * E[o + 2]! + h3 * E[o + 3]!, se = de < 0 ? -1 : 1;
+          h0 += (se * E[o]! - h0) * uE; h1 += (se * E[o + 1]! - h1) * uE; h2 += (se * E[o + 2]! - h2) * uE; h3 += (se * E[o + 3]! - h3) * uE;
+          const lh = Math.sqrt(h0 * h0 + h1 * h1 + h2 * h2 + h3 * h3) || 1;
+          h0 /= lh; h1 /= lh; h2 /= lh; h3 /= lh;
+        }
+        const d = out.pose[o]! * h0 + out.pose[o + 1]! * h1 + out.pose[o + 2]! * h2 + out.pose[o + 3]! * h3;
         const sg = d < 0 ? -1 : 1;
-        let x = out.pose[o]! + (sg * H[o]! - out.pose[o]!) * u, y = out.pose[o + 1]! + (sg * H[o + 1]! - out.pose[o + 1]!) * u;
-        let z = out.pose[o + 2]! + (sg * H[o + 2]! - out.pose[o + 2]!) * u, w4 = out.pose[o + 3]! + (sg * H[o + 3]! - out.pose[o + 3]!) * u;
+        let x = out.pose[o]! + (sg * h0 - out.pose[o]!) * u, y = out.pose[o + 1]! + (sg * h1 - out.pose[o + 1]!) * u;
+        let z = out.pose[o + 2]! + (sg * h2 - out.pose[o + 2]!) * u, w4 = out.pose[o + 3]! + (sg * h3 - out.pose[o + 3]!) * u;
         const l = Math.sqrt(x * x + y * y + z * z + w4 * w4) || 1;
         x /= l; y /= l; z /= l; w4 /= l;
         out.pose[o] = x; out.pose[o + 1] = y; out.pose[o + 2] = z; out.pose[o + 3] = w4;
@@ -1111,6 +1158,9 @@ export class BodyFall {
         tone = tone + (rt - tone) * r;
         zeta = zeta + (p.restDamping - zeta) * r;
       }
+      // rest ease: the joints eased off a limit get restEaseTone from the ease on (a limb left strained under load would fold
+      // back at restTone)
+      if (this.easeSt > 0 && phase === PHASE_REST && this.easeJ[j] === 1 && p.restEaseTone > tone) tone = p.restEaseTone;
       const passive = p.passiveTone;
       // consciousness and strength both scale the active part of the tone; at consciousness 0 nothing is stiffened (a loose
       // neck from a knockout stays loose)
