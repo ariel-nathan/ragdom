@@ -16,6 +16,7 @@
     "phase2:compare": "tsx scripts/phase2-compare.ts",
     "phase2:decide": "tsx scripts/phase2-decide.ts",
     "phase3:report": "tsx scripts/phase3-report.ts",
+    "phase5:report": "tsx scripts/phase5-report.ts",
     "phase4:report": "tsx scripts/phase4-report.ts",
     "locomotion:report": "tsx scripts/locomotion-report.ts"
   },
