@@ -45,7 +45,9 @@
  *   pelvisDown = pelvis in world contact or its lowest point < PART_NEAR_GROUND
  *
  *  1. lying (prone / supine / side_l / side_r):
- *       touching && |u| < 0.5 && hP < 0.2·S && hC < 0.25·S.
+ *       touching && |u| < 0.5 && hP < 0.2·S && hC < 0.25·S. While the head and a foot both touch the
+ *       world, u is taken relative to the incline from the feet to the head (if within
+ *       LYING_MAX_INCLINE of horizontal): a body lying along stairs or a slope.
  *       The chest axis pointing most toward the ground picks the class:
  *       forward -> prone, backward -> supine, left -> side_l, right -> side_r
  *       (scores −cf, +cf, −cl, +cl; the current lying class gets a +0.15 bonus).
@@ -79,6 +81,9 @@ import {
   closestPointOnPolygonBoundaryArr,
 } from '../core/math.js';
 import { SHAPE_BOX, SHAPE_CAPSULE, SHAPE_SPHERE, inertiaDiag, shapeParams, soleParams } from './shapes.js';
+
+/** Hoisted config constant (a namespace access in the step path can allocate under some transforms). */
+const LYING_MAX_INCLINE = C.LYING_MAX_INCLINE;
 
 /** Maximum support polygon vertices (hull of both feet's support points). */
 export const MAX_SUPPORT_VERTICES = 32;
@@ -1245,8 +1250,26 @@ export const createSensorSystem: (rig: RigInfo) => CompleteSensorSystem = (rig: 
     computeLowest(pl);
     const pelvisDown = pc[pl] === 1 || st[po + 1]! - low[pl]! - predGround[2]! < C.PART_NEAR_GROUND;
 
+    // Uprightness against the incline the body spans, while the head and a foot touch the world.
+    let uL = u;
+    const hd = rig.head, fl = rig.footL, fr = rig.footR;
+    if (hd >= 0 && pc[hd] === 1 && (pc[fl] === 1 || pc[fr] === 1)) {
+      const nF = (pc[fl] === 1 ? 1 : 0) + (pc[fr] === 1 ? 1 : 0);
+      const ho = hd * STATE_STRIDE;
+      let fx = 0, fy = 0, fz = 0;
+      for (let s = 0; s < 2; s++) {
+        const p = s === 0 ? fl : fr;
+        if (pc[p] !== 1) continue;
+        const o = p * STATE_STRIDE;
+        fx += st[o]! / nF;
+        fy += st[o + 1]! / nF;
+        fz += st[o + 2]! / nF;
+      }
+      const incline = Math.atan2(st[ho + 1]! - fy, Math.hypot(st[ho]! - fx, st[ho + 2]! - fz)); // feet -> head elevation
+      if (Math.abs(incline) <= LYING_MAX_INCLINE) uL = Math.sin(Math.asin(u > 1 ? 1 : u < -1 ? -1 : u) - incline);
+    }
     let cand: Posture = 'other';
-    if (!airborne && Math.abs(u) < C.LYING_MAX_UPRIGHTNESS && hP < C.LYING_MAX_PELVIS_HEIGHT * stature && hC < C.LYING_MAX_COM_HEIGHT * stature) {
+    if (!airborne && Math.abs(uL) < C.LYING_MAX_UPRIGHTNESS && hP < C.LYING_MAX_PELVIS_HEIGHT * stature && hC < C.LYING_MAX_COM_HEIGHT * stature) {
       const cur = frame.posture;
       let best = -Infinity;
       for (let i = 0; i < 4; i++) {
