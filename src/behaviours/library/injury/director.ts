@@ -63,8 +63,8 @@ export interface InjuryDirectorOptions {
    *  other hand tries if it can). Default 3. */
   readonly reachTimeout?: number;
   /** Spare an injured leg through the balance layer's favourLeft / favourRight: favour = min(favourMax, favourGain ×
-   *  lost capability) per leg (default true, 0.6, 0.9: a 10 N·s thigh bullet (capability 0.67) → 0.3; ≥ 0.67 lost → 0.6,
-   *  the balance owner's tested maximum). */
+   *  lost capability) per leg (default true, 0.6, 1.5: a 10 N·s thigh bullet (capability 0.67) → 0.5, a visible limp;
+   *  ≥ 0.4 lost → 0.6, the balance owner's tested maximum). */
   readonly legFavour?: boolean;
   readonly favourMax?: number;
   readonly favourGain?: number;
@@ -116,7 +116,7 @@ export class InjuryDirector {
     this.opts = {
       reach: options.reach ?? true, reachDelay: options.reachDelay ?? 0.3, reachMinSeverity: options.reachMinSeverity ?? 0.1,
       reachTimeout: options.reachTimeout ?? 3, guard: options.guard ?? true,
-      legFavour: options.legFavour ?? true, favourMax: options.favourMax ?? 0.6, favourGain: options.favourGain ?? 0.9,
+      legFavour: options.legFavour ?? true, favourMax: options.favourMax ?? 0.6, favourGain: options.favourGain ?? 1.5,
       limpWhenUnconscious: options.limpWhenUnconscious ?? true, sinkCrouch: options.sinkCrouch ?? true,
       baseKneeBend: options.baseKneeBend ?? 8, sinkKneeBend: options.sinkKneeBend ?? 30, balanceId: options.balanceId ?? 'bodyBalanceB',
     };
@@ -385,7 +385,18 @@ export class InjuryDirector {
     if (!this.opts.legFavour) return;
     const m = this.model, on = m.stage < STAGE_UNCONSCIOUS;
     const f = (cap: number): number => (on ? Math.round(20 * Math.min(this.opts.favourMax, this.opts.favourGain * (1 - cap))) / 20 : 0);
-    const fl = f(m.limb[2]!), fr = f(m.limb[3]!);
+    let fl = f(m.limb[2]!), fr = f(m.limb[3]!);
+    // a wound below the knee that a hand will go to: no favour on that leg. The reach bends the body over it (armReach's
+    // leg assist); with the weight shifted off it too the stance is lost (measured: 15 N·s shin hit, favour 0.6:
+    // notCapturable 10/10; without favour 10/10 stand, see p4-zone-shin-front).
+    if (this.opts.reach) {
+      const ws = m.wounds;
+      for (let i = 0; i < ws.length; i++) {
+        const w = ws[i]!;
+        if (!(w.zone === 'knee' || w.zone === 'shin' || w.zone === 'foot') || w.severity < this.opts.reachMinSeverity || this.unreachable.has(w.id)) continue;
+        if (w.side > 0) fl = 0; else if (w.side < 0) fr = 0;
+      }
+    }
     if (fl === this.favourCmdL && fr === this.favourCmdR) return;
     const bal = this.character.behaviours.layers.find((l) => l.behaviour === this.opts.balanceId && l.status === 'running');
     if (!bal?.setParams) return;

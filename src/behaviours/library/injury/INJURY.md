@@ -32,7 +32,7 @@ forgotten), `setFrozen(true)` (no bleeding, no recovery), `snapshot()` / `Injury
 `dispose()`.
 
 Director options (defaults): `reach` true, `reachDelay` 0.3 s, `reachMinSeverity` 0.1, `reachTimeout` 3 s, `guard`
-true, `legFavour` true (`favourMax` 0.6, `favourGain` 0.9), `limpWhenUnconscious` true, `sinkCrouch` true (`baseKneeBend` 8°, `sinkKneeBend` 30°), `reachParams`,
+true, `legFavour` true (`favourMax` 0.6, `favourGain` 1.5), `limpWhenUnconscious` true, `sinkCrouch` true (`baseKneeBend` 8°, `sinkKneeBend` 30°), `reachParams`,
 `reactionParams`, `conditionParams`, `onEvent`.
 
 ## Wound record
@@ -109,7 +109,7 @@ are the times the phase 4 judge checks.
 
 Reaction look (`reactionParams`, layer `hitReaction`): `latency` 0.04 s, `rise` 0.15 s, `hold` 0.2 s, `release`
 0.8 s, `gain` 1, `legLatency` 0.12 s, `guard` 1 and `guardRate` 0.6 (sustained hunch / arm held in).
-Limp: director options `legFavour` (true), `favourMax` 0.6, `favourGain` 0.9 → bodyBalanceB `favourLeft` /
+Limp: director options `legFavour` (true), `favourMax` 0.6, `favourGain` 1.5 → bodyBalanceB `favourLeft` /
 `favourRight` = min(favourMax, favourGain × lost capability of that leg), set on change (the balance glides to it
 at 0.5 / s, so it comes in over ~1 s). Condition (`conditionParams`, layer `injuryCondition`):
 `buckleTau` 0.3 s, `buckleDepth` 0.95, `trunkTau` 0.15 s, `neckTau` 0.4 s.

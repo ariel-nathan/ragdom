@@ -161,10 +161,14 @@ function reactionChecks(rec: Recording, spec: Phase4Spec): Check[] {
       let last = H;
       for (const e of rec.events) if (e.type === 'footDown' && e.step > last) last = e.step;
       const from = Math.max(H, last) + stepOf(REACT.settleAfter);
-      let s = 0, k = 0;
-      for (let i = from; i < n; i++) if (cL[i]! > 0 && cR[i]! > 0) { s += lL[i]!; k++; }
+      // judged over the last settleMinTime s of it: the share glides there (0.5 / s, and slower off a foot a step landed on)
+      let k = 0;
+      for (let i = from; i < n; i++) if (cL[i]! > 0 && cR[i]! > 0) k++;
       out.push(info('leg wound: settled standing frames', k));
-      if (k >= stepOf(REACT.settleMinTime)) out.push(expectAtMost('leg wound: struck foot load share (settled standing)', s / k, REACT.legLoadMax, ''));
+      const want = stepOf(REACT.settleMinTime);
+      let s = 0, m = 0;
+      for (let i = n - 1; i >= from && m < want; i--) if (cL[i]! > 0 && cR[i]! > 0) { s += lL[i]!; m++; }
+      if (k >= want) out.push(expectAtMost('leg wound: struck foot load share (settled standing, its last second)', s / m, REACT.legLoadMax, ''));
       else out.push(info('leg wound: not settled long enough to judge the load share (frames)', k));
     }
   }

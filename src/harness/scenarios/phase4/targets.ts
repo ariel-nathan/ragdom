@@ -83,11 +83,14 @@ export const REACT = {
   /** Share of frames after reaching (while standing) with the hand on the wound. */
   holdShare: 0.8,
   /** Leg wound: mean load share of the struck foot in settled standing (both feet down, settleAfter s after the hit and
-   *  after the last landing, judged when there are settleMinTime s of it). Natural left share 0.455 (balance owner);
-   *  with favourLeft 0.3 (a 10 N·s thigh bullet) the reference is 0.455 − 0.075 = 0.38. */
+   *  after the last landing; the mean of its last settleMinTime s). Natural left share 0.455 (balance owner); with
+   *  favourLeft 0.5 (a 10 N·s thigh bullet) the reference is about 0.5 − 0.125 = 0.375 (measured 0.36-0.38 settled). */
   legLoadMax: 0.42,
   settleAfter: 1,
-  settleMinTime: 0.5,
+  /** Thigh runs last this long after the hit (s): the balance's drift back off a spared foot a recovery step landed on
+   *  takes seconds (balance owner: share 0.58-0.59 still at the end of short runs). */
+  thighAfter: 8,
+  settleMinTime: 1,
   /** Peak part speed (m/s) outside the 0.2 s after a hit (sanity). */
   maxPartSpeed: 12,
   maxJointSeparation: 0.05,

@@ -231,7 +231,7 @@ export function buildPhase4Specs(): Phase4Spec[] {
     out.push({
       name: `p4-react-${p.label}-${from}-${J}`, kind: 'react', label: p.label,
       description: `${J} N·s ${p.kind} on ${p.part} from the ${from}${torso ? ` (${TORSO_OFFSET * 100} cm off centre)` : ''} at ${HIT_TIME} s: reaction direction and signature, hand to wound, leg load, events.`,
-      duration: HIT_TIME + REACT.after,
+      duration: HIT_TIME + (p.label === 'thigh' ? REACT.thighAfter : REACT.after),
       hits: [{ t: HIT_TIME, part: p.part, from, impulse: J, kind: p.kind, ...(torso ? { offset: TORSO_OFFSET } : {}) }],
     });
   }
