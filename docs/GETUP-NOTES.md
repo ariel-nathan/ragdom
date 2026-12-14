@@ -1,211 +1,178 @@
-# Get-up after a fall (phase 5, in development)
+# Get-up after a fall (phase 5): animation-driven
 
-These are notes from the phase 5 get-up work. The module is `src/behaviours/library/getup/`. The harness is
-`src/harness/scenarios/phase5/`, run with `npm run -s phase5:report -- --name <x> --jobs 8`.
+The module is `src/behaviours/library/getup/`. The harness is `src/harness/scenarios/phase5/`, run with
+`npm run -s phase5:report -- --name <x> --jobs 6` (`SINEW_SPINE=4` for the 21-part body).
 
-**Status in one line:** the body does not stand up from a real fall yet (0 of 120 get-up runs). What does work:
-- the resting pose is classified;
-- the body refuses to get up when it should;
-- a knocked-out body tries again once it wakes;
-- a shove interrupts the get-up and bodyFall takes over;
-- from prone, the body gets onto hands and knees, sits back, and sometimes reaches an upright kneel and a half-kneel.
+**Status in one line:** a fallen body that has come to rest gets up in every judged run on both bodies (160/160 get-up
+runs, 250/250 runs in all, 10 seeds per scenario). It is played as animation: the body is posed (kinematic, still
+hittable), not pushed up by muscles. All numbers below were measured unless marked *inferred*.
 
-All numbers below were measured, unless they are marked *inferred*.
+## Design
 
-## What is there
+When the body is at rest after a fall:
+1. **Settle and condition.** `AnimatedGetUp` waits until the fastest part is under 0.2 m/s for 0.6 s, then 0.5 s more. It
+   refuses (stays down, `getUpRefused {reason}`) when the condition says unconscious (< 0.6), dying, bleeding out, too
+   weak (strength < 0.5), both legs disabled (capability < 0.35), or one leg disabled and no clip steps with the other.
+   A refused body is checked again every update, so a knocked-out body gets up once it wakes.
+2. **Classify and select.** The resting pose is classified (`classify.ts`, unchanged). `GetUpSelector.rank` scores
+   every clip (and mirror image) against the measured body: the yaw that aligns the clip's first frame with the body
+   (twist of q_measured * q_clip^-1), root position error, joint error, a penalty for another pose class, for a clip
+   stepping with a disabled leg (5) and for one needing a disabled arm (0.5).
+3. **Swept-space check.** `sweepClip` samples the placed clip every 0.1 s and sphere-casts each part from the pelvis and
+   from its previous sample against world and prop bodies (not characters). Hits on walkable ground (normal y >= 0.6)
+   are ignored; the cast ends are kept above the ground under them, so a slope does not block. The best unblocked of the
+   4 best candidates plays; if all are blocked, `getUpBlocked {clip, part, clipTime}` and a retry after 1 s.
+4. **Play.** `GetUpPlayer` (a `KinematicClipProvider`) is played by `AnimatedLocomotion.playClip`, the same kinematic
+   switch and take-over the animated walk uses (one mechanism; see below). Per step:
+   - clip time, with a rate ramp from 0.25 to 1 over the blend;
+   - the root: yaw * tilt(lying share) * clip rotation, placed on the ground plane measured by a ray under the pelvis
+     (on a slope the lying phases follow the slope; the upright phases stay vertical and each foot is moved by the leg IK
+     to the plane height under it);
+   - ground fit on the clip's flagged contacts; hands and feet locked where they touched down (ray-measured ground) and
+     held there by the arm solver and the leg IK; free hands and feet lifted clear of the plane by IK;
+   - **blend-in** over 0.9 s from the measured body: joints slerped from the measured pose, root slerped and lerped;
+     each hand follows a path from where it lay to the clip's hand, lifted over the ground on an arc (a trapped arm first
+     slides out to beside its shoulder), each foot likewise (leg IK); the per-part difference between the measured body
+     and its own measured pose put through FK (limp or pressed joints sit up to a few cm apart) is added back and faded
+     out; finally no part may go below the plane (the measured start penetration allowed, fading).
+5. **Interruption.** A hit above the take-over thresholds (impulse, contact speed; `AnimatedLocomotion`'s) hands the body
+   to physics with part velocities from the last two poses. Before the clip's `standTime` that is a fall (bodyFall,
+   `getUpInterrupted`), which comes to rest and is judged again, so the get-up runs again; after it, the balancer takes
+   it. Light hits (below the thresholds) only flinch through the additive layer.
+6. **Hand-over.** At the end of the clip: with a host `AnimatedLocomotion`, its return blend into the animated idle;
+   without, the private one switches to physics on `bodyBalanceB` (`getUpHandover {how}`).
 
-**Off by default.**
-- `bodyGetUp` is not in `LIBRARY`, and nothing in the existing code starts it.
-- No existing source file changed. The only edits outside the new files are `package.json` (the `phase5:report` script) and new tests.
-- With the get-up not requested, the simulation is therefore unchanged by construction. The phase 3, phase 4 and phase 2 B judges were re-run to confirm this (see the end of this file).
+The disabled-arm variant holds that arm in a guard pose and never locks it; the disabled-leg variant is the mirror clip
+whose stepping leg is the good one (the clips step with one leg, so the bad leg only kneels and follows). A credible
+one-legged clip with no step at all is not built; with both legs disabled it stays down.
 
-**API (`src/behaviours/library/getup/index.ts`).**
-- `startGetUp(character, params)` starts the layer at priority 46, just above the fall layer. It is idempotent.
-- The layer stays transparent while it waits. It stops the fall layer only when it starts acting (its `hostRelease`).
-- `GetUpHost` moves the body between the layers; call `host.update()` after every `world.step()`:
-  - on bodyFall's `atRest` it starts a get-up (option `auto`, default true);
-  - on `getUpHandover` it starts `bodyBalanceB {warmStart: true}`;
-  - on `getUpInterrupted` / `getUpFailed` it runs `startFall(c, {start: 'direct'})`, which leads to a new rest and a new attempt;
-  - on `balanceLost` after standing, it runs `startFall`.
-- The host's `condition()` callback passes consciousness, strength, limb capabilities and the dying flag to the get-up live (for example from the InjuryDirector).
+## Host interface
 
-**Events.**
-- `getUpStart {pose, plan, side, attempt}`
-- `getUp {stage, index, plan, attempt}`
-- `getUpStageFailed {stage, reason: timeout|down|planEnd}`
-- `getUpRefused {reason: dying|unconscious|weak|legDisabled|armDisabled}`
-- `getUpInterrupted {stage, accel}`
-- `getUpFailed {stage}`
-- `getUpHandover {time}`
+```ts
+import { AnimatedGetUp } from 'sinew/behaviours/library/getup';
+const gu = new AnimatedGetUp(world, character, {
+  anim: myAnimatedLocomotion,         // optional: end in its animated idle (else a private one, ending on bodyBalanceB)
+  clips: [myProneClip, mySupineClip], // optional: GetUpPoseSource[]; default the built-in procedural clips
+  mirror: true,                       // each clip also as its mirror image (default)
+  condition: () => ({ consciousness, strength, capLegL, capLegR, capArmL, capArmR, dying, bleeding }),
+  handleFalls: true,                  // without `anim`: start bodyFall on balanceLost after standing
+});
+// every step, after world.step():
+gu.update(); for (const e of gu.events) { /* getUpStart, getUp {stage}, getUpBlocked, getUpRefused, getUpInterrupted, getUpHandover, getUpFailed */ }
+gu.disable(); gu.enable(); gu.request(); gu.dispose();
+```
 
-**Sequence (`getup.ts`).**
-1. **Settle and capability check.** All parts must stay slower than 0.2 m/s for 0.6 s, followed by a 0.5 s delay. The body stays down if it is dying, consciousness < 0.6, strength < 0.5, or either leg or arm has capability < 0.6. While it is unable, the layer keeps waiting and re-checking, so a knocked-out body gets up once it wakes.
-2. **Classification (`classify.ts`)** of the measured body: prone, supine, side_l, side_r, seated, kneeling, allFours, standing or other. It uses:
-   - the upper spine's axes (relative to the part's rest rotation);
-   - the pelvis and chest heights;
-   - the per-part contact forces.
-3. **Plan by class (`plans.ts`)**, written for one side and mirrored for the other (`mirrorSpec`; LEFT = +X):
-   - prone → PRONE plan;
-   - supine → ROLL plan (twisted sit-up, turn, lie onto the left side, over onto the front), then PRONE;
-   - side → over onto the front, then PRONE;
-   - seated → turn, lie onto the side, over onto the front;
-   - allFours and kneeling start the PRONE plan at a later stage.
-4. **Each stage** has:
-   - a target pose, blended minimum-jerk from the measured pose;
-   - tone per region;
-   - optional planted-hand IK: the hands are held where they are on the floor, and let go after `plantTime`;
-   - optional COM feedback: the COM error against the mean of reference parts, along the heading and to the left, adds gain × error to the listed joint DOFs, clamped to ±40°;
-   - a completion test on the measured body, which must hold for 0.1 s and is checked from `minTime` on;
-   - a timeout (`maxTime`);
-   - a "went down" test: the chest below `fallY` for 0.3 s.
+**Off by default.** Nothing starts a get-up unless the host constructs an `AnimatedGetUp`. `AnimatedLocomotion` got a
+`'clip'` mode; without `playClip` no code path changed (the existing judges below are unchanged).
 
-   When a stage fails, the body relaxes (low tone, holding the measured pose), settles, is classified again and starts over (`retries`, default 1). After that it reports `getUpFailed`.
-5. **Hand-over** when the `standing` test holds: feet carry > 0.9 mg, pelvis > 0.8 m, trunk upright, COM inside the support with margin > 2 cm, horizontal COM speed < 0.3 m/s, no knee or hand load.
-6. **Interruption.** The horizontal COM velocity change over 0.1 s, divided by 0.1 s, above 15 m/s² ends the get-up. The get-up's own motion reached at most 11.4 m/s² on flat ground (8 seeds of push150/0). A 150 N·s shove gives about 20.
+**Supplying clips.** Implement `GetUpPoseSource` (contract in `clip.ts`): `sample(t, out)` fills joint deltas for every
+joint (spine-4 rig: leader joints carry the pair), the pelvis COM and rotation in a fixed clip frame (x left, z forward,
+y height above the clip ground), six contact flags (hands, knees, feet; 1 while bearing weight, on y = 0) and a stage
+index. Metadata: `startPose` (classify.ts class of the first frame), `stepLeg`, `supportArm`, `standTime`, `endsStanding`.
+The last frame should be a quiet stance. `KeyframeClip` plays dense baked frames (`BakedFrames`); `buildClip(rig, spec)`
+bakes key poses with IK (`ClipSpec` / `KeySpec` in `author.ts`); `mirrorGetUpSource` mirrors any source. Selection, the
+sweep, contact locks and blend-in work the same on host clips. Not verified with a real mocap clip (none approved).
 
-**PRONE plan stages.**
-1. hands
-2. push (hands and knees, or feet)
-3. sitBack (planted hands)
-4. sitUp (hands let go after 1 s; lateral COM feedback)
-5. settle
-6. kneelUp (upright kneel, fore-aft and lateral COM feedback over the shins)
-7. kneel
-8. shift (weight onto the right knee)
-9. footUp
-10. kneeUp
-11. place (left foot forward)
-12. halfKneel
-13. rise
-14. stand
+**Shared mechanism.** `AnimatedLocomotion.playClip(provider, after)` stops the balancer and fall layers, makes the body
+kinematic through the same private `makeKinematic()` as the walk's return blend, issues the provider's targets each step
+(`issueTargets`), runs the same contact and impulse checks, and at the end either starts the return blend (`'animate'`)
+or switches to physics (`'physics'`, `takeover {reason: 'handover'}`). `KinematicClipProvider` is exported for other
+kinematic clips.
 
-Stages 9–12 have COM feedback on the stance shin.
+## Built-in clips
 
-**No allocation.** `tests/behaviours/getupAlloc.test.ts` replays the update during sitBack (planted hands, tests). It measured about 19 B per call:
-- a boxed double now and then, from non-inlined helpers;
-- for comparison, the library layers together allocate about 130 B per step.
+Six procedural clips (`clips.ts`), each with its mirror image: prone (4.4 s), supine (5.07 s: roll to the side, hands,
+push to all fours, then the prone tail), side-lying (4.4 s), seated (4.27 s: side-sit, all fours, tail), kneeling
+(2.7 s), all fours (2.8 s). The tail is all fours -> half-kneel (step with `stepLeg`) -> rise -> stand. Baked at 30 Hz
+with IK on flagged contacts: hand slip 0, foot slip <= 12 mm per frame (kneeling 60 mm at the step), pelvis raised by the
+bake at most 0.04-0.10 m to keep parts above the floor, joints within 4.8 deg of their limits. The raw clips still let a
+swinging hand graze up to 1.8 cm into the floor (prone, 0.4-0.5 s: the free-limb smoothing) and a planted foot rolling onto
+its toe dip 3.8 mm (kneeling); the player lifts those at run time (played on flat ground, every clip: under 2 mm, test).
 
-Two earlier allocations were removed: a closure in `measureFeatures` (about 400 B per call) and the variadic `Math.hypot` (about 2 kB per call).
+**How they look (honest).** Seen only as numbers and in the dev clip viewer (`reports/gu-clips/clips-19.html`), not in
+motion in the playground: blocky, symmetrical key poses with Hermite in-betweens. They are believable in outline (push
+up, knee forward, rise over the front foot) but stiff and even-paced, and the seated clip's side-sit hand targets are out
+of reach (IK error 0.3 m: the hands are released there).
 
 ## Phase 5 judge
 
-**Runs.** Every run is a real fall followed by a get-up. There are no staged poses. Scenarios:
-- push150 from 8 directions on flat ground;
-- collapse;
-- 15° slope (downhill forward, uphill backward);
-- knockout with wake at 10 s;
-- two refusal cases: unconscious for good, left leg at capability 0.3;
-- one interruption case: a 150 N·s shove 1 s into the first attempt.
+25 scenarios x 10 seeds per body: pushes of 150 N s in 8 directions, standing collapse, 15 deg slopes (down-forward,
+up-backward), knockout then wake, injured left leg (cap 0.45), injured right arm (0.3), refusals (unconscious, leg
+disabled 0.3, dying, bleeding), shoves of 150 N s at three moments (0.4 s into the blend, 2 s in, 0.2 s after the clip
+stands), blocked space (a wall 8 cm beyond the body on the side the best clip rolls to; a slab 0.8 m over it), and the
+get-up under a host AnimatedLocomotion (walking at 1 m/s, pushed). Shoves go through `applyTrunkImpulse` (same impulse on
+both bodies). A get-up run passes when the body stands and holds for 3 s including a 30 N s push 1.5 s after the
+hand-over, with: blend first-step jump <= 2 cm, kinematic part speed <= 4.5 m/s, clip-phase penetration <= 1 cm, all-run
+penetration <= 3 cm, planted slip <= 5 mm, hand-over velocity change <= 1.5 m/s, joint limits <= 5 deg from the get-up
+on (the fall before it is phase 3's), seed-1 determinism.
 
-Each scenario runs 10 seeds, for 60 s or until the judgement is complete.
+### Results (`reports/phase5-gu19`, `reports/phase5-gu21`; 250 runs each, about 45 s wall with 6 jobs)
 
-**A get-up run passes only if** the body is handed over to bodyBalanceB, and the balancer then holds for 3 s without `balanceLost`, including a 30 N·s push from the front 1.5 s after the hand-over.
+| | 19 parts | 21 parts |
+|---|---|---|
+| all runs passed | 250/250 | 250/250 |
+| get-up runs stood and held (incl. 30 N s push) | 160/160 | 160/160 |
+| determinism (seed-1 reruns) | 25/25 | 25/25 |
+| time to stand (from getUpStart): prone / side / supine | 4.7 / 4.7 / 5.4 s | 4.7 / 4.7 / 5.4 s |
+| rest -> start | 1.1 s (knockout: 4.8 s, waits to wake) | 1.1-1.5 s (knockout 5.7 s) |
+| blend-in first-step jump (max) | 1 mm | 5 mm (knockout) |
+| kinematic part speed (max, blend and play) | 3.8 m/s | 3.8 m/s |
+| hand-over velocity change (max) | 0.04 m/s | 0.04 m/s |
+| part below ground during the clip (max) | 0.1 mm | 0.1 mm |
+| part below ground, whole run (max; the resting ragdoll) | 23 mm | 22 mm |
+| planted hand/foot slip (max) | 1.0 mm flat, 2.5 mm slopes | 1.5 mm flat, 3.6 mm slopes |
+| joint limit from the get-up on (max) | 4.8 deg (after the late shove) | 3.8 deg |
 
-**Every run is also checked for:**
-- no part origin below the ground;
-- joint-limit violation ≤ 5°.
+Per scenario: pushes 0 deg -> prone clip; 45 / 315 -> prone, side or supine; 90-270 and the collapse -> supine (or its
+mirror). Slopes: stand in 10/10, slip 2.4-3.6 mm. Injured left leg: the mirrored prone clip (steps with the right) in
+10/10. Injured right arm: the guard-held arm, supine clip, 10/10. Refusals: 10/10 each with the right reason. Shove early
+and mid: 10/10 interrupted, fall restarted, peak part speed after the shove under 15 m/s, and the next get-up later
+stands. Shove late: the balancer takes it (velocity change 14.2 m/s is the shove itself), 10/10 stay up. Wall beside:
+the best clip is swept as blocked and its mirror image plays (10/10). Slab over: `getUpBlocked` and stays down (10/10).
+Host animation: stands and returns to the animated idle (10/10 each).
 
-**Also reported:**
-- the pose class at the first get-up;
-- the furthest PRONE-plan stage reached;
-- the attempts;
-- the time from the first get-up action to standing;
-- the peak head speed while acting;
-- an FNV-1a hash of the final state (determinism, the first seed re-run).
+## What did not work (history)
 
-### Results (final run `reports/phase5-final`, 150 runs, 43 s wall with 8 jobs)
+- **Muscle-driven get-up (the earlier phase 5 work, removed).** A staged plan (`getup.ts`, `plans.ts`, `params.ts`) drove
+  the body up with PD targets and COM feedback. It reached all fours and an upright kneel from prone but never stood
+  (0 of 120 runs): side-lying to prone did not roll the pelvis, half-kneel to stand pitched forward. Removed here
+  together with its dev script and allocation test; nothing else used them.
+- **Joint-space blend-in alone** swung hands and feet through the floor (guard lifts of the whole body up to 0.28 m):
+  replaced by hand and foot paths.
+- **Bake swing lift** (a hand or foot IK correction switching on and off per frame) left 4-10 m/s one-frame kicks:
+  slower clip openings plus free-limb smoothing. A 60 Hz bake, a soft (continuous) lift and a rate-limited lift
+  correction were tried and dropped: arm-solver branch flips and straight-leg foot lifts came back as other kicks.
+- **Arm path IK** flipped branches during the blend (up to 9 m/s): warm-started, regularized to the last solution, and the
+  joint step limited to 0.06 rad (norm) per step.
+- **Slopes:** the sweep blocked on the slope itself and the knee direction flipped when lying (12-39 m/s): sweep ends
+  clamped above walkable ground; knee from the leg's own bend plane; upright feet moved to the plane by IK.
 
-See the table in that report. In summary:
+## Limits and things not verified
 
-| family | result |
-|---|---|
-| push150, all 8 directions (80 runs) | stood 0/80 |
-| collapse, slope, knockout/wake (40 runs) | stood 0/40 |
-| refuse/unconscious | 10/10 stayed down (refused: unconscious) |
-| refuse/legDisabled | 10/10 stayed down (refused: legDisabled) |
-| interrupt/shove | 10/10 interrupted, bodyFall running again |
-| determinism | 15/15 first-seed reruns identical |
-| ground penetration | none in any run |
-| joint limits | ≤ 5° except 3 slope/down-forward runs (seeds 2, 4, 9: 10.6°, 6.4°, 6.5°) |
-
-**Pose classes at rest** (consistent with the fall direction):
-- push150/0, slope down-forward: prone 10/10;
-- push150/90–270, collapse, knockout, slope up-backward: supine 10/10 each;
-- 45 and 315: mixed prone / side / supine.
-
-**Furthest PRONE-plan stage** (push150/0, 10 seeds):
-- push ×3 (seeds 4, 6, 9), sitBack ×2 (3, 10), sitUp ×4 (1, 2, 5, 7), halfKneel ×1 (8).
-- push150/45 (3 prone starts): sitUp ×2, settle ×1. push150/315 (2 prone starts): sitUp ×2.
-- slope down-forward: push ×4, sitBack ×6.
-- No run reached the `rise` or `stand` stages, so there is no time-to-stand number. Peak head speed while acting is at most 3.8 m/s.
-
-**Supine starts.** No supine start reached the PRONE plan.
-
-## What works physically (with evidence)
-
-- **Prone → hands and knees.** Hands under the shoulders, then hips and knees flexed while the arms extend (`push`), lifts the pelvis to 0.45–0.5 m with the knees or toes loaded (all seeds of push150/0 got there at least once).
-- **Sit back and sit up to an upright kneel.** This is reached in some attempts:
-  - pelvis 0.41 m, chest up 1.0, knees and feet loaded, hands free;
-  - then `kneelUp` holds an upright high kneel with the COM feedback: pelvis 0.50 m, chest up 0.87, fore-aft error 0.075 m, held indefinitely (the dev prototype and push150/0 seed 8).
-  - Without the feedback, the same pose (hips at −5°) fell forward.
-- **Lateral weight shift in the kneel.** Spine lateral bend to the right plus asymmetric hip abduction puts 84% of the weight on the right knee (507 N / 98 N). The `shift` stage does this in the module (seed 8: right knee 527 N, left 0).
-- **Supine → seated.**
-  - An arm-overhead preparation followed by a twisted curl (spine flexion 25°/20° with 45° rotation, right knee up, right arm across) sits the body up: chest up 0.71–0.96, stable.
-  - It then lies down onto its left side, past the overhead left arm, which is then not trapped under the body.
-- **Refusal, wake, interruption, determinism:** see the table.
-
-## What does not work, and why
-
-**1. Side-lying → prone (blocks every supine, side and seated start: about 70% of the falls).**
-- From the left side, the chest is turned onto its side but the pelvis stays supine (the spine is twisted 90°).
-- Four variants of crossing the right leg over did not roll the pelvis:
-  - straight or bent knee;
-  - low damping;
-  - more spine rotation.
-- The body rolled back to supine or stayed on its side.
-- A straight supine-to-prone roll (dev prototype: knee push, cross-over, dynamic swing) reached a chest roll of about 35° and rolled back.
-- Hook lying with both knees dropped to the left: the knees did not fall; the chest turned about 37° and the pelvis did not follow.
-- *Inferred:* the pelvis and its flat back contact need a larger roll torque than the leg's weight gives with the hip at its adduction limit (−38°). A human uses the floor-side arm and shoulder to push or pull. These plans have no hand on the floor on that side.
-
-**2. Reliability of the PRONE plan.**
-- The outcome is chaotic; seeds differ only in sensor noise.
-- Failures (push150/0):
-  - push: the knees or feet never take the weight;
-  - sitBack: the body ends in a toe-squat with the knees off the ground. The knees cannot flex past 140°, so the pelvis cannot sit on the heels;
-  - sitUp: the trunk rises past the knees and falls forward, or tips sideways onto one knee (1182 N on one knee).
-- After a failure, the retry often starts from a supine or side rest, and plan 1 then blocks it.
-
-**3. Half-kneel → stand (never reached in a module run, so not tested; the dev prototype failed too).**
-- In the single-knee stance on the right knee, lifting the left knee pitches the trunk forward. The COM moved 0.65 m ahead of the stance shin within 0.5 s (seed 8, `place` stage), and the body fell onto its hands.
-- In the dev prototype the swing foot landed under the pelvis (0.02–0.1 m behind it), because the hip joint is only about 0.47 m high in the kneel. The body then moved onto that foot, the stance knee lifted, and it fell forward and to the right.
-- Over-shifting the weight (90% on the stance knee) made it fall to the right, even with lateral feedback.
-- The `rise` and `stand` stages (a lunge with the COM fed back over the feet) were never reached, so they are unmeasured.
-
-**4. Not built.**
-- **A dedicated "free a trapped arm" stage.** REST-NOTES lists about 79 jammed joints at rest, mostly wrists and elbows. The only measure is the arm-overhead preparation before rolling over that side.
-- **A one-legged or one-armed plan.** With a disabled limb (capability < 0.6) the body stays down.
-- **Sitting / propped classes from the phase 3 rest set.** They are classified (seated), and the seated plan reuses plan 1, which does not work.
-
-## Changes needed in files I may not edit
-
-None so far. The hand-over uses only `bodyBalanceB`'s existing `warmStart` and default parameters.
-
-*Inferred, unverified because no run reached it:* a hand-over from the low, crouched end of the rise may need the balancer to start at a lower `sink` and rise from it (`balance2/params.ts sink`). Its rate limit (0.5/s) already allows that through `setParams`, without a code change.
+- Seen in the playground by eye: no (see the report). The playground has a "Get up after falls" switch (`?getup=1`).
+- Allocation: about 2.6-2.7 kB per step during playback (V8 boxing in the IK solvers), bound 4 kB in the test; not
+  allocation-free.
+- Clips step with one leg; a credible clip for one disabled leg with no kneel on it is not built.
+- The playground passes consciousness, strength and the injury stage, not limb capabilities.
+- Only flat ground and plane slopes; stairs and uneven ground under the body are not judged (the ground plane comes from
+  one ray under the pelvis).
 
 ## Dev tools
 
-- `scripts/dev/gu-run.ts <dir> <seed> <seconds> [paramsJson]` runs a push, a fall, the GetUpHost and a get-up, and prints events.
-  - `TRACE=1` prints the body every 0.5 s: heights, chest axes, loads, feedback errors.
-  - `GEOM=<t>` prints part positions relative to the pelvis from time t.
-  - `GU_PATCH='{"stage":{...}}'` merges stage overrides.
-- `P5_PATCH` (same format) is honoured by the phase 5 harness workers, for sweeps.
+- `scripts/dev/gu-p5.ts <scenario> [seed]`: one phase 5 run, events, analysis and failed checks (`GU_DEBUG=1`: lift and
+  speed traces).
+- `scripts/dev/gu-clips.ts`: bake report and `reports/gu-clips/clips-19.html` (clip viewer).
+- `scripts/dev/gu-jumps.ts`, `gu-low.ts`: per-step part speeds and lowest parts of the raw clips.
+- `scripts/dev/gu-try.ts`, `gu-alloc.ts`: one fall plus get-up trace; per-call allocations.
 
-## Existing judges (main 410d25d vs this branch)
+## Existing judges (main vs this branch)
 
-| judge | main | branch |
+| judge | main (stated in the brief / notes) | this branch (measured 2026-12-14) |
 |---|---|---|
-| `phase3:report` | 779/2080 pass (protective 552/640), determinism 64/64 | 779/2080, all 2080 per-run hashes identical to main |
-| `phase4:report` | PASS 958/980 runs, cross-run 132/132 | PASS 958/980, cross-run 132/132 |
-| `phase2:decide -- --balance B` | PASS 1524/1810 (RECOVERED 1008/1020) | PASS 1524/1810 (RECOVERED 1008/1020) |
-
-`npx vitest run`: 92 files, 787 passed, 2 expected failures, 2 skipped. `npx tsc --noEmit` is clean.
+| `phase2:decide -- --balance B` | PASS 1524/1810 (required recovered 1008/1020) | PASS 1524/1810 (1008/1020) |
+| `phase3:report --jobs 6` | 779/2080 | 779/2080, determinism 64/64 |
+| `phase4:report` | 958/980, cross-run 132/132 | PASS 958/980, cross-run 132/132 |
+| `locomotion:report --seeds 1,2,3 --filter rung` (recoverHandOver 0) | 8/9 | PASS 8/9, determinism 3/3 |
+| `anim:report` | ANIMATED-LOCOMOTION-NOTES.md tables; totals 690 / 199 recovered (198 back in animation) / 486 clean / 5 failed | undisturbed table identical; totals 690 / 199 (198) / 486 / 5; determinism 85/85 |
+| `npx vitest run` | 807 passed | 96 files, 816 passed, 2 expected failures, 2 skipped (the old getupAlloc test removed, get-up tests added) |
+| `npx tsc --noEmit` | clean | clean |
