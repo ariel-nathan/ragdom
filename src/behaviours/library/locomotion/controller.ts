@@ -89,6 +89,8 @@ export interface LocomotionDebug {
   readonly assistT: Float64Array;
   assistFrac: number;
   assistGate: number;
+  /** Feed-forward request / limit per joint before the clamp (1 = at the limit; the emit clamps above 1). */
+  readonly ffRatio: Float64Array;
 }
 
 export interface LocomotionController extends Behaviour {
@@ -205,7 +207,7 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
   const nom = new Float64Array(2), xiRef = new Float64Array(2), copCmd = new Float64Array(2), tmp2 = new Float64Array(2);
   const debug: LocomotionDebug = {
     phase: 0, swingSide: -1, swingS: 0, gait: 0, stridePhase: 0, vCmd, heading: 0, turnRate: 0, xi, target, shortfall: 0, standing: false,
-    steps: 0, swingTime: 0, dsTime: 0, ffClamp: 1, predXi: new Float64Array(2), omega: 0, h: 0, xiRef, copCmd, swingRef: new Float64Array(3), swingRefVel: new Float64Array(3), assistF: new Float64Array(3), assistT: new Float64Array(3), assistFrac: 0, assistGate: 0,
+    steps: 0, swingTime: 0, dsTime: 0, ffClamp: 1, predXi: new Float64Array(2), omega: 0, h: 0, xiRef, copCmd, swingRef: new Float64Array(3), swingRefVel: new Float64Array(3), assistF: new Float64Array(3), assistT: new Float64Array(3), assistFrac: 0, assistGate: 0, ffRatio: new Float64Array(rig.jointCount),
   };
 
   // ---- helpers -------------------------------------------------------------------------------------------
@@ -691,10 +693,6 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
       const latXi = xi[0]! * lx + xi[1]! * lz;
       const pLat = latXi + DS_KXI * (latXi - (latSt + side * bIn));
       const la = footPos[0]! * lx + footPos[2]! * lz, lb = footPos[3]! * lx + footPos[5]! * lz;
-      let a: number;
-      if (Math.abs(lb - la) > 0.04) a = Math.min(0.98, Math.max(0.02, (pLat - la) / (lb - la)));
-      else a = 0.5;
-      wl = 1 - a; wr = a;
       // fore-aft: the capture point goes to where the next single support's reference starts, (L + b)·e^{−ω·Tss}
       // ahead of the foot that stays; what the split does not give, a fore-aft shift of the pressure points does
       const fx = Math.sin(v.heading), fz = Math.cos(v.heading);
@@ -704,6 +702,10 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
       const f0 = (L + b) * Math.exp(-v.omega * Tss);
       const fSt = footPos[3 * st]! * fx + footPos[3 * st + 2]! * fz, fXi = xi[0]! * fx + xi[1]! * fz;
       const pF = fXi + DS_KXI * (fXi - (fSt + f0));
+      let a: number;
+      if (Math.abs(lb - la) > 0.04) a = Math.min(0.98, Math.max(0.02, (pLat - la) / (lb - la)));
+      else a = 0.5;
+      wl = 1 - a; wr = a;
       const fSplit = (1 - a) * (footPos[0]! * fx + footPos[2]! * fz) + a * (footPos[3]! * fx + footPos[5]! * fz);
       let eF = pF - fSplit;
       const em = footHZ * SOLE_USE;
@@ -787,6 +789,10 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
       const ts = Math.max(0, ctx.below.torqueScale[j]!);
       const isLeg = rig.jointRegion[j] === 'leg_l' || rig.jointRegion[j] === 'leg_r';
       tqLimit[j] = rig.jointMaxTorque[j]! * ts * 0.85 * (isLeg ? str : 1);
+    }
+    for (let j = 0; j < J; j++) {
+      const x = tq.joint[3 * j]!, y = tq.joint[3 * j + 1]!, z = tq.joint[3 * j + 2]!;
+      debug.ffRatio[j] = Math.sqrt(x * x + y * y + z * z) / Math.max(tqLimit[j]!, 1e-9);
     }
     tq.emit(ctx.out.assists, tqLimit);
     debug.ffClamp = tq.lastClamp;
