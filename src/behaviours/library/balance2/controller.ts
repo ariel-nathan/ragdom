@@ -164,6 +164,13 @@ export const BALANCE_B_TUNING = {
   // swingPeak) with durations scaled by durScale and floored at durFloor; faster steps (support must arrive within
   // about 0.3 s: the stance leg cannot buy time) keep the plain timing and fastPeak/fastOuter; closing steps
   // (closePlain) always use the plain swing. tdGate > 0: touchdown only with the lowest sole corner that close.
+  // first short step (firstDur s > 0): when a fall is mostly sideways (|lateral| >= firstLat x |forward-backward| COM velocity) and fast
+  // (horizontal COM speed >= firstDurV m/s at lift-off; measured: 0.8 at push 60, 1.0 at push 75 in every direction), the first recovery
+  // swing takes at most firstDur s and reaches firstReach x the reach model (the foot meets the ground about 0.18 s after lift-off and
+  // covers about 0.27 m by then, measured at lateral push 75); the plan then expects the stagger that follows (0 = off)
+  // (round 17: firstDur 0.18, firstLat 1.5: lateral push 75 recovered 0 -> 20 of 20, pass unchanged; firstReach < 1 or firstDur >= 0.2
+  // lose it again: 0 of 20)
+  firstDur: 0, firstDurV: 0.9, firstReach: 1, firstLat: 1,
   durScale: 0.75, durFloor: 0.24, tdGate: 0, accSpeed: 0.8, fastPeak: 0.42, fastOuter: 0.6, closePlain: 1, durSpeedMin: 0,
   // horizontal travel profile exponents (see buildTravel; 2/2 = minimum jerk)
   travP: 2, travQ: 2,
@@ -480,7 +487,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     accSw: 1, exAx: 0, exAz: 0, swRate: 1, cross: 0, crossPlan: 0, swingT: 0.5, swingDur: 0.36, swingHeight: 0.08, swingHold: 0.5, shiftT: 0.5, shiftMax: 0.15,
     startYaw: 0.5, targetYaw: 0.5, heading: 0.5, omega: 3.2, groundY: 0.5, weakness: 1.5,
     desperation: 0.5, legDecay: 1.5, giveTimer: -0.5, staggerT: 0.5, calmT: 0.5, lastLand: -10.5, failT: 0.5, bothOff: 0.5, bodyT: 0.5,
-    time: 0.5, dt: 0.016, recoverySteps: 0, totalSteps: 0, closeSteps: 0, marginNow: 0.5, marginPred: 0.5, speed: 0.5,
+    time: 0.5, dt: 0.016, firstState: -1, recoverySteps: 0, totalSteps: 0, closeSteps: 0, marginNow: 0.5, marginPred: 0.5, speed: 0.5,
     shortfall: 0.5, notCapturable: 0, capSteps: 0, capResidual: 0.5, pelvisCmdY: 0.9, pelvisPoseY: 0.9, dropV: 0.5, dropVs: 0.5, resPrev: 0.5, resRun: 0, mgPrev: 0.5, mgRun: 0, descY: 0.9, descV: 0.5, descAcc: 0.5, descOn: false, ffSum: 0.5, refGlide: 0.5, lastFoot: -1, calmLand: false, refHold: false, pickFoot: -1, pickT: 0.5, settleHold: false, fixed: false, ncLanded: false, ncRun: 0, ncConfirmed: 0, thrown: 0, thrownFoot: -1, anchored: false, swingN: 0, swingFlat: 0.5, setT: 0,
     marginReal: 0.5, realT: 0.5, copClamp: 0.5, extConf: 0.5, dsT: 0.5, efOn: 0.5, efSus: 0.5, efLast: -10.5,
   };
@@ -814,7 +821,19 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   function stepTime(urg: number): number {
     const u = Math.min(Math.max(Math.max(urg, v.desperation), 0), 1);
     const t = params.stepDuration + (params.minStepDuration - params.stepDuration) * u;
-    return accRegime() && v.speed >= BALANCE_B_TUNING.durSpeedMin ? Math.max(BALANCE_B_TUNING.durFloor, t * BALANCE_B_TUNING.durScale) : t;
+    const r = accRegime() && v.speed >= BALANCE_B_TUNING.durSpeedMin ? Math.max(BALANCE_B_TUNING.durFloor, t * BALANCE_B_TUNING.durScale) : t;
+    return firstShort() ? Math.min(r, BALANCE_B_TUNING.firstDur) : r;
+  }
+
+  /** The first short step applies (see BALANCE_B_TUNING.firstDur). */
+  function firstShort(): boolean {
+    if (BALANCE_B_TUNING.firstDur <= 0 || !v.disturbed || v.recoverySteps !== 0) { v.firstState = -1; return false; }
+    // decided once, at the first plan of the disturbance, and held for the whole first swing
+    if (v.firstState < 0) {
+      const fx = hfx(), fz = hfz(), lon = vel[0]! * fx + vel[2]! * fz, lat = vel[0]! * fz - vel[2]! * fx;
+      v.firstState = Math.abs(lat) >= BALANCE_B_TUNING.firstLat * Math.abs(lon) && Math.sqrt(lon * lon + lat * lat) >= BALANCE_B_TUNING.firstDurV ? 1 : 0;
+    }
+    return v.firstState === 1;
   }
 
   function urgency(): number {
@@ -838,7 +857,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     // tdModel 1: touchdown model before and during the swing, 2: only during the swing
     const TD = RM && (BALANCE_B_TUNING.tdModel === 1 || (BALANCE_B_TUNING.tdModel === 2 && inSwing));
     const Tsw = inSwing ? v.swingDur : T;
-    planIn.Tswing = RM ? Tsw : 0; planIn.reachScale = BALANCE_B_TUNING.reachScale; planIn.capBack = BALANCE_B_TUNING.capBack; planIn.backLim = 0; planIn.reachTable = BALANCE_B_TUNING.reachTable; planIn.crossMax = inSwing && v.cross === 0 ? 0 : BALANCE_B_TUNING.crossMax;
+    planIn.Tswing = RM ? Tsw : 0; planIn.reachScale = BALANCE_B_TUNING.reachScale * (firstShort() ? BALANCE_B_TUNING.firstReach : 1); planIn.capBack = BALANCE_B_TUNING.capBack; planIn.backLim = 0; planIn.reachTable = BALANCE_B_TUNING.reachTable; planIn.crossMax = inSwing && v.cross === 0 ? 0 : BALANCE_B_TUNING.crossMax;
     if (inSwing) { planIn.wx = swingStart[0]!; planIn.wz = swingStart[2]!; } else { planIn.wx = footPos[3 * sw]!; planIn.wz = footPos[3 * sw + 2]!; }
     // touchdown lead: the foot meets level ground about tdLead before the commanded end; ground falling away under the
     // target (downhill, a step down) meets it later: tdDropK s per m of drop below the stance foot's ground
@@ -1177,7 +1196,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
    * Leaves the winner in cand, v.pickFoot and v.pickT.
    */
   function pickStep(): void {
-    const T0 = stepTime(urgency()), T1 = accRegime() && v.speed >= BALANCE_B_TUNING.durSpeedMin ? Math.max(BALANCE_B_TUNING.durFloor, params.minStepDuration * BALANCE_B_TUNING.durScale) : params.minStepDuration;
+    const T1r = accRegime() && v.speed >= BALANCE_B_TUNING.durSpeedMin ? Math.max(BALANCE_B_TUNING.durFloor, params.minStepDuration * BALANCE_B_TUNING.durScale) : params.minStepDuration;
+    const T0 = stepTime(urgency()), T1 = firstShort() ? Math.min(T1r, BALANCE_B_TUNING.firstDur) : T1r;
     let best = Infinity, nc = 0, ncs = 0, ncr = 0, ncx = 0;
     v.pickFoot = -1;
     for (let k = 0; k < 2; k++) {
