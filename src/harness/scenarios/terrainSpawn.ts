@@ -130,13 +130,13 @@ export function spawnPoseOnTerrain(rig: RigInfo, heightAt: (x: number, z: number
 }
 
 /**
- * Spawn a character at (x, z) with each foot on its own local ground. Level feet use the plain `spawnStanding` (identical to before);
+ * Spawn a character at (x, z) with each foot on its own local ground (`definition`: the rig, default the world's default humanoid). Level feet use the plain `spawnStanding` (identical to before);
  * otherwise the bodies are teleported into the folded-leg pose (`world.backend.setBodyPose`, zero velocity). Worlds whose backend cannot
  * place bodies (the harness fakes) keep the rest pose.
  */
-export function spawnOnTerrain(world: World, terrain: Terrain, options: { readonly x?: number; readonly z?: number; readonly heading?: number } = {}): Character {
+export function spawnOnTerrain(world: World, terrain: Terrain, options: { readonly x?: number; readonly z?: number; readonly heading?: number; readonly definition?: SpawnOptions['definition'] } = {}): Character {
   const x = options.x ?? 0, z = options.z ?? 0, heading = options.heading ?? 0;
-  const spawn: SpawnOptions = { position: terrain.spawnAt(x, z), heading };
+  const spawn: SpawnOptions = { position: terrain.spawnAt(x, z), heading, ...(options.definition ? { definition: options.definition } : {}) };
   const c = spawnStanding(world, spawn);
   if (process.env.PHASE2_SPAWN === 'level') return c; // A/B: the old level spawn
   const pose = spawnPoseOnTerrain(c.rig, terrain.heightAt, x, z, heading);

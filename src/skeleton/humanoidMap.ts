@@ -6,8 +6,9 @@
  * Unreal / MPFB "game_engine" (pelvis, spine_01..05, neck_01, head, clavicle_l, upperarm_l, lowerarm_l, hand_l,
  * thigh_l, calf_l, foot_l, ball_l), and the rig's own part names (the procedural mannequin).
  *
- * The physics rig has two spine parts (spine_lower, spine_upper). A mesh spine chain of n bones maps its first bone
- * to spine_lower, its last to spine_upper and the ones between to a blend of the two. Everything without a match
+ * The physics rig has two spine parts (spine_lower, spine_upper; the spine4 variant four: spine_lumbar, spine_lower,
+ * spine_thoracic, spine_upper). A mesh spine chain of n bones maps its first bone to the lowest, its last to the top
+ * one and the ones between to a blend of the two trunk bodies around their place along the chain. Everything without a match
  * (fingers, toes, twist bones, end bones, eyes, jaw) follows its parent.
  */
 import type { RigDefinition } from '../rig/types.js';
@@ -62,7 +63,7 @@ const TABLE = lookupTable();
 
 /**
  * Drives for a skeleton's bones by name. Exact rig part names win; then the convention table; the spine chain is
- * distributed over spine_lower / spine_upper. Returns only bones that matched (the rest follow).
+ * distributed over the trunk bodies. Returns only bones that matched (the rest follow).
  */
 export function autoDrives(names: readonly string[], parents: ArrayLike<number>, rig: RigDefinition): Map<string, BoneDrive> {
   const parts = new Set(rig.parts.map((p) => p.name));
@@ -77,16 +78,23 @@ export function autoDrives(names: readonly string[], parents: ArrayLike<number>,
     const part = TABLE.get(n);
     if (part && parts.has(part) && !used.has(part)) { out.set(raw, { kind: 'part', part }); used.add(part); }
   }
-  // Spine chain, ordered by depth (parents first).
-  if (!used.has('spine_lower') && !used.has('spine_upper') && spine.length > 0) {
+  // Spine chain, ordered by depth (parents first), spread evenly over the rig's trunk bodies bottom to top (today's two;
+  // the spine4 variant's four): bone k sits at s = k/(n-1)·(m-1) along the m bodies, on one body when s is whole, else a
+  // blend of the two around it.
+  const trunk = ['spine_lumbar', 'spine_lower', 'spine_thoracic', 'spine_upper'].filter((t) => parts.has(t));
+  if (trunk.length >= 2 && !trunk.some((t) => used.has(t)) && spine.length > 0) {
     const depth = (i: number): number => { let d = 0; for (let p = parents[i]!; p >= 0; p = parents[p]!) d++; return d; };
     spine.sort((a, b) => depth(a) - depth(b));
-    const n = spine.length;
+    const n = spine.length, m = trunk.length;
     spine.forEach((bi, k) => {
       const name = names[bi]!;
-      if (k === 0) out.set(name, { kind: 'part', part: 'spine_lower' });
-      else if (k === n - 1) out.set(name, { kind: 'part', part: 'spine_upper' });
-      else out.set(name, { kind: 'blend', a: 'spine_lower', b: 'spine_upper', t: k / (n - 1) });
+      if (k === 0) out.set(name, { kind: 'part', part: trunk[0]! });
+      else if (k === n - 1) out.set(name, { kind: 'part', part: trunk[m - 1]! });
+      else {
+        const sPos = (k / (n - 1)) * (m - 1), i0 = Math.min(m - 2, Math.floor(sPos)), t = sPos - i0;
+        if (t === 0) out.set(name, { kind: 'part', part: trunk[i0]! });
+        else out.set(name, { kind: 'blend', a: trunk[i0]!, b: trunk[i0 + 1]!, t });
+      }
     });
   }
   return out;

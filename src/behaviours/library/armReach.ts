@@ -118,7 +118,7 @@ import { writeJointDofs } from '../anatomy.js';
 import { HUMANOID } from '../../rig/humanoid.js';
 import type { RigInfo } from '../../rig/types.js';
 import { partPointToWorld, partRestDirToWorld, partRestRotationDelta, partRestToWorld, worldDirToPartRest, worldToPartRest } from '../bodyFrame.js';
-import { BODY_SITES, BODY_SITE_NAMES, projectToSurface, surfaceDistance } from '../bodySurface.js';
+import { BODY_SITE_NAMES, projectToSurface, siteFor, surfaceDistance } from '../bodySurface.js';
 import { armChain, createArmIKResult, fingerPadOffset, handContactPoint, solveArmIKInto, type ArmIKOptions } from '../ik/arm.js';
 import { ARM_DOFS, ArmSolver } from '../ik/armSolver.js';
 import { defineBehaviour } from '../params.js';
@@ -132,7 +132,8 @@ import { addJointDofs, hingeD, normalize32, rateLimitJoint, shoulderD, trackDof,
  *  of an imported number is a getter call whose double result is boxed (16 B) on hot paths. */
 const DEG = Math.PI / 180;
 
-const PART_NAMES = HUMANOID.parts.map((p) => p.name);
+/** Today's 19 parts, then the spine4 variant's two extra trunk bodies (src/rig/variants.ts; a wound on them is held by part). */
+const PART_NAMES = [...HUMANOID.parts.map((p) => p.name), 'spine_lumbar', 'spine_thoracic'];
 const HAND_RADIUS = 0.035;
 /** Torso keep-out in chest rest space (character at rest at the origin): box half-width, depth, height range; head sphere. */
 const TORSO_X = 0.17, TORSO_Z = 0.13, TORSO_Y0 = 0.9, TORSO_Y1 = 1.52, HEAD_Y = 1.68, HEAD_R = 0.1;
@@ -740,7 +741,7 @@ export const armReach = defineBehaviour({
         lastKey = key; SC[6] = -1; needPlan = true; legsPlanned = false; autoPrefer = -1; replans = 0; slips = 0; declined = false; SC[5] = 0;
         stackSet = false; stackBack = false; stackTop = -1; keepPlan[0] = 0; keepPlan[1] = 0; lay[0] = 0; lay[1] = 0; layT[0] = 0; layT[1] = 0; BO.fill(0);
       }
-      const site = params.target === 'part' && params.site !== '' ? BODY_SITES[params.site] : undefined;
+      const site = params.target === 'part' && params.site !== '' ? siteFor(rig, params.site) : undefined;
       if (params.target === 'part' && params.site !== '' && !site) throw new RangeError(`armReach: unknown site '${params.site}'`);
       const partName = site ? site.part : params.part;
       part = params.target === 'part' ? rig.partIndex(partName) : -1;

@@ -8,6 +8,7 @@ import type { PhysicsBackend } from '../backend/types.js';
 import { DEG } from '../core/math.js';
 import { stabilisedInertia } from './inertia.js';
 import type { RigInfo } from './types.js';
+import { spineSplitOf } from './variants.js';
 
 export interface BuildOptions {
   /** World position of the rig origin (point between the feet at rest). Default origin. */
@@ -152,6 +153,9 @@ export function buildRig(backend: PhysicsBackend, rig: RigInfo, opts: BuildOptio
       madeJ++;
       backend.setPairCollision(bodies[parent]!, bodies[c]!, false);
     }
+    // spine4 variant only: column bodies that are one body / a jointed pair today do not collide
+    const split = spineSplitOf(def);
+    if (split) for (const [a, b] of split.noCollide) backend.setPairCollision(bodies[rig.partIndex(a)]!, bodies[rig.partIndex(b)]!, false);
   } catch (e) {
     for (let j = 0; j < madeJ; j++) backend.removeJoint(joints[j]!);
     for (let i = 0; i < made; i++) backend.removeBody(bodies[i]!);

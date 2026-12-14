@@ -40,7 +40,7 @@ import type { RigDefinition, RigInfo } from '../rig/types.js';
 import type { CreateSensorSystem, GroundProbe, PartContacts, SensorInput, SensorSystem } from '../sensors/types.js';
 import { DEG, qAngleBetween, qAxisAngle, qConj, qMul, qTwistAngle, hypot3 } from '../core/math.js';
 import { createJoltBackend } from '../backend/jolt/index.js';
-import { HUMANOID } from '../rig/humanoid.js';
+import { defaultHumanoid } from '../rig/variants.js';
 import { createRigInfo } from '../rig/rigInfo.js';
 import { buildRig, restPose } from '../rig/build.js';
 import { createLimitFrames, jointDelta, limitViolation, type JointLimitFrame } from '../rig/limits.js';
@@ -662,7 +662,7 @@ class WorldImpl implements World {
 
   spawnCharacter(options?: SpawnOptions): Character {
     this.checkAlive();
-    const rig = this.rigInfo(options?.definition ?? HUMANOID);
+    const rig = this.rigInfo(options?.definition ?? defaultHumanoid());
     const id = this.nextCharId++;
     const ch = new CharacterImpl(this, id, rig, id, options?.position ?? [0, 0, 0], options?.heading ?? 0, this.rng.fork(id + 1));
     for (let i = 0; i < rig.partCount; i++) this.mapBody(ch.bodies[i]!, id, i);

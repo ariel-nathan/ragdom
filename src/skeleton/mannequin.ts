@@ -6,7 +6,8 @@
  *
  * The rig has two torso bodies between pelvis and neck; the upper-belly band is SKINNED across them (its weights
  * blend spine_lower -> spine_upper with height), so it bends between the two simulated boxes. Every other piece is
- * rigid on its own part (weight 1). One bone per rig part, bound in the rig rest pose, so it goes through
+ * rigid on its own part (weight 1). The spine4 variant (four torso bodies) gets the same bands, skinned by height
+ * over the four bodies. One bone per rig part, bound in the rig rest pose, so it goes through
  * SkeletonFit unchanged (stretch 1, no alignment).
  */
 import type { Vec3 } from '../core/types.js';
@@ -130,6 +131,21 @@ class Builder {
 
 const only = (part: string): Weights => () => ({ [part]: 1 });
 
+/** Skin weights by height over a column of bodies (bottom to top, touching): rigid inside each body, a smooth blend
+ *  over ±SEAM (m) across each seam; below the first / above the last: that body. */
+function columnWeights(bodies: readonly { name: string; y0: number; y1: number }[]): Weights {
+  const SEAM = 0.03;
+  return (p) => {
+    const y = p[1];
+    for (let i = 0; i + 1 < bodies.length; i++) {
+      const ys = bodies[i]!.y1;
+      if (y < ys - SEAM) return { [bodies[i]!.name]: 1 };
+      if (y <= ys + SEAM) { const t = smooth((y - (ys - SEAM)) / (2 * SEAM)); return { [bodies[i]!.name]: 1 - t, [bodies[i + 1]!.name]: t }; }
+    }
+    return { [bodies[bodies.length - 1]!.name]: 1 };
+  };
+}
+
 /** Build the dummy mannequin for a humanoid rig (standard part names; see src/rig/humanoid.ts). */
 export function buildMannequin(rig: RigDefinition): SkinnedMeshData {
   const part = (n: string) => { const p = rig.parts.find((x) => x.name === n); if (!p) throw new Error(`mannequin: rig has no part ${n}`); return p; };
@@ -153,8 +169,21 @@ export function buildMannequin(rig: RigDefinition): SkinnedMeshData {
   const OVER = 0.008;
 
   // --- torso bands (heights from the physics boxes; girth fuller than the boxes, as a rounded figure) ---
-  const pel = box('pelvis'), sl = box('spine_lower'), su = box('spine_upper');
-  const yT = anchor('spine_upper')[1];
+  // spine4 variant (21 parts): today's two trunk boxes are each split in two; the bands are laid out on the union boxes
+  // (the same figure) and skinned by height over the four bodies (column), blending across each seam
+  const split = rig.parts.some((p) => p.name === 'spine_lumbar');
+  const union = (lo: string, hi: string): { c: Vec3; h: Vec3 } => {
+    const a = box(lo), b = box(hi), y0 = a.c[1] - a.h[1], y1 = b.c[1] + b.h[1];
+    return { c: [a.c[0], (y0 + y1) / 2, a.c[2]], h: [a.h[0], (y1 - y0) / 2, a.h[2]] };
+  };
+  const pel = box('pelvis');
+  const sl = split ? union('spine_lumbar', 'spine_lower') : box('spine_lower');
+  const su = split ? union('spine_thoracic', 'spine_upper') : box('spine_upper');
+  const yT = anchor(split ? 'spine_thoracic' : 'spine_upper')[1];
+  const column: Weights | null = split ? columnWeights(['spine_lumbar', 'spine_lower', 'spine_thoracic', 'spine_upper'].map((n) => {
+    const b = box(n);
+    return { name: n, y0: b.c[1] - b.h[1], y1: b.c[1] + b.h[1] };
+  })) : null;
   const yP0 = pel.c[1] - pel.h[1], yP1 = pel.c[1] + pel.h[1];
   const yS0 = sl.c[1] - sl.h[1];
   const yU1 = su.c[1] + su.h[1];
@@ -169,18 +198,18 @@ export function buildMannequin(rig: RigDefinition): SkinnedMeshData {
   }
   {
     const [cy, hy] = band(yS0, yW1);
-    B.blob('waist', 'spine_lower', 'c', [sl.c[0], cy, sl.c[2]], [sl.h[0] * 1.03, hy, sl.h[2] * 1.22], 0.7, only('spine_lower'));
+    B.blob('waist', 'spine_lower', 'c', [sl.c[0], cy, sl.c[2]], [sl.h[0] * 1.03, hy, sl.h[2] * 1.22], 0.7, column ?? only('spine_lower'));
   }
   {
     // upper belly: skinned across spine_lower -> spine_upper so it bends between the two simulated boxes
     const [cy, hy] = band(yW1, yB1);
     B.blob('belly', 'spine_lower', 'c', [sl.c[0], cy, sl.c[2] + 0.004], [(sl.h[0] + su.h[0]) / 2 * 1.04, hy, (sl.h[2] + su.h[2]) / 2 * 1.26], 0.7,
-      (p) => { const t = smooth((p[1] - (yW1 + 0.01)) / (yB1 - yW1 - 0.01)); return { spine_lower: 1 - t, spine_upper: t }; });
+      column ?? ((p) => { const t = smooth((p[1] - (yW1 + 0.01)) / (yB1 - yW1 - 0.01)); return { spine_lower: 1 - t, spine_upper: t }; }));
   }
   {
     // chest: a barrel, fullest at the pectorals, rounding in to the neck
     const [cy, hy] = band(yB1, yU1 + 0.022); // raised a little above the box so the neck seats in it
-    B.blob('chest', 'spine_upper', 'c', [su.c[0], cy, su.c[2] + 0.004], [su.h[0] * 1.1, hy, su.h[2] * 1.3], 0.62, only('spine_upper'),
+    B.blob('chest', 'spine_upper', 'c', [su.c[0], cy, su.c[2] + 0.004], [su.h[0] * 1.1, hy, su.h[2] * 1.3], 0.62, column ?? only('spine_upper'),
       (y) => [0.9 + 0.1 * Math.sin(Math.min(1, y * 1.1) * Math.PI * 0.75), 0.9 + 0.1 * Math.sin(y * Math.PI), 0]);
   }
 

@@ -35,6 +35,7 @@
  * has finished: a trigger for a get-up).
  */
 import type { RigInfo } from '../../../rig/types.js';
+import { spineSplitOf } from '../../../rig/variants.js';
 import { jointDofs, writeJointDofs } from '../../anatomy.js';
 import type { BehaviourContext, BehaviourStatus } from '../../types.js';
 import { BACKWARD, COLLAPSE, DESCEND_CROUCH, DESCEND_LIE, DESCEND_QUAD, DESCEND_REACH, DESCEND_SIT, DESCEND_SIT_SIDE_LEFT, DESCEND_SIT_SIDE_RIGHT, DESCEND_FOREARM_SIDE_LEFT, DESCEND_FOREARM_SIDE_RIGHT, DESCEND_FOREARM_LIE_LEFT, DESCEND_FOREARM_LIE_RIGHT, FORWARD, REST_PRONE, REST_SIDE_LEFT, REST_SIDE_RIGHT, REST_SUPINE, SIDE_LEFT, SIDE_RIGHT, SPIN, type FallPoseSpec } from './poses.js';
@@ -122,6 +123,9 @@ export class BodyFall {
   private readonly S = new Float64Array(14);
   private readonly spL: number;
   private readonly spU: number;
+  /** spine4 variant only: the two extra trunk bodies (-1 on today's rig). */
+  private readonly spX: number;
+  private readonly spY: number;
   /** Measured pose captured at the REST hold (4 floats per joint). */
   private readonly hold: Float32Array;
   /** koRelease: 1 while knocked out (consciousness 0), and the pose held as the constant target from the knockout on. */
@@ -296,6 +300,8 @@ export class BodyFall {
     let m = 0; for (let i = 0; i < rig.partMass.length; i++) m += rig.partMass[i]!;
     this.massKg = m;
     this.spU = rig.partNames.indexOf('spine_upper');
+    this.spX = rig.partNames.indexOf('spine_lumbar');
+    this.spY = rig.partNames.indexOf('spine_thoracic');
     this.debug = { phase: PHASE_PROTECT, weights: this.w, dominant: 4, magnitude: 0, timeToImpact: Infinity, impactAt: Number.NaN, restClass: -1 };
   }
 
@@ -574,7 +580,7 @@ export class BodyFall {
       // the relax blend runs at 1/relaxTime once the trunk lies on the ground; while the body is still propped up (on hands,
       // knees, elbows) it runs at 1/lowerTime, so the arms let it down slowly instead of dropping the face onto the ground.
       // The neck's own blend (S[11]) waits for the trunk: the head stays held until the chest is down.
-      const trunkDown = s.partContact[this.spL] === 1 || s.partContact[this.spU] === 1;
+      const trunkDown = s.partContact[this.spL] === 1 || s.partContact[this.spU] === 1 || (this.spX >= 0 && s.partContact[this.spX] === 1) || (this.spY >= 0 && s.partContact[this.spY] === 1);
       // forearm lowering (staged descent, descendForearm): the settle blends progress only while the head sinks slower than
       // descendHeadSpeed (the head is lowered onto the arm by neck and shoulder, not released); 1 otherwise
       const hOk = this.dc > 0 && p.descendForearm > 0 ? Math.max(0.02, Math.min(1, (p.descendHeadSpeed + s.states[this.headPart * STRIDE + 8]!) / p.descendHeadSpeed)) : 1;
@@ -1367,11 +1373,41 @@ export function measurePose(rig: RigInfo, st: ArrayLike<number>, out: Float32Arr
 }
 const MP = new Float64Array(4);
 
+/** Per joint on split-spine rigs: -1 as is, -2 follower (identity), >= 0 the part to measure the leader to; null otherwise. */
+const SPLIT_MEASURE = new WeakMap<RigInfo, Int32Array | null>();
+function splitMeasure(rig: RigInfo): Int32Array | null {
+  let v = SPLIT_MEASURE.get(rig);
+  if (v === undefined) {
+    const sp = spineSplitOf(rig.def);
+    v = null;
+    if (sp) {
+      v = new Int32Array(rig.jointCount).fill(-1);
+      for (const pr of sp.pairs) {
+        const l = rig.jointIndex(pr.leader), f = rig.jointIndex(pr.follower);
+        if (l < 0 || f < 0) continue;
+        v[l] = rig.jointChild[f]!;
+        v[f] = -2;
+      }
+    }
+    SPLIT_MEASURE.set(rig, v);
+  }
+  return v;
+}
+
 /** measurePose for one joint, into out[o..o+3]. */
 export function measureJoint(rig: RigInfo, st: ArrayLike<number>, j: number, out: Float32Array | Float64Array, o: number): void {
   const R = rig.partRestRotation;
+  let c = rig.jointChild[j]!;
+  const pp = rig.partParent[c]!;
+  // spine4 variant: a split pair is measured as today's joint (the convention of ControlFrame.pose there, see muscles
+  // splitSpine): the leader over the pair (its parent to the follower's child), the follower as identity
+  const sm = splitMeasure(rig);
+  if (sm !== null) {
+    const m = sm[j]!;
+    if (m === -2) { out[o] = 0; out[o + 1] = 0; out[o + 2] = 0; out[o + 3] = 1; return; }
+    if (m >= 0) c = m;
+  }
   {
-    const c = rig.jointChild[j]!, pp = rig.partParent[c]!;
     const op = pp * STRIDE + 3, oc = c * STRIDE + 3;
     const px = -st[op]!, py = -st[op + 1]!, pz = -st[op + 2]!, pw = st[op + 3]!;
     const cx = st[oc]!, cy = st[oc + 1]!, cz = st[oc + 2]!, cw = st[oc + 3]!;

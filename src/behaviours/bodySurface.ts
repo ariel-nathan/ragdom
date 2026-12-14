@@ -11,6 +11,9 @@
 import { STATE_STRIDE } from '../core/types.js';
 import type { RigInfo } from '../rig/types.js';
 import { conjInto, rotateInto } from './quat.js';
+import { legacyBodiesOf, spineSplitOf } from '../rig/variants.js';
+import { HUMANOID } from '../rig/humanoid.js';
+import { createRigInfo } from '../rig/rigInfo.js';
 
 const KIND_SPHERE = 0, KIND_CAPSULE = 1, KIND_BOX = 2, KIND_OTHER = 3;
 
@@ -205,3 +208,61 @@ function buildSites(): Record<string, BodySite> {
 export const BODY_SITES: Readonly<Record<string, BodySite>> = Object.freeze(buildSites());
 export const BODY_SITE_NAMES: readonly string[] = Object.freeze(Object.keys(BODY_SITES));
 
+const siteCache = new WeakMap<RigInfo, Map<string, BodySite | undefined>>();
+let refRig: RigInfo | undefined;
+const LP = new Float64Array(3);
+
+/**
+ * projectToSurface for a point given on one of TODAY's parts by name (`legacyPart`, `local` in its rest axes relative to
+ * its centre). Today's rig, or any part that is not split: projectToSurface on that part, returns its index. On a
+ * spine4-variant rig, for 'spine_lower' / 'spine_upper': the point is projected onto today's box (the union of the two
+ * halves) and handed to the half that holds it, `sp` relative to that half's centre; returns the half's index. The
+ * point (at rest) is then the same as on today's rig. Allocation-free after the first call.
+ */
+export function projectLegacy(rig: RigInfo, legacyPart: string, local: ArrayLike<number>, sp: Float64Array, n: Float64Array): number {
+  const split = spineSplitOf(rig.def);
+  const pair = split ? split.pairs.find((p) => p.oldPart === legacyPart) : undefined;
+  if (!pair) {
+    const i = rig.partIndex(legacyPart);
+    projectToSurface(rig, i, local, sp, n);
+    return i;
+  }
+  refRig ??= createRigInfo(HUMANOID);
+  const op = refRig.partIndex(legacyPart);
+  projectToSurface(refRig, op, local, LP, n);
+  const R = refRig.partRestPosition, P = rig.partRestPosition;
+  const wy = R[3 * op + 1]! + LP[1]!;
+  let best = -1, bestD = Infinity;
+  for (let k = 0; k < 2; k++) {
+    const i = rig.partIndex(pair.parts[k]!), s = rig.def.parts[i]!.shape;
+    const hy = s.kind === 'box' ? s.halfExtents[1] : 0.05;
+    const dy = Math.max(0, Math.abs(wy - P[3 * i + 1]!) - hy);
+    if (dy < bestD) { bestD = dy; best = i; }
+  }
+  sp[0] = R[3 * op]! + LP[0]! - P[3 * best]!;
+  sp[1] = wy - P[3 * best + 1]!;
+  sp[2] = R[3 * op + 2]! + LP[2]! - P[3 * best + 2]!;
+  return best;
+}
+
+/**
+ * The named site on this rig. Today's rig: BODY_SITES[name] itself. On a spine4-variant rig a site on one of today's
+ * trunk bodies (spine_lower / spine_upper) is moved to the half of that body holding the same rest surface point
+ * (today's box surface, see projectLegacy), with the offset pointing from the new body's centre at that point.
+ * Undefined for unknown names.
+ */
+export function siteFor(rig: RigInfo, name: string): BodySite | undefined {
+  const site = BODY_SITES[name];
+  if (!site || !spineSplitOf(rig.def)) return site;
+  let m = siteCache.get(rig);
+  if (!m) { m = new Map(); siteCache.set(rig, m); }
+  if (m.has(name)) return m.get(name);
+  let out: BodySite = site;
+  if (legacyBodiesOf(rig.def, site.part).length === 2) {
+    const pt = new Float64Array(3), nrm = new Float64Array(3);
+    const best = projectLegacy(rig, site.part, site.offset, pt, nrm);
+    out = { ...site, part: rig.partNames[best]!, offset: [pt[0]!, pt[1]!, pt[2]!] };
+  }
+  m.set(name, out);
+  return out;
+}

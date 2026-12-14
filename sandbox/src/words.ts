@@ -7,7 +7,9 @@ import type { HitKind, InjuryStage } from '../../src/behaviours/library/injury/i
 
 const PART_WORDS: Record<string, string> = {
   pelvis: 'hips',
+  spine_lumbar: 'waist',
   spine_lower: 'belly',
+  spine_thoracic: 'ribs',
   spine_upper: 'chest',
   neck: 'neck',
   head: 'head',

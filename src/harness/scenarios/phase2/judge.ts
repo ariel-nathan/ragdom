@@ -13,6 +13,8 @@
  * disturbance time, s; 0 when there is none), plus descriptive keys (`p2kind`, `dir`, `J`, `part`...).
  */
 import { POSE_STRIDE } from '../../../core/types.js';
+import { createHumanoid } from '../../../rig/variants.js';
+import { HUMANOID } from '../../../rig/humanoid.js';
 import { bodyIndex, barePartName, durationOf } from '../../metrics.js';
 import type { Recording } from '../../types.js';
 import { CLEAN_FALL, EVENT_MATCH, KNOCK_WINDOW, LOAD, MOTION, RECOVERY_COM_SPEED, RECOVERY_HOLD, RETARGET, SANITY, SOLE_CONTACT_TOL, SPAWN_SETTLE, SPAWN_SETTLED_COM_SPEED, STEP_CLASS } from './targets.js';
@@ -413,14 +415,16 @@ function soleTravel(rec: Recording, fi: number, i: number, c0: number[] | null, 
   return best;
 }
 
-/** Parent of each humanoid part (the rig's joint tree; the _l/_r suffix is kept). */
-const PART_PARENT: Readonly<Record<string, string | null>> = {
-  pelvis: null, spine_lower: 'pelvis', spine_upper: 'spine_lower', neck: 'spine_upper', head: 'neck',
-  ...Object.fromEntries(['l', 'r'].flatMap((s) => [
-    [`clavicle_${s}`, 'spine_upper'], [`upperarm_${s}`, `clavicle_${s}`], [`forearm_${s}`, `upperarm_${s}`], [`hand_${s}`, `forearm_${s}`],
-    [`thigh_${s}`, 'pelvis'], [`shin_${s}`, `thigh_${s}`], [`foot_${s}`, `shin_${s}`],
-  ])),
-};
+/**
+ * Parent of each humanoid part (the rig's joint tree; the _l/_r suffix is kept): today's humanoid (the same 19 entries as
+ * the former literal table), or the spine4 variant's for a recording that has its extra trunk bodies.
+ */
+const PART_PARENT_2: Readonly<Record<string, string | null>> = Object.fromEntries(HUMANOID.parts.map((p) => [p.name, p.parent]));
+const PART_PARENT_4: Readonly<Record<string, string | null>> = Object.fromEntries(createHumanoid({ spineSegments: 4 }).parts.map((p) => [p.name, p.parent]));
+/** True when character 0 of the recording has the spine4 variant's extra trunk body. */
+function isSpine4(rec: Recording): boolean {
+  return rec.bodies.some((b) => b.role === 'character' && b.character === 0 && barePartName(b.name) === 'spine_lumbar');
+}
 
 /** Index of character 0's body with that bare part name, or -1. */
 function findPart(rec: Recording, part: string): number {
@@ -448,6 +452,7 @@ export function impulseBounds(rec: Recording, part: string, J: number, base: num
     if (b.role === 'character' && b.character === 0) byName.set(barePartName(b.name), k);
   });
   out.set(struck, speedBound(rec, part, J, base));
+  const PART_PARENT = isSpine4(rec) ? PART_PARENT_4 : PART_PARENT_2;
   const up = (name: string): string[] => {
     const l: string[] = [];
     for (let c: string | null | undefined = name; c; c = PART_PARENT[c]) l.push(c);
@@ -463,7 +468,8 @@ export function impulseBounds(rec: Recording, part: string, J: number, base: num
     const path = [...mine.slice(0, mine.indexOf(lca) + 1), ...fromStruck.slice(0, fromStruck.indexOf(lca))];
     // a path through a part the recording does not have cannot be weighed: no excuse
     if (path.some((p) => !byName.has(p))) continue;
-    const mass = path.reduce((m, p) => m + rec.bodies[byName.get(p)!]!.mass, 0);
+    // (the struck part weighs as today's body: on a spine4 recording a struck spine_upper includes its lower half)
+    const mass = path.reduce((m, p) => m + (p === part ? partMass(rec, p) : rec.bodies[byName.get(p)!]!.mass), 0);
     if (mass > 0) out.set(k, base + (SANITY.speedFactor * J) / mass);
   }
   return out;
@@ -558,10 +564,20 @@ export function bodyWeight(rec: Recording): number {
   return m * 9.81;
 }
 
-/** Mass (kg) of a character-0 part by (bare) name, NaN if unknown. */
+/**
+ * Mass (kg) of a character-0 part by (bare) name, NaN if unknown. On a spine4-variant recording today's trunk bodies
+ * weigh as before: 'spine_lower' / 'spine_upper' add their split-off lower half (spine_lumbar / spine_thoracic).
+ */
 export function partMass(rec: Recording, part: string): number {
-  for (const b of rec.bodies) if (b.role === 'character' && b.character === 0 && barePartName(b.name) === part) return b.mass;
-  return Number.NaN;
+  const extra = part === 'spine_lower' ? 'spine_lumbar' : part === 'spine_upper' ? 'spine_thoracic' : '';
+  let m = Number.NaN, e = 0;
+  for (const b of rec.bodies) {
+    if (b.role !== 'character' || b.character !== 0) continue;
+    const n = barePartName(b.name);
+    if (n === part && Number.isNaN(m)) m = b.mass;
+    else if (extra !== '' && n === extra) e += b.mass;
+  }
+  return m + e;
 }
 
 /** Speed bound (m/s) for an impulse `J` on `part`: max(base, factor * J / mass) (a raw 60 N·s on a 0.46 kg hand legitimately gives 130 m/s). */

@@ -7,5 +7,5 @@ export type * from './backend/types.js';
 export type * from './rig/types.js';
 export type * from './sensors/types.js';
 export * from './behaviours/index.js';
-export { HUMANOID, createRigInfo } from './rig/index.js';
+export { HUMANOID, createRigInfo, createHumanoid } from './rig/index.js';
 export { createJoltBackend } from './backend/jolt/index.js';

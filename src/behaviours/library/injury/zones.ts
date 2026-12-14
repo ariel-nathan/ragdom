@@ -95,6 +95,9 @@ export function zoneOf(partName: string, local: ArrayLike<number>): { zone: Zone
     case 'neck': return { zone: 'neck', side: mid };
     case 'spine_upper': return { zone: z < -0.02 ? 'upperBack' : 'chest', side: mid };
     case 'spine_lower': return { zone: z < -0.02 ? 'lowerBack' : 'abdomen', side: mid };
+    // spine4 variant: the lower half of each split trunk body has today's zones
+    case 'spine_thoracic': return { zone: z < -0.02 ? 'upperBack' : 'chest', side: mid };
+    case 'spine_lumbar': return { zone: z < -0.02 ? 'lowerBack' : 'abdomen', side: mid };
     case 'pelvis': return { zone: z < -0.03 ? 'buttock' : 'pelvis', side: mid };
     case 'clavicle': return { zone: 'shoulder', side: suffix };
     case 'upperarm': return { zone: y > 0.08 ? 'shoulder' : 'upperArm', side: suffix };

@@ -21,7 +21,8 @@ import type { Character } from '../../../world/types.js';
 import type { LayerHandle } from '../../types.js';
 import { PRIORITY } from '../../types.js';
 import { partPointToWorld, worldDirToPartRest, worldToPartRest } from '../../bodyFrame.js';
-import { projectToSurface } from '../../bodySurface.js';
+import { projectLegacy, projectToSurface } from '../../bodySurface.js';
+import { legacyBodiesOf } from '../../../rig/variants.js';
 import { rigCache } from '../../rigCache.js';
 import { armReach } from '../armReach.js';
 import { limp } from '../limp.js';
@@ -342,7 +343,7 @@ export class InjuryDirector {
   /** Inflict a hit: wound record, physics impulse, reaction. Returns the wound. */
   applyHit(hit: HitInput): Wound {
     const c = this.character, rig = c.rig, st = c.sensors.states, V = this.V;
-    const part = typeof hit.part === 'number' ? hit.part : rig.partIndex(hit.part);
+    let part = typeof hit.part === 'number' ? hit.part : rig.partIndex(hit.part);
     if (part < 0 || part >= rig.partCount) throw new Error(`InjuryDirector.applyHit: unknown part ${String(hit.part)}`);
     const kind = hit.kind ?? 'bullet';
     if (!(kind in KIND_SPECS)) throw new Error(`InjuryDirector.applyHit: unknown kind '${kind}'`);
@@ -360,7 +361,10 @@ export class InjuryDirector {
       worldDirToPartRest(rig, st, part, d, V);
       V[0] = -V[0]!; V[1] = -V[1]!; V[2] = -V[2]!;
     }
-    projectToSurface(rig, part, V, local, normal);
+    // spine4 variant: a hit named on today's spine_lower / spine_upper by direction lands where it lands on today's body,
+    // on whichever half holds that point (bodySurface projectLegacy); everything else (and today's rig) as named
+    if (!hit.point && typeof hit.part === 'string' && legacyBodiesOf(rig.def, hit.part).length === 2) part = projectLegacy(rig, hit.part, V, local, normal);
+    else projectToSurface(rig, part, V, local, normal);
     const world = new Float64Array(3);
     partPointToWorld(rig, st, part, local, world);
     const point: [number, number, number] = hit.point ? [hit.point[0], hit.point[1], hit.point[2]] : [world[0]!, world[1]!, world[2]!];

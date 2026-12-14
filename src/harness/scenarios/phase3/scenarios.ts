@@ -10,6 +10,8 @@
  * step after the one whose update emitted `balanceLost` (one frame, 17 ms, after the event).
  */
 import { FIXED_DT, type Vec3 } from '../../../core/types.js';
+import { applyTrunkImpulse, legacyBodiesOf } from '../../../rig/variants.js';
+import type { RigInfo } from '../../../rig/types.js';
 import { bodyBalanceB } from '../../../behaviours/library/balance2/index.js';
 import { limp } from '../../../behaviours/library/limp.js';
 import { startFall, type FallParams } from '../../../behaviours/library/falls/index.js';
@@ -162,6 +164,12 @@ function woundProbe(ctx: ScenarioContext, side: 'l' | 'r'): void {
 
 /** Knockout tracks: the largest commanded tone (tone x toneScale of the final control frame, any joint), the assist count,
  * the largest part angular speed (rad/s) and the chest height (m). */
+const chestCache = new WeakMap<object, readonly number[]>();
+function chestBodies(rig: RigInfo): readonly number[] {
+  let v = chestCache.get(rig);
+  if (!v) { v = legacyBodiesOf(rig.def, 'spine_upper').map((n) => rig.partIndex(n)); chestCache.set(rig, v); }
+  return v;
+}
 function koProbe(ctx: ScenarioContext): void {
   const c = ctx.character, cf = c.control, st = c.sensors.states, P = c.rig.partCount;
   let mt = 0, mw = 0;
@@ -170,7 +178,14 @@ function koProbe(ctx: ScenarioContext): void {
   ctx.track('koTone', mt);
   ctx.track('koAssists', cf.assists.count);
   ctx.track('koAngSpeed', mw);
-  ctx.track('koChestY', st[c.rig.partIndex('spine_upper') * 13 + 1]!);
+  // today's chest body (spine_upper); on the spine4 variant the mass-weighted centre of its two halves (the same point at rest)
+  const ch = chestBodies(c.rig);
+  if (ch.length === 1) ctx.track('koChestY', st[ch[0]! * 13 + 1]!);
+  else {
+    let m = 0, y = 0;
+    for (const i of ch) { m += c.rig.partMass[i]!; y += c.rig.partMass[i]! * st[i * 13 + 1]!; }
+    ctx.track('koChestY', y / m);
+  }
 }
 
 /** Time (s) at which the sink-first scenarios set the balance's sink to 1. */
@@ -255,7 +270,7 @@ function make(spec: Spec, mode: FallMode): AfterStepScenario {
     ctx.mark('knockout', { at: String(ko.at), delay: ko.delay ?? 0 });
   };
   const pushes = spec.pushes.map((p) => at(PUSH_TIME, (ctx) => {
-    ctx.character.applyImpulse(p.part, p.impulse);
+    applyTrunkImpulse(ctx.character, p.part, p.impulse);
     ctx.mark('push', { part: p.part, magnitude: Math.hypot(...p.impulse), x: p.impulse[0], y: p.impulse[1], z: p.impulse[2] });
   }));
   return {

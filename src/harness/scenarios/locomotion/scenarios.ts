@@ -6,6 +6,7 @@
  */
 import { createWorld } from '../../../world/index.js';
 import { STATE_STRIDE } from '../../../core/types.js';
+import { applyTrunkImpulse } from '../../../rig/variants.js';
 import type { Vec3 } from '../../../core/types.js';
 import { flatTerrain } from '../terrain.js';
 import { spawnOnTerrain } from '../terrainSpawn.js';
@@ -194,7 +195,7 @@ export async function runLocomotion(spec: LocoSpec, seed: number, params?: Parti
     cc.setVelocity(cmd.vx, cmd.vz);
     cc.setGait(cmd.gait);
     if (i === 30) c.applyImpulse('pelvis', sp);
-    for (const p of spec.pushes ?? []) if (i === Math.round(p.time / dt)) c.applyImpulse(p.part, p.impulse);
+    for (const p of spec.pushes ?? []) if (i === Math.round(p.time / dt)) applyTrunkImpulse(c, p.part, p.impulse);
     world.step();
     cc.update();
     { // swing tracking and lift-off capture-point margin
