@@ -10,6 +10,8 @@ import type { BehaviourDef, LayerHandle, LayerOptions } from '../../src/behaviou
 import * as library from '../../src/behaviours/library/index';
 import { bodyBalance } from '../../src/behaviours/library/balance/index';
 import { bodyBalanceB } from '../../src/behaviours/library/balance2/index';
+import { armsCounterbalance } from '../../src/behaviours/library/armsCounterbalance';
+import { PRIORITY } from '../../src/behaviours/types';
 import { balanceDef, type BalanceImpl } from '../../src/harness/scenarios/phase2/balanceImpl';
 import { Recorder } from '../../src/harness/recorder';
 import { LIMP_NUDGE, createToneController, createToneOverride, spawnStanding } from '../../src/harness/scenarios/kit';
@@ -51,6 +53,14 @@ export interface LiveOptions {
   readonly balance: boolean;
   /** Which implementation: A = bodyBalance, B = bodyBalanceB (`?balance=B`). */
   readonly balanceImpl: BalanceImpl;
+  /** Arms layer over the balance: natural (default), classic (the old held arms that windmill when threatened), off. */
+  readonly arms?: ArmsChoice;
+}
+
+export const ARMS_CHOICES = ['natural', 'classic', 'off'] as const;
+export type ArmsChoice = (typeof ARMS_CHOICES)[number];
+export function parseArms(v: string | null | undefined): ArmsChoice | undefined {
+  return (ARMS_CHOICES as readonly string[]).includes(v ?? '') ? (v as ArmsChoice) : undefined;
 }
 
 type AnyDef = BehaviourDef<Record<string, number | boolean | string>>;
@@ -91,6 +101,8 @@ export class LiveSession {
   readonly userLayers: LayerInfo[] = [];
   terrain!: Terrain;
   private toneLayers: LayerHandle[] = [];
+  private armsLayers: LayerInfo[] = [];
+  private armsChoice: ArmsChoice = 'natural';
   private recorder: Recorder | undefined;
   private pinnedFlag = false;
   private diagText = '';
@@ -110,6 +122,7 @@ export class LiveSession {
   static async create(opts: LiveOptions): Promise<LiveSession> {
     const world = await createWorld({ seed: opts.seed });
     const s = new LiveSession(world, opts.seed, opts);
+    s.armsChoice = opts.arms ?? 'natural';
     s.terrain = buildTerrain(world, opts.terrain);
     for (let i = 0; i < opts.characters; i++) spawnStanding(world, { position: s.terrain.spawnAt(i * SPACING, 0) });
     s.tone.tone = opts.tone;
@@ -171,11 +184,34 @@ export class LiveSession {
     });
   }
 
+  get arms(): ArmsChoice {
+    return this.armsChoice;
+  }
+
+  /** Arms over the balance layer (PRIORITY.upperBody: a wound reach and reactions above it still take the arms). */
+  private startArms(ci: number, fadeIn: boolean): void {
+    if (this.armsChoice === 'off') return;
+    const info = this.startBehaviour(ci, armsCounterbalance as unknown as AnyDef, { style: this.armsChoice }, { priority: PRIORITY.upperBody }, fadeIn);
+    if (info) this.armsLayers.push(info);
+  }
+
+  /** Switch the arms layer live (no reload). */
+  setArms(choice: ArmsChoice): void {
+    if (choice === this.armsChoice) return;
+    this.armsChoice = choice;
+    for (const info of this.armsLayers) if (this.userLayers.includes(info)) this.stopLayer(info);
+    this.armsLayers = [];
+    if (this.opts.balance) for (const c of this.characters) this.startArms(c.id, true);
+  }
+
   private startBase(): void {
     this.toneLayers = [];
+    this.armsLayers = [];
     for (const c of this.characters) {
-      if (this.opts.balance) this.startBehaviour(c.id, balanceDef(this.opts.balanceImpl) as unknown as AnyDef, {}, { priority: 0 }, false);
-      else c.behaviours.start(createToneController(1).def, {}, { fadeIn: 0, priority: 0 }); // rest pose at nominal tone
+      if (this.opts.balance) {
+        this.startBehaviour(c.id, balanceDef(this.opts.balanceImpl) as unknown as AnyDef, {}, { priority: 0 }, false);
+        this.startArms(c.id, false);
+      } else c.behaviours.start(createToneController(1).def, {}, { fadeIn: 0, priority: 0 }); // rest pose at nominal tone
       const h = c.behaviours.start(this.tone.def, {}, { fadeIn: 0, priority: 100 });
       h.setWeight(this.tone.tone === 1 ? 0 : 1);
       this.toneLayers.push(h);
@@ -411,7 +447,7 @@ export class LiveSession {
 
   startRecording(): void {
     this.recorder = new Recorder(this.world, { scenario: 'live-session', seed: this.seed, diagnosticsEvery: 5, expectedSteps: 3600 });
-    this.recorder.setMeta({ source: 'sandbox live', characters: this.characters.length, tone: this.tone.tone, pinned: this.pinnedFlag, terrain: this.opts.terrain, balance: this.opts.balance ? this.opts.balanceImpl : 'off' });
+    this.recorder.setMeta({ source: 'sandbox live', characters: this.characters.length, tone: this.tone.tone, pinned: this.pinnedFlag, terrain: this.opts.terrain, balance: this.opts.balance ? this.opts.balanceImpl : 'off', arms: this.armsChoice });
   }
 
   /** Mark an event on the recording timeline (e.g. a click-to-shoot hit). */

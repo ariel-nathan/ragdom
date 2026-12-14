@@ -96,6 +96,14 @@
             </select>
           </div>
           <div class="row">
+            <label for="sel-arms">Arms</label>
+            <select id="sel-arms" title="Arms over the balance (armsCounterbalance). Remembered; ?arms=natural|classic|off">
+              <option value="natural">natural (relaxed, swing)</option>
+              <option value="classic">held (old)</option>
+              <option value="off">off (balance only)</option>
+            </select>
+          </div>
+          <div class="row">
             <label for="rng-tone">Tone</label>
             <input type="range" id="rng-tone" min="0" max="2" step="0.05" value="1" title="Muscle tone. 0 = muscles off (a 2 N·s chest nudge is added: a symmetric limp body can balance)" />
             <span id="val-tone" class="val">1.00</span>
@@ -208,7 +216,7 @@
           </div>
         </details>
 
-        <p class="note">URL: <code>?terrain= &amp;balance=A|B|0 &amp;tone= &amp;pin=1 &amp;seed= &amp;characters= &amp;dev=1 &amp;replay=</code></p>
+        <p class="note">URL: <code>?terrain= &amp;balance=A|B|0 &amp;arms=natural|classic|off &amp;tone= &amp;pin=1 &amp;seed= &amp;characters= &amp;dev=1 &amp;replay=</code></p>
       </aside>
     </div>
 
