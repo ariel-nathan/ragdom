@@ -87,7 +87,9 @@ const HEADING_SPAN = Math.PI / 4;
 // (SINK_RATE 0.5 -> 1/3 and the reference moved forward by sinkFwd: at 0.5/s the knees fold late and fast, the hips go back
 // 0.1 m in 0.5 s and the sunk stance stepped backward, about 0.25 m/s, strength 0.5 to maxSteps; measured 0 steps over 10 seeds at
 // strength 1 and 0.5 with both changes)
-const SINK_RATE = 1 / 3, SINK_KNEE = 72 * Math.PI / 180, SINK_LEAN = 0.3, SINK_DROP = 0.6, SINK_GIVE = 0.6, SINK_STEP = 2;
+/** Largest rate at which the applied sink follows the `sink` param (1/s): sink 0 -> 1 takes 1 / SINK_RATE s. */
+export const SINK_RATE = 1 / 3;
+const SINK_KNEE = 72 * Math.PI / 180, SINK_LEAN = 0.3, SINK_DROP = 0.6, SINK_GIVE = 0.6, SINK_STEP = 2;
 /** favourLeft / favourRight: load share moved off a fully spared leg in double stance (0.5 → 0.25 at favour 1). */
 const FAVOUR_SHIFT = 0.25;
 /** favourLeft / favourRight in recovery steps: score penalty (m) for lifting the good leg, and the share of the way to the shortest swing time its swing is shortened, per unit of favour. */
