@@ -174,6 +174,16 @@ export interface AnimRun {
   readonly fellAt: number;
   readonly fallReason: string;
   readonly balanceSteps: number;
+  /** bodyBalanceB movingStart run-out (its runOutEnd event): steps and COM distance (m) from the take-over until the body is
+   *  below about 0.9 m/s; NaN when there was no run-out or it did not end. */
+  readonly runOutSteps: number;
+  readonly runOutDist: number;
+  /** Braking impulse (N s) the run-out assist applied (its runOutAssist event; 0 when runOutAssist is 0 or never fired). */
+  readonly runOutAssistImpulse: number;
+  /** From the take-over until the horizontal COM speed first falls below 0.2 m/s (not fallen): balance steps and COM
+   *  distance (m); NaN when it never does. */
+  readonly stopSteps: number;
+  readonly stopDist: number;
   readonly returned: boolean;
   readonly returnAt: number;
   /** During the blend back and 0.5 s after it: largest pelvis velocity change per step (m/s) and height change (m). */
@@ -224,6 +234,15 @@ export async function runAnim(spec: AnimSpec, seed: number, spine = 2, source: '
   let switchPos = Number.NaN, switchCom = Number.NaN, switchNow = Number.NaN, pendingSwitch = -1;
   const comBefore = [0, 0, 0], impulse: [number, number, number] = [0, 0, 0];
   let fellAt = Number.NaN, fallReason = '', balSteps = 0, returned = false, returnAt = Number.NaN;
+  let roAssist = 0;
+  let roSteps = Number.NaN, roDist = Number.NaN, stopSteps = Number.NaN, stopDist = Number.NaN;
+  const com0 = [Number.NaN, 0, 0];
+  const comPos = (s: Float32Array, out: number[]): void => {
+    out[0] = 0; out[1] = 0; out[2] = 0;
+    for (let q = 0; q < P; q++) { const m = rig.partMass[q]!, o = STATE_STRIDE * q; out[0] += m * s[o]!; out[1] += m * s[o + 1]!; out[2] += m * s[o + 2]!; }
+    out[0] /= M; out[1] /= M; out[2] /= M;
+  };
+  const cp = [0, 0, 0];
   let blendFrom = -1, blendY0 = 0, retSpeedJump = 0, retHeightJump = 0, retUntil = -1;
   const baseJumps: number[] = [];
   let maxPen = 0, maxLim = 0, nan = false, msA = 0, nA = 0, msP = 0, nP = 0;
@@ -294,7 +313,19 @@ export async function runAnim(spec: AnimSpec, seed: number, spine = 2, source: '
       events.push(`${t.toFixed(2)} ${e.type}${'reason' in e ? ` ${e.reason}` : ''}${'part' in e ? ` ${e.part}` : ''}`);
       onEvent(e, i);
     }
-    for (const e of c.behaviours.events) if (e.behaviour === bodyBalanceB.id && e.type === 'step') balSteps++;
+    for (const e of c.behaviours.events) {
+      if (e.behaviour !== bodyBalanceB.id) continue;
+      if (e.type === 'step') balSteps++;
+      else if (e.type === 'runOutEnd' && !(roSteps === roSteps)) { roSteps = Number(e.data?.steps); roDist = Number(e.data?.distance); }
+      else if (e.type === 'runOutAssist') roAssist += Number(e.data?.impulse);
+    }
+    // run-out / stopping distance from the take-over
+    if (takeovers > 0 && !(stopDist === stopDist) && !(fellAt === fellAt)) {
+      comPos(st, cp);
+      if (!(com0[0] === com0[0])) { com0[0] = cp[0]!; com0[2] = cp[2]!; }
+      comVel(st, cv);
+      if (Math.hypot(cv[0]!, cv[2]!) < 0.2 && anim.mode === 'physical') { stopDist = Math.hypot(cp[0]! - com0[0]!, cp[2]! - com0[2]!); stopSteps = balSteps; }
+    }
     // switch continuity: the step in which the body became physical
     if (pendingSwitch >= 0 && pendingSwitch <= i) {
       // horizontal COM velocity after the first physical step vs the last animated one, minus the applied impulse / mass
@@ -400,7 +431,7 @@ export async function runAnim(spec: AnimSpec, seed: number, spine = 2, source: '
     slipMean: slips.length ? slips.reduce((a, b) => a + b, 0) / slips.length : Number.NaN, slipP95: quantile(slips, 0.95), slipMax,
     footPenMax: footPen, speed, speedErr: Math.abs(speed - want), turnRate, turnErr: spec.turn !== undefined && turnRate === turnRate ? Math.abs(turnRate - spec.turn) : Number.NaN,
     takeovers, takeoverReason: reason, takeoverPart: tPart, takeoverAt: tAt, switchPosJump: switchPos, switchComJump: switchNow, switchComStep: switchCom, velClamp,
-    outcome, fellAt, fallReason, balanceSteps: balSteps, returned, returnAt, returnSpeedJump: returned ? retSpeedJump : Number.NaN,
+    outcome, fellAt, fallReason, balanceSteps: balSteps, runOutSteps: roSteps, runOutDist: roDist, runOutAssistImpulse: roAssist, stopSteps, stopDist, returned, returnAt, returnSpeedJump: returned ? retSpeedJump : Number.NaN,
     returnHeightJump: returned ? retHeightJump : Number.NaN, baseSpeedJump: quantile(baseJumps, 0.95),
     maxPenetration: maxPen, maxLimitDeg: maxLim, hasNaN: nan, msAnimated: nA ? msA / nA : Number.NaN, msPhysical: nP ? msP / nP : Number.NaN,
     hash: h.toString(16).padStart(8, '0'), events,

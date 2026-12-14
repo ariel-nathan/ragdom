@@ -494,7 +494,8 @@ export class AnimatedLocomotion {
   private emit(e: AnimEvent): void { (this.updating ? this.events : this.queued).push(e); }
 
   private startBalance(): void {
-    const prm = { ...this.balParams, favourLeft: this.favour[0], favourRight: this.favour[1], warmStart: true };
+    // movingStart: a body taken over at speed runs out to a stop (bodyBalanceB params.movingStart; it implies warmStart)
+    const prm = { ...this.balParams, favourLeft: this.favour[0], favourRight: this.favour[1], warmStart: true, movingStart: true };
     this.balLayer = this.character.behaviours.start(bodyBalanceB, prm as never, { fadeIn: 0 });
     this.balStepInFlight = false;
   }
@@ -509,7 +510,7 @@ export class AnimatedLocomotion {
     const p = (l as unknown as { params?: Record<string, unknown> }).params;
     if (!p || typeof p !== 'object') return;
     const out: Record<string, unknown> = {};
-    for (const k in p) if (k in bodyBalanceB.params && k !== 'warmStart') out[k] = p[k];
+    for (const k in p) if (k in bodyBalanceB.params && k !== 'warmStart' && k !== 'movingStart') out[k] = p[k];
     this.balParams = out;
   }
 

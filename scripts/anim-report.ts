@@ -105,6 +105,18 @@ for (const k of order) {
 }
 out(`\nTotals: ${tot.runs} runs, ${tot.took} took over, ${tot.rec} recovered (${tot.ret} returned to animation), ${tot.fall} clean falls, ${tot.fail} failed.`);
 
+// ---- run-out (recovered runs) ----
+out('\n## Run-out of recovered runs (bodyBalanceB movingStart: steps / COM distance from the take-over until below ~0.9 m/s; stop: until the COM is below 0.2 m/s; mean [min-max])');
+out('| trigger | speed | recovered | run-outs | run-out steps | run-out dist (m) | stopped | stop steps | stop dist (m) |');
+out('|---|---|---|---|---|---|---|---|---|');
+for (const k of order) {
+  const rs = groups.get(k)!.filter((r) => r.outcome === 'recovered'), [trig, v] = k.split('|');
+  if (!rs.length) continue;
+  const st = (a: number[], d = 2): string => { const x = a.filter((y) => y === y); return x.length ? `${f(x.reduce((p, q) => p + q, 0) / x.length, d)} [${f(Math.min(...x), d)}-${f(Math.max(...x), d)}]` : '-'; };
+  const ro = rs.filter((r) => r.runOutSteps === r.runOutSteps), so = rs.filter((r) => r.stopDist === r.stopDist);
+  out(`| ${trig} | ${v} | ${rs.length} | ${ro.length} | ${st(ro.map((r) => r.runOutSteps), 1)} | ${st(ro.map((r) => r.runOutDist))} | ${so.length} | ${st(so.map((r) => r.stopSteps), 1)} | ${st(so.map((r) => r.stopDist))} |`);
+}
+
 // ---- return to animation ----
 const rets = ok.filter((r) => r.returned);
 if (rets.length) {
