@@ -118,6 +118,9 @@
             <label class="inline" title="Animated walking (needs balance B): the animation poses the body (W / S walk and stop, A / D turn, speeds in the toolbar); a hit hands it to physics and it blends back once balanced. Changing it resets. Remembered; ?walking=1"><input type="checkbox" id="chk-walking" /> Walking (animated)</label>
           </div>
           <div class="row">
+            <label class="inline" title="Animated get-up: a fallen character that has come to rest gets up after a short wait (the clip matching how it lies; a hit while getting up hands it back to the fall). Unconscious or dying characters stay down. Live, remembered; ?getup=1"><input type="checkbox" id="chk-getup" /> Get up after falls</label>
+          </div>
+          <div class="row">
             <label class="inline" title="An unhurt character's legs tire on every recovery step of a stagger, so a long stagger ends: it steadies or goes down (bodyBalanceB staggerFatigue 0.15, hipsLow 0.8; current balance only). Live, remembered; ?tire=1"><input type="checkbox" id="chk-tire" /> Tire in long staggers</label>
           </div>
           <div class="row">

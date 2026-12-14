@@ -140,6 +140,7 @@ async function main(): Promise<void> {
       onWalking: (on) => { if (stopped) return; session.setWalking(on); ui.setWalking(session.walking); ui.setWalkCommand(0); markers.clear(); strip.clear(); },
       onWalk: (v) => walkAt(v),
       onTire: (on) => { if (!stopped) session.setTire(on); },
+      onGetUp: (on) => { if (!stopped) session.setGetUp(on); },
       onArms: (choice) => { const a = parseArms(choice); if (a && !stopped) session.setArms(a); },
       onRecordToggle: () => toggleRecording(),
       onRecordReplay: () => { if (lastRecording) showReplay(canvas, view, { recording: lastRecording, label: 'live session', approximatedBodies: [] }, stopLive); },
@@ -169,12 +170,14 @@ async function main(): Promise<void> {
     const falls = parseFalls(params.get('falls')) ?? parseFalls(ui.storedFalls) ?? 'protective';
     const walking = params.has('walking') ? params.get('walking') === '1' : ui.storedWalking;
     const tire = params.has('tire') ? params.get('tire') === '1' : ui.storedTire;
-    session = await LiveSession.create({ characters: intParam('characters', 1), seed, tone: initialTone, pin: params.get('pin') === '1', terrain, balance, balanceImpl, arms, falls, walking, tire, spine: params.get('spine') === '4' ? 4 : 2, gait: params.get('gait') === 'procedural' ? 'procedural' : 'clip' });
+    const getUp = params.has('getup') ? params.get('getup') === '1' : ui.storedGetUp;
+    session = await LiveSession.create({ characters: intParam('characters', 1), seed, tone: initialTone, pin: params.get('pin') === '1', terrain, balance, balanceImpl, arms, falls, walking, tire, getUp, spine: params.get('spine') === '4' ? 4 : 2, gait: params.get('gait') === 'procedural' ? 'procedural' : 'clip' });
     ui.setArms(arms);
     ui.setFalls(falls);
     ui.setWalking(session.walking);
     ui.setWalkCommand(0);
     ui.setTire(session.tire, balance && balanceImpl === 'B');
+    ui.setGetUp(session.getUp);
   } catch (err) {
     console.error(err);
     ui.showBanner('Could not create the world', err instanceof Error ? err.message : String(err));

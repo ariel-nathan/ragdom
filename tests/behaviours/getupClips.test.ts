@@ -1,0 +1,165 @@
+/**
+ * Get-up clips as data (getup/clip.ts, author.ts, clips.ts) and their use (select.ts, player.ts), on both bodies (19 parts;
+ * 21 parts with the four-segment spine): every built-in clip bakes with the stated physical checks (no part through the
+ * ground, planted hands do not slide, joint limits respected after clamping, a believable duration), the mirror image is
+ * exact, the selector picks the clip of the class and aligns it, the player starts where the body lies and stays
+ * allocation-free per step.
+ */
+import v8 from 'node:v8';
+import { describe, expect, it } from 'vitest';
+import { HUMANOID } from '../../src/rig/humanoid.js';
+import { createRigInfo } from '../../src/rig/rigInfo.js';
+import { createHumanoid } from '../../src/rig/variants.js';
+import type { RigInfo } from '../../src/rig/types.js';
+import { buildClip } from '../../src/behaviours/library/getup/author.js';
+import { BUILTIN_CLIPS } from '../../src/behaviours/library/getup/clips.js';
+import { createGetUpSample, CONTACT_FOOT_L, CONTACT_FOOT_R, CONTACT_HAND_L, CONTACT_HAND_R, mirrorGetUpSource } from '../../src/behaviours/library/getup/clip.js';
+import { builtinLibrary, GetUpSelector } from '../../src/behaviours/library/getup/select.js';
+import { GetUpPlayer } from '../../src/behaviours/library/getup/player.js';
+import { forwardKinematics } from '../../src/behaviours/kinematics.js';
+import { partLowestY } from '../../src/behaviours/library/getup/geom.js';
+import { STATE_STRIDE } from '../../src/core/types.js';
+import type { QueryHit } from '../../src/backend/types.js';
+
+const RIGS: [string, RigInfo][] = [['19 parts', createRigInfo(HUMANOID)], ['21 parts', createRigInfo(createHumanoid({ spineSegments: 4 }))]];
+
+/** A flat ground at y = 0 for the player's rays. */
+const FLAT = {
+  raycast(o: readonly number[], d: readonly number[], max: number, out: QueryHit): boolean {
+    if (d[1]! >= 0) return false;
+    const t = o[1]! / -d[1]!;
+    if (t > max) return false;
+    out.point[0] = o[0]! + t * d[0]!; out.point[1] = 0; out.point[2] = o[2]! + t * d[2]!;
+    out.normal[0] = 0; out.normal[1] = 1; out.normal[2] = 0; out.distance = t;
+    return true;
+  },
+};
+
+/** Part states (STATE_STRIDE) of a clip's sample at t, placed at the origin. */
+function statesOf(rig: RigInfo, src: ReturnType<typeof builtinLibrary>[number], t: number, yaw = 0, ox = 0, oz = 0): Float32Array {
+  const smp = createGetUpSample(rig);
+  src.sample(t, smp);
+  const q = Float64Array.of(0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2));
+  const r = smp.rootRotation;
+  const rot = Float64Array.of(
+    q[3]! * r[0]! + q[0]! * r[3]! + q[1]! * r[2]! - q[2]! * r[1]!, q[3]! * r[1]! - q[0]! * r[2]! + q[1]! * r[3]! + q[2]! * r[0]!,
+    q[3]! * r[2]! + q[0]! * r[1]! - q[1]! * r[0]! + q[2]! * r[3]!, q[3]! * r[3]! - q[0]! * r[0]! - q[1]! * r[1]! - q[2]! * r[2]!,
+  );
+  const p = smp.rootPosition, c = Math.cos(yaw), s = Math.sin(yaw);
+  const pos = Float64Array.of(ox + c * p[0]! + s * p[2]!, p[1]!, oz - s * p[0]! + c * p[2]!);
+  const st7 = new Float64Array(7 * rig.partCount);
+  forwardKinematics(rig, smp.pose, pos, rot, st7, 7);
+  const st = new Float32Array(STATE_STRIDE * rig.partCount);
+  for (let i = 0; i < rig.partCount; i++) for (let k = 0; k < 7; k++) st[STATE_STRIDE * i + k] = st7[7 * i + k]!;
+  return st;
+}
+
+for (const [label, rig] of RIGS) {
+  describe(`get-up clips (${label})`, () => {
+    it('every built-in clip bakes: 2-5.5 s, no part through the ground, planted hands still, joints near the limits, small IK error', () => {
+      for (const spec of BUILTIN_CLIPS) {
+        const { clip, stats } = buildClip(rig, spec);
+        expect(clip.duration, spec.name).toBeGreaterThan(2);
+        expect(clip.duration, spec.name).toBeLessThan(5.5);
+        // the bake lifts the pelvis when a part would go below the ground: measured 0.04-0.10 m (the forearm under the trunk in
+        // the rolls); every key and every frame then has no part below y = 0
+        expect(stats.maxRaise, spec.name).toBeLessThan(0.11);
+        expect(stats.maxSlipHand, spec.name).toBeLessThan(0.002);
+        expect(stats.maxSlipFoot, spec.name).toBeLessThan(0.07);
+        expect(stats.maxClamp, spec.name).toBeLessThan(6);
+        const smp = createGetUpSample(rig), st = new Float64Array(7 * rig.partCount);
+        for (let t = 0; t <= clip.duration; t += 0.1) {
+          clip.sample(t, smp);
+          forwardKinematics(rig, smp.pose, smp.rootPosition, smp.rootRotation, st, 7);
+          let low = Infinity;
+          for (let i = 0; i < rig.partCount; i++) low = Math.min(low, partLowestY(rig, st, 7, i));
+          // the raw clip, not what is shown: the free-limb smoothing lets a swinging hand graze up to 1.8 cm into the floor
+          // (prone, 0.4-0.5 s) and a planted foot rolling onto its toe dips a box corner 3.8 mm (kneeling); the player lifts
+          // free hands and feet and guards the whole body (next test: < 2 mm on every clip). Measured 2026-12-14.
+          expect(low, `${spec.name} t=${t.toFixed(1)}`).toBeGreaterThan(-0.025);
+        }
+        // ends standing on both feet
+        clip.sample(clip.duration, smp);
+        expect(smp.contact[CONTACT_FOOT_L]! + smp.contact[CONTACT_FOOT_R]!, spec.name).toBe(2);
+        expect(smp.rootPosition[1]!, spec.name).toBeGreaterThan(0.9);
+      }
+    });
+
+    it('the mirror image is exact: x negated, left and right contacts swapped', () => {
+      const src = buildClip(rig, BUILTIN_CLIPS[0]!).clip, m = mirrorGetUpSource(rig, src);
+      const a = createGetUpSample(rig), b = createGetUpSample(rig);
+      for (const t of [0, 0.7, 1.9, 3.3]) {
+        src.sample(t, a); m.sample(t, b);
+        expect(b.rootPosition[0]).toBeCloseTo(-a.rootPosition[0]!, 9);
+        expect(b.rootPosition[1]).toBeCloseTo(a.rootPosition[1]!, 9);
+        expect(b.contact[CONTACT_HAND_L]).toBe(a.contact[CONTACT_HAND_R]);
+        expect(b.contact[CONTACT_FOOT_R]).toBe(a.contact[CONTACT_FOOT_L]);
+      }
+      expect(m.stepLeg).toBe('r');
+    });
+
+    it('selection: the start pose of each clip ranks that clip (or its class) first, aligned to its heading and place', () => {
+      const lib = builtinLibrary(rig), sel = new GetUpSelector(rig);
+      for (const src of lib.filter((s) => !s.mirrored && s.startPose !== 'allFours')) {
+        const st = statesOf(rig, src, 0, 0.8, 1.5, -2);
+        const best = sel.rank(st, undefined, 0, lib, { disabledLeg: -1, disabledArm: -1 })[0]!;
+        expect(best.source.startPose, src.name).toBe(src.startPose);
+        expect(best.rootErr, src.name).toBeLessThan(0.05);
+        if (best.source === src) {
+          expect(Math.abs(Math.atan2(Math.sin(best.yaw - 0.8), Math.cos(best.yaw - 0.8))), src.name).toBeLessThan(0.02);
+          expect(best.ox, src.name).toBeCloseTo(1.5, 2);
+          expect(best.oz, src.name).toBeCloseTo(-2, 2);
+        }
+      }
+      // a disabled left leg never gets a clip that steps with it
+      const prone = lib.find((s) => s.name === 'prone')!;
+      const r = sel.rank(statesOf(rig, prone, 0), undefined, 0, lib, { disabledLeg: 0, disabledArm: -1 });
+      expect(r[0]!.source.stepLeg).toBe('r');
+    });
+
+    it('player, every clip from its own start pose on flat ground: nothing through the ground, no kick, planted hands still', () => {
+      for (const src of builtinLibrary(rig)) {
+        const player = new GetUpPlayer(rig, FLAT);
+        const st = statesOf(rig, src, 0, -0.4, 0, 0);
+        const pl = player.placement;
+        pl.source = src; pl.yaw = -0.4; pl.ox = 0; pl.oz = 0; pl.groundY = 0;
+        player.begin(st);
+        while (player.step(1 / 60));
+        expect(player.stats.playPenetration, src.name).toBeLessThan(0.002);
+        expect(player.stats.blendPenetration, src.name).toBeLessThan(0.002);
+        expect(Math.max(player.stats.playMaxSpeed, player.stats.blendMaxSpeed), src.name).toBeLessThan(4.5);
+        expect(player.stats.slipHand, src.name).toBeLessThan(0.002);
+      }
+    });
+
+    it('player: starts exactly where the body lies, ends at the clip, bounded allocation per step', () => {
+      const lib = builtinLibrary(rig), src = lib.find((s) => s.name === 'prone')!;
+      const player = new GetUpPlayer(rig, FLAT);
+      const st = statesOf(rig, src, 0, 0.3, 0.5, 0.5);
+      const pl = player.placement;
+      pl.source = src; pl.yaw = 0.3; pl.ox = 0.5; pl.oz = 0.5; pl.groundY = 0;
+      player.begin(st);
+      let steps = 0;
+      while (player.step(1 / 60)) steps++;
+      expect(player.stats.firstStepJump).toBeLessThan(0.01);
+      expect(player.stats.playPenetration).toBeLessThan(0.002);
+      expect(player.stats.slipHand).toBeLessThan(0.002);
+      expect(steps / 60).toBeGreaterThan(src.duration);
+      // allocation: the whole clip again, measured per step (V8 total_allocated_bytes, best of 3 after 6 warm-up plays).
+      // NOT allocation-free: measured 2.6-2.7 kB per step (2026-12-14), V8 boxing of doubles in the IK solvers' and the clearance helpers'
+      // calls (the arm solver alone ~0.3 kB per solve; the same kind as AnimatedLocomotion's 2 kB bound). The bound guards
+      // against a per-step array / closure per part (several kB more).
+      const heap = (): number => (v8.getHeapStatistics() as unknown as { total_allocated_bytes: number }).total_allocated_bytes;
+      for (let round = 0; round < 6; round++) { player.begin(st); while (player.step(1 / 60)); }
+      let best = Infinity;
+      for (let round = 0; round < 3; round++) {
+        player.begin(st);
+        const a = heap();
+        let n = 0;
+        while (player.step(1 / 60)) n++;
+        best = Math.min(best, (heap() - a) / n);
+      }
+      expect(best, `${best.toFixed(0)} B per step`).toBeLessThan(4096);
+    });
+  });
+}

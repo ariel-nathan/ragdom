@@ -1,9 +1,8 @@
 /**
- * bodyGetUp on the real world, from real falls (phase 5 runs, no staged poses). These pin what works today
- * (docs/GETUP-NOTES.md): the resting pose is classified from the measured body, the prone plan gets the body from lying
- * prone up onto hands and knees / sitting back, unconscious or disabled characters stay down, a knocked-out character tries
- * once it wakes, and a shove during a get-up hands back to bodyFall. A full stand-up from a fall is not reached yet, so no
- * test asserts one.
+ * The animated get-up on the real world, from real falls (phase 5 runs, no staged poses; docs/GETUP-NOTES.md): the resting
+ * pose is classified from the measured body, the matching clip plays and the body ends standing on the balancer, holding
+ * 3 s and a light push; unconscious or dying characters stay down; a knocked-out character gets up once it wakes; a shove
+ * during the get-up hands the body back to bodyFall without an explosion; same seed, same final state.
  */
 import { describe, expect, it } from 'vitest';
 import { LIBRARY } from '../../../src/behaviours/library/index.js';
@@ -15,52 +14,53 @@ const scenario = (name: string) => {
   return s;
 };
 
-describe('bodyGetUp (real world, after real falls)', () => {
-  it('is off by default: not in the library', () => {
-    expect(LIBRARY.some((d) => d.id === 'bodyGetUp')).toBe(false);
+describe('animated get-up (real world, after real falls)', () => {
+  it('is off by default: no get-up behaviour in the library', () => {
+    expect(LIBRARY.some((d) => /getup/i.test(d.id))).toBe(false);
   });
 
-  it('forward fall: classified prone, the prone plan gets past the push-up (sitting back on the heels)', async () => {
-    const a = await runPhase5(scenario('push150/0'), 1);
+  it('forward fall: classified prone, stands up and holds (balancer, light push)', async () => {
+    const s = scenario('push150/0');
+    const a = await runPhase5(s, 1);
     expect(a.fell).toBe(true);
     expect(a.startPose).toBe('prone');
-    expect(a.furthest).toBeGreaterThanOrEqual(2);
-    expect(a.penetration).toBeLessThanOrEqual(0);
-    expect(a.limitViolationDeg).toBeLessThan(5);
-  }, 120000);
+    expect(a.stood).toBe(true);
+    expect(phase5Checks(s, a).filter((c) => !c.pass).map((c) => c.name)).toEqual([]);
+  }, 180000);
 
-  it('backward fall: classified supine', async () => {
+  it('backward fall: classified supine, stands up', async () => {
     const a = await runPhase5(scenario('push150/180'), 1);
     expect(a.startPose).toBe('supine');
-    expect(a.acted).toBe(true);
-  }, 120000);
+    expect(a.stood).toBe(true);
+  }, 180000);
 
-  it('unconscious or with a disabled leg: stays down', async () => {
-    for (const n of ['refuse/unconscious', 'refuse/legDisabled']) {
+  it('unconscious, dying or with a disabled leg: stays down with the reason', async () => {
+    for (const n of ['refuse/unconscious', 'refuse/legDisabled', 'refuse/dying']) {
       const s = scenario(n);
       const a = await runPhase5(s, 1);
-      expect(a.acted, n).toBe(false);
-      expect(a.refused, n).not.toBe('');
+      expect(a.attempts, n).toBe(0);
+      expect(a.refused, n).toBe(s.reason);
       expect(phase5Checks(s, a).every((c) => c.pass), n).toBe(true);
     }
-  }, 240000);
+  }, 360000);
 
-  it('knocked out: refuses while unconscious, tries after waking', async () => {
+  it('knocked out: refuses while unconscious, gets up after waking', async () => {
     const a = await runPhase5(scenario('knockout/wake'), 1);
     expect(a.refused).toBe('unconscious');
-    expect(a.acted).toBe(true);
-  }, 120000);
+    expect(a.stood).toBe(true);
+  }, 180000);
 
-  it('a shove during the get-up interrupts it and bodyFall takes the body again', async () => {
-    const s = scenario('interrupt/shove');
+  it('a shove during the get-up interrupts it, bodyFall takes the body, no explosion', async () => {
+    const s = scenario('interrupt/mid');
     const a = await runPhase5(s, 1);
     expect(a.interrupted).toBeGreaterThan(0);
     expect(a.fallRestarted).toBe(true);
-  }, 120000);
+    expect(a.shoveSpeed).toBeLessThan(15);
+  }, 180000);
 
   it('deterministic: the same seed gives the same final state', async () => {
     const s = scenario('push150/0');
     const [a, b] = [await runPhase5(s, 2), await runPhase5(s, 2)];
     expect(a.hash).toBe(b.hash);
-  }, 240000);
+  }, 360000);
 });

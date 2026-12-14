@@ -22,6 +22,7 @@ import type { FootEvent } from './footMarkers';
 import { characterState, conditionWords, worstBleed, type CharacterState } from './words';
 import { startFall } from '../../src/behaviours/library/falls/index';
 import { AnimatedLocomotion, createClipGait } from '../../src/behaviours/library/locomotion/animated/index';
+import { AnimatedGetUp } from '../../src/behaviours/library/getup/index';
 import { InjuryDirector, JOINT_SLOTS, type HitKind, type InjuryEvent, type Wound } from '../../src/behaviours/library/injury/index';
 import type { Vec3 } from '../../src/core/types';
 import { bodyLocalPoint } from './recordedWounds';
@@ -65,6 +66,9 @@ export interface LiveOptions {
   /** Walking: animation-driven locomotion (AnimatedLocomotion per character: kinematic while undisturbed, physical on
    *  a hit, back to animation once balanced). Needs balance B. */
   readonly walking?: boolean;
+  /** Get up after falls: an AnimatedGetUp per character (the clip matching how it lies, once at rest; ends in the walk
+   *  animation when walking is on, else on the balance). Default off. */
+  readonly getUp?: boolean;
   /** Unhurt characters tire in long staggers (bodyBalanceB staggerFatigue + hipsLow; B only). Default off. */
   readonly tire?: boolean;
   /** Spine segments of the body (`?spine=4`: the 21-part four-segment spine variant, src/rig/variants.ts). Default 2 (today's 19-part body). */
@@ -141,6 +145,8 @@ export class LiveSession {
   private fallsChoice: FallsChoice = 'protective';
   private walkingOn = false;
   private tireOn = false;
+  private getUpOn = false;
+  getUps: (AnimatedGetUp | undefined)[] = [];
   /** Per character (walking on): the locomotion controller, its start heading (rad, 0 = +Z) and the commanded speed. */
   walkers: (AnimatedLocomotion | undefined)[] = [];
   private walkHeading: number[] = [];
@@ -174,6 +180,7 @@ export class LiveSession {
     s.fallsChoice = opts.falls ?? 'protective';
     s.walkingOn = (opts.walking ?? false) && opts.balance && opts.balanceImpl === 'B';
     s.tireOn = opts.tire ?? false;
+    s.getUpOn = opts.getUp ?? false;
     s.terrain = buildTerrain(world, opts.terrain);
     const definition = createHumanoid({ spineSegments: opts.spine ?? 2 });
     for (let i = 0; i < opts.characters; i++) spawnStanding(world, { position: s.terrain.spawnAt(i * SPACING, 0), definition });
@@ -181,6 +188,7 @@ export class LiveSession {
     s.startBase();
     s.startInjuries();
     s.startWalkers();
+    s.startGetUps();
     if (opts.pin) s.setPinned(true);
     return s;
   }
@@ -328,6 +336,37 @@ export class LiveSession {
       this.walkHeading[c.id] = Number.isFinite(c.sensors.heading) ? c.sensors.heading : 0;
       this.walkCmd[c.id] = 0;
       this.fallenFor[c.id] = 0;
+    }
+  }
+
+  get getUp(): boolean {
+    return this.getUpOn;
+  }
+
+  /** Switch get-up after falls on / off (live; off hands a get-up in progress back to the fall). */
+  setGetUp(on: boolean): void {
+    if (on === this.getUpOn) return;
+    this.getUpOn = on;
+    this.startGetUps();
+  }
+
+  /**
+   * One AnimatedGetUp per character when get-up is on: armed by the fall's atRest (or the walker going 'fallen'), it waits
+   * for the body to settle, then plays the clip matching how it lies; with walking on it ends in the walk animation (the
+   * walker's playClip), else on bodyBalanceB. The condition comes from the injury director (unconscious, too weak, dead, or
+   * downed by blood loss: stays down; limb capabilities are not passed yet).
+   */
+  private startGetUps(): void {
+    for (const g of this.getUps) { g?.disable(); g?.dispose(); }
+    this.getUps = [];
+    if (!this.getUpOn) return;
+    for (const c of this.characters) {
+      const d = this.injuries[c.id];
+      this.getUps[c.id] = new AnimatedGetUp(this.world, c, {
+        anim: this.walkers[c.id],
+        handleFalls: !d,
+        condition: () => (d ? { consciousness: d.consciousness, strength: d.strength, dying: d.stage === 'dead', bleeding: d.stage === 'downed' } : {}),
+      });
     }
   }
 
@@ -606,6 +645,7 @@ export class LiveSession {
     this.startBase();
     this.startInjuries();
     this.startWalkers();
+    this.startGetUps();
     for (let i = 0; i < this.characters.length; i++) this.mark('injury:clear', { character: i });
     if (this.pinnedFlag) for (const c of this.characters) c.setPinned('pelvis', true);
     this.eventLog.length = 0;
@@ -656,6 +696,17 @@ export class LiveSession {
         this.eventLog.push(`${e.time.toFixed(2)}s c${i} walk: ${e.type}${'reason' in e ? ' ' + e.reason : ''}${'part' in e ? ' ' + e.part : ''}`);
         if (this.eventLog.length > EVENT_LOG) this.eventLog.shift();
         if (e.type === 'takeover' || e.type === 'fallen') this.mark(`walk:${e.type}`, { character: i });
+      }
+    }
+    for (let i = 0; i < this.getUps.length; i++) {
+      const g = this.getUps[i];
+      if (!g) continue;
+      g.update();
+      for (const e of g.events) {
+        const extra = Object.entries(e).filter(([k]) => k !== 'type' && k !== 'time').map(([k, v]) => `${k}=${typeof v === 'number' ? fmt(v, 2) : String(v)}`).join(' ');
+        this.eventLog.push(`${e.time.toFixed(2)}s c${i} getUp: ${e.type} ${extra}`);
+        if (this.eventLog.length > EVENT_LOG) this.eventLog.shift();
+        if (e.type !== 'getUp') this.mark(`getup:${e.type}`, { character: i });
       }
     }
     this.recorder?.capture();
