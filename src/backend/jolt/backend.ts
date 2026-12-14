@@ -59,6 +59,15 @@ const OL_WORLD = 0;
 const OL_CHARACTER = 1;
 const OL_PROP = 2;
 const NUM_OL = 3;
+/**
+ * Query-only object layers, one per non-empty layer mask m (bit i = object layer i): layer
+ * NUM_OL + m - 1 collides with exactly the layers in m. No body is ever put on them; they exist so
+ * a query's layer mask can be a native DefaultObjectLayerFilter instead of an ObjectLayerFilterJS,
+ * whose WASM -> JS callback per candidate body allocated on the JS heap (about 150 B per cast).
+ * They map to the moving broad-phase layer, which every body layer already collides with, so the
+ * object-vs-broad-phase table for the body layers is unchanged.
+ */
+const NUM_OL_ALL = NUM_OL + (1 << NUM_OL) - 1;
 const BP_STATIC = 0;
 const BP_MOVING = 1;
 
@@ -167,6 +176,9 @@ interface GroupRec {
   members: number[];
   /** disabled pairs, key = lo * 65536 + hi (sub-group slots) */
   disabled: Set<number>;
+  /** native "ignore this group's bodies" query filter (replaces a JS callback filter), rebuilt when `ignoreDirty` */
+  ignore: Jolt.IgnoreMultipleBodiesFilter;
+  ignoreDirty: boolean;
 }
 
 class ContactBufferImpl implements ContactBuffer {
@@ -398,11 +410,11 @@ class JoltBackend implements PhysicsBackend {
   private readonly olAll: Jolt.ObjectLayerFilter;
   private readonly bodyAll: Jolt.BodyFilter;
   private readonly shapeAll: Jolt.ShapeFilter;
-  private readonly olJS: Jolt.ObjectLayerFilterJS;
-  private readonly bodyJS: Jolt.BodyFilterJS;
-  private readonly idView: Jolt.BodyID;
-  private qLayerMask = 7;
-  private qExcludeGroup = -1;
+  /** native object-layer filters per layer mask (index = mask, 0 unused), see NUM_OL_ALL */
+  private readonly olMask: Jolt.ObjectLayerFilter[] = [];
+  /** prepareFilter's result (fields, so no object is allocated per query) */
+  private fOl!: Jolt.ObjectLayerFilter;
+  private fBody!: Jolt.BodyFilter;
   private sphere: Jolt.SphereShape | null = null;
   private sphereRadius = -1;
 
@@ -413,21 +425,25 @@ class JoltBackend implements PhysicsBackend {
     this.baseSubsteps = Math.max(1, Math.floor(o.substeps ?? 2));
 
     // ---- layers ----
-    const objectFilter = new J.ObjectLayerPairFilterTable(NUM_OL);
+    const objectFilter = new J.ObjectLayerPairFilterTable(NUM_OL_ALL);
     objectFilter.EnableCollision(OL_WORLD, OL_CHARACTER);
     objectFilter.EnableCollision(OL_WORLD, OL_PROP);
     objectFilter.EnableCollision(OL_CHARACTER, OL_CHARACTER);
     objectFilter.EnableCollision(OL_CHARACTER, OL_PROP);
     objectFilter.EnableCollision(OL_PROP, OL_PROP);
+    for (let m = 1; m < 1 << NUM_OL; m++) {
+      for (let l = 0; l < NUM_OL; l++) if ((m >> l) & 1) objectFilter.EnableCollision(NUM_OL + m - 1, l);
+    }
     const bpStatic = new J.BroadPhaseLayer(BP_STATIC);
     const bpMoving = new J.BroadPhaseLayer(BP_MOVING);
-    const bpInterface = new J.BroadPhaseLayerInterfaceTable(NUM_OL, 2);
+    const bpInterface = new J.BroadPhaseLayerInterfaceTable(NUM_OL_ALL, 2);
     bpInterface.MapObjectToBroadPhaseLayer(OL_WORLD, bpStatic);
     bpInterface.MapObjectToBroadPhaseLayer(OL_CHARACTER, bpMoving);
     bpInterface.MapObjectToBroadPhaseLayer(OL_PROP, bpMoving);
+    for (let q = NUM_OL; q < NUM_OL_ALL; q++) bpInterface.MapObjectToBroadPhaseLayer(q, bpMoving);
     J.destroy(bpStatic);
     J.destroy(bpMoving);
-    const bpFilter = new J.ObjectVsBroadPhaseLayerFilterTable(bpInterface, 2, objectFilter, NUM_OL);
+    const bpFilter = new J.ObjectVsBroadPhaseLayerFilterTable(bpInterface, 2, objectFilter, NUM_OL_ALL);
     const settings = new J.JoltSettings();
     settings.mObjectLayerPairFilter = objectFilter;
     settings.mBroadPhaseLayerInterface = bpInterface;
@@ -436,6 +452,8 @@ class JoltBackend implements PhysicsBackend {
     settings.mMaxBodyPairs = Math.max(4096, this.maxBodies * 8);
     settings.mMaxContactConstraints = Math.max(4096, this.maxBodies * 4);
     this.jolt = new J.JoltInterface(settings); // owns the layer filters from here on
+    this.olMask.push(null as unknown as Jolt.ObjectLayerFilter);
+    for (let m = 1; m < 1 << NUM_OL; m++) this.olMask.push(new J.DefaultObjectLayerFilter(objectFilter, NUM_OL + m - 1));
     J.destroy(settings);
     this.ps = this.jolt.GetPhysicsSystem();
     this.bi = this.ps.GetBodyInterface();
@@ -499,19 +517,8 @@ class JoltBackend implements PhysicsBackend {
     this.olAll = new J.ObjectLayerFilter();
     this.bodyAll = new J.BodyFilter();
     this.shapeAll = new J.ShapeFilter();
-    this.idView = makeView(J.BodyID);
-    this.olJS = new J.ObjectLayerFilterJS();
-    this.olJS.ShouldCollide = (layer: number): boolean => ((this.qLayerMask >> layer) & 1) === 1;
-    this.bodyJS = new J.BodyFilterJS();
-    this.bodyJS.ShouldCollide = (bodyIdPtr: number): boolean => {
-      setPtr(this.idView, bodyIdPtr);
-      const h = this.joltIndexToHandle[this.idView.GetIndex()] ?? -1;
-      return h < 0 || this.bodies[h]!.group !== this.qExcludeGroup;
-    };
-    this.bodyJS.ShouldCollideLocked = (bodyPtr: number): boolean => {
-      const h = this.ptrToHandle.get(bodyPtr);
-      return h === undefined || this.bodies[h]!.group !== this.qExcludeGroup;
-    };
+    this.fOl = this.olAll;
+    this.fBody = this.bodyAll;
   }
 
   // =====================================================================================
@@ -584,7 +591,11 @@ class JoltBackend implements PhysicsBackend {
     this.bodies[h] = rec;
     this.joltIndexToHandle[rec.joltIndex] = h;
     this.ptrToHandle.set(rec.ptr, h);
-    if (group >= 0) this.groups.get(group)!.members[sub] = h;
+    if (group >= 0) {
+      const g = this.groups.get(group)!;
+      g.members[sub] = h;
+      g.ignoreDirty = true;
+    }
     if (rec.report) this.ensureListener();
     return h;
   }
@@ -878,16 +889,41 @@ class JoltBackend implements PhysicsBackend {
   addForce(body: BodyId, force: Vec3, worldPoint?: Vec3): void {
     const r = this.bodyRec(body);
     if (r.motion !== 'dynamic') return;
-    if (worldPoint) this.pushForce(body, 0, force[0], force[1], force[2], worldPoint[0], worldPoint[1], worldPoint[2]);
-    else this.pushForce(body, 0, force[0], force[1], force[2], NaN, 0, 0);
-    this.applyForce(r, 0, force[0], force[1], force[2], worldPoint ? worldPoint[0] : NaN, worldPoint ? worldPoint[1] : 0, worldPoint ? worldPoint[2] : 0);
+    // inlined pushForce + applyForce, see addTorque
+    const x = force[0], y = force[1], z = force[2];
+    const n = this.forceCount;
+    if (n < this.forceBody.length) {
+      this.forceBody[n] = body;
+      this.forceKind[n] = 0;
+      const f = this.forceData;
+      f[n * 6] = x; f[n * 6 + 1] = y; f[n * 6 + 2] = z;
+      if (worldPoint) { f[n * 6 + 3] = worldPoint[0]; f[n * 6 + 4] = worldPoint[1]; f[n * 6 + 5] = worldPoint[2]; }
+      else { f[n * 6 + 3] = NaN; f[n * 6 + 4] = 0; f[n * 6 + 5] = 0; }
+      this.forceCount = n + 1;
+    }
+    this.sV.Set(x, y, z);
+    if (worldPoint) {
+      this.sR.Set(worldPoint[0], worldPoint[1], worldPoint[2]);
+      this.bi.AddForce(r.id, this.sV, this.sR, this.J.EActivation_Activate);
+    } else this.bi.AddForce(r.id, this.sV, this.J.EActivation_Activate);
   }
 
   addTorque(body: BodyId, torque: Vec3): void {
     const r = this.bodyRec(body);
     if (r.motion !== 'dynamic') return;
-    this.pushForce(body, 1, torque[0], torque[1], torque[2], NaN, 0, 0);
-    this.applyForce(r, 1, torque[0], torque[1], torque[2], NaN, 0, 0);
+    // Inlined pushForce + applyForce: callers pass both plain arrays and Float64Arrays, and the
+    // polymorphic element loads passed on as eight call arguments boxed every double (~100 B per call).
+    const x = torque[0], y = torque[1], z = torque[2];
+    const n = this.forceCount;
+    if (n < this.forceBody.length) {
+      this.forceBody[n] = body;
+      this.forceKind[n] = 1;
+      const f = this.forceData;
+      f[n * 6] = x; f[n * 6 + 1] = y; f[n * 6 + 2] = z; f[n * 6 + 3] = NaN; f[n * 6 + 4] = 0; f[n * 6 + 5] = 0;
+      this.forceCount = n + 1;
+    }
+    this.sV.Set(x, y, z);
+    this.bi.AddTorque(r.id, this.sV, this.J.EActivation_Activate);
   }
 
   /** Forces are remembered for the step so they can be re-applied when substeps run as separate Jolt steps. */
@@ -1317,30 +1353,47 @@ class JoltBackend implements PhysicsBackend {
   // queries
   // =====================================================================================
 
-  private prepareFilter(filter: QueryFilter | null): { ol: Jolt.ObjectLayerFilter; body: Jolt.BodyFilter } {
-    if (!filter) return { ol: this.olAll, body: this.bodyAll };
-    let ol: Jolt.ObjectLayerFilter = this.olAll;
-    if (filter.layers) {
+  /**
+   * Sets `fOl` / `fBody` to native Jolt filters for the query (no JS callbacks during the cast).
+   * Same accept sets as the former JS filters: the layer mask keeps bodies whose object layer is in
+   * it, excludeGroup drops the bodies of that collision group. Returns false when nothing can match
+   * (an empty layer list).
+   */
+  private prepareFilter(filter: QueryFilter | null): boolean {
+    this.fOl = this.olAll;
+    this.fBody = this.bodyAll;
+    if (!filter) return true;
+    const layers = filter.layers;
+    if (layers) {
       let mask = 0;
-      for (const l of filter.layers) mask |= 1 << layerIndex(l);
-      this.qLayerMask = mask;
-      ol = this.olJS;
+      for (let i = 0; i < layers.length; i++) mask |= 1 << layerIndex(layers[i]!);
+      if (mask === 0) return false;
+      this.fOl = this.olMask[mask]!;
     }
-    let body: Jolt.BodyFilter = this.bodyAll;
     if (filter.excludeGroup !== undefined && filter.excludeGroup >= 0) {
-      this.qExcludeGroup = filter.excludeGroup;
-      body = this.bodyJS;
+      const g = this.groups.get(filter.excludeGroup);
+      if (g) {
+        if (g.ignoreDirty) {
+          g.ignore.Clear();
+          for (let s = 0; s < g.members.length; s++) {
+            const h = g.members[s]!;
+            if (h >= 0) g.ignore.IgnoreBody(this.bodies[h]!.id);
+          }
+          g.ignoreDirty = false;
+        }
+        this.fBody = g.ignore;
+      }
     }
-    return { ol, body };
+    return true;
   }
 
   raycast(origin: Vec3, direction: Vec3, maxDistance: number, filter: QueryFilter | null, out: QueryHit): boolean {
     this.alive();
-    const f = this.prepareFilter(filter);
+    if (!this.prepareFilter(filter)) return false;
     this.rayOrigin.Set(origin[0], origin[1], origin[2]);
     this.rayDir.Set(direction[0] * maxDistance, direction[1] * maxDistance, direction[2] * maxDistance);
     this.rayCollector.Reset();
-    this.npq.CastRay(this.rray, this.raySettings, this.rayCollector, this.bpAll, f.ol, f.body, this.shapeAll);
+    this.npq.CastRay(this.rray, this.raySettings, this.rayCollector, this.bpAll, this.fOl, this.fBody, this.shapeAll);
     if (!this.rayCollector.HadHit()) return false;
     const hit = this.rayCollector.mHit;
     const h = this.joltIndexToHandle[hit.mBodyID.GetIndex()] ?? -1;
@@ -1361,7 +1414,7 @@ class JoltBackend implements PhysicsBackend {
   sphereCast(origin: Vec3, radius: number, direction: Vec3, maxDistance: number, filter: QueryFilter | null, out: QueryHit): boolean {
     this.alive();
     const J = this.J;
-    const f = this.prepareFilter(filter);
+    if (!this.prepareFilter(filter)) return false;
     if (!this.sphere || this.sphereRadius !== radius) {
       this.sphere?.Release();
       this.sphere = new J.SphereShape(radius);
@@ -1373,7 +1426,7 @@ class JoltBackend implements PhysicsBackend {
     this.sV.Set(direction[0] * maxDistance, direction[1] * maxDistance, direction[2] * maxDistance);
     const cast = new J.RShapeCast(this.sphere, this.oneV, start, this.sV);
     this.shapeCollector.Reset();
-    this.npq.CastShape(cast, this.shapeSettings, this.zeroR, this.shapeCollector, this.bpAll, f.ol, f.body, this.shapeAll);
+    this.npq.CastShape(cast, this.shapeSettings, this.zeroR, this.shapeCollector, this.bpAll, this.fOl, this.fBody, this.shapeAll);
     J.destroy(cast);
     if (!this.shapeCollector.HadHit()) return false;
     const hit = this.shapeCollector.mHit;
@@ -1510,7 +1563,11 @@ class JoltBackend implements PhysicsBackend {
       this.bi.DestroyBody(r.id);
       this.bodies[b] = null;
     }
-    for (const g of this.groups.values()) g.table.Release();
+    for (const g of this.groups.values()) {
+      g.table.Release();
+      J.destroy(g.ignore);
+    }
+    for (let m = 1; m < this.olMask.length; m++) J.destroy(this.olMask[m]!);
     this.groups.clear();
     this.sphere?.Release();
     this.sphere = null;
@@ -1519,7 +1576,7 @@ class JoltBackend implements PhysicsBackend {
     if (this.listener) J.destroy(this.listener);
     // (the manifold / BodyID views own no native memory)
     for (const o of [this.sV, this.sV2, this.sR, this.sQ, this.rray, this.raySettings, this.rayCollector, this.shapeSettings,
-      this.shapeCollector, this.zeroR, this.oneV, this.bpAll, this.olAll, this.bodyAll, this.shapeAll, this.olJS, this.bodyJS]) {
+      this.shapeCollector, this.zeroR, this.oneV, this.bpAll, this.olAll, this.bodyAll, this.shapeAll]) {
       J.destroy(o);
     }
   }
@@ -1573,7 +1630,7 @@ class JoltBackend implements PhysicsBackend {
     if (!g) {
       const table = new this.J.GroupFilterTable(GROUP_INITIAL_CAPACITY);
       table.AddRef();
-      g = { table, capacity: GROUP_INITIAL_CAPACITY, members: [], disabled: new Set() };
+      g = { table, capacity: GROUP_INITIAL_CAPACITY, members: [], disabled: new Set(), ignore: new this.J.IgnoreMultipleBodiesFilter(), ignoreDirty: true };
       this.groups.set(group, g);
     }
     return g;
@@ -1615,8 +1672,10 @@ class JoltBackend implements PhysicsBackend {
       }
     }
     g.members[sub] = -1;
+    g.ignoreDirty = true;
     if (g.members.every((m) => m === -1)) {
       g.table.Release();
+      this.J.destroy(g.ignore);
       this.groups.delete(group);
     }
   }
