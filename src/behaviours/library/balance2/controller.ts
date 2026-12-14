@@ -7,6 +7,7 @@
  */
 import type { QueryHit } from '../../../backend/types.js';
 import { GRAVITY, STATE_STRIDE } from '../../../core/types.js';
+import type { Rng } from '../../../core/types.js';
 import type { RigInfo } from '../../../rig/types.js';
 import { createLegIk, footRotation, type LegIk } from '../../ik/leg.js';
 import { setJointDofs } from '../../anatomy.js';
@@ -151,6 +152,8 @@ export const BALANCE_B_TUNING = {
   splitToeSink: 0,
   // splitKnee > 0: the rear (toe-standing) leg of a held split gives at the knee: its sole target rises by an offset integrated from
   // (measured load share - wanted toe share) x splitKnee (m/s per unit share), within [0, splitKneeMax] m (0 = off)
+  // (parked, off: the deeper split it was for, ~0.45 m back at sink >= 0.5, is not held yet and has no consumer while the
+  // kneel / lunge on top of it is out of reach; see the split notes in the report history)
   splitKnee: 0, splitKneeMax: 0.12,
   // liftLeg (param): the lifted foot's clearance (m), the weight shift + lift duration (s), and the give-up: the capture point this far
   // (m) outside the stance sole for liftOutT s ends the stance with balanceLost 'singleSupport'
@@ -168,6 +171,18 @@ export const BALANCE_B_TUNING = {
   liftRelT: 0.4, liftRelInset: 0.06,
   // liftGlide: after the set-down the balance point glides to the middle of the feet in liftGlide s
   liftGlide: 1.2,
+  // shuffle (param, liveliness): small voluntary weight-shift steps while standing undisturbed. Hazard rate per second =
+  // shuffle x (1 + shufLeanK x smoothed |load share L - R| (shufLeanTau s)) / shufMean, never sooner than shufMin s after the last
+  // landing / disturbance / start; the step (shufDur s, shufHeight m) moves the lighter foot toward its normal place under the body
+  // (as a closing step would) plus a seeded jitter of up to shufJit m along the heading (shufJitLat across), the whole move between
+  // shufLenMin and shufLen m; taken only while the capture point is at least shufMargin inside the support and the body is still
+  // (speed < shufSpeed). Touchdown settles like the liftLeg set-down (the reference glides over shufGlide s); no disturbance is raised.
+  shufMean: 6, shufMin: 3, shufLeanK: 4, shufLeanTau: 2, shufDur: 0.45, shufHeight: 0.035, shufJit: 0.04, shufJitLat: 0.015,
+  shufLen: 0.09, shufLenMin: 0.03, shufMargin: 0.03, shufSpeed: 0.06, shufGlide: 1.6,
+  // shuffle: the weight shift before it is slower (shufShift s glide over the stance foot, up to shufShiftMax s) and the foot lifts only
+  // once the COM has settled there (speed < shufReadyV); from the landing until shufGlide + 0.3 s later the COM may move up to
+  // shufSpeedTol m/s before it counts as a disturbance (the body travelling back to the middle on purpose)
+  shufShift: 0.8, shufShiftMax: 2, shufReadyV: 0.05, shufSpeedTol: 0.25,
   // favour with staggered feet (thigh-25): favCf scales the comForward offset by 1 - favCf x favour; favRot removes favRot x favour of
   // the offset's component along the sole-to-sole line where it moves the load toward the spared foot, and takes the share between the
   // soles (not the ankles); 0 = off (favRot 2: phase 4 936 -> 938, thigh-left-25 9 -> 10, thigh-right-25 8 -> 9; favCf did not help)
@@ -973,6 +988,9 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   let spSeen = 0, spF = 0, spL = 0, spT = 0;
   // liftLeg: the lifted foot (-1 none), the param as last acted on, time the capture point has been out of the stance sole
   let liftK = -1, liftSeen = 0, liftOutT = 0, liftFresh = false, liftDownK = -1, liftRel = false, liftRelT = 0;
+  // shuffle: its seeded stream (forked at the start; forking does not advance ctx.rng), the time eligible, the foot of the shuffle
+  // step under way (-1 none), the smoothed load imbalance
+  let shufRng: Rng | null = null, shufT = 0, shufK = -1, shufLd = 0, shufLand = -1e9;
   /** liftLeg: lift foot k (step in place with an open-ended hold at the top of its swing). */
   function commandLift(k: number): boolean {
     if (v.mode !== MODE_STAND || (k !== 0 && k !== 1)) return false;
@@ -1560,6 +1578,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       if (sw === cmdFoot) { hrTh[sw] = 0; hrW[sw] = 0; debug.heel[sw] = 0; cmdFoot = -1; }
     }
     v.refHold = false;
+    if (!voluntary) shufK = -1;
     v.swingSide = sw;
     v.swingDur = T;
     // requested (voluntary) steps and closing steps keep the plain swing: it meets the requested duration (S1)
@@ -1706,7 +1725,15 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     }
     v.calmLand = wasClosing;
     // (liftLeg: the lifted foot set down settles like a closing step: the reference glides to the middle)
-    if (sw === liftDownK) { liftDownK = -1; v.settleHold = false; refStart[0] = xi[0]!; refStart[1] = xi[1]!; v.refGlide = BALANCE_B_TUNING.liftGlide; copI[0] = copI[0]! * 0.3; copI[1] = copI[1]! * 0.3; return; }
+    // (shuffle: so does a shuffle step, unless a disturbance has come since)
+    if (sw === liftDownK || (sw === shufK && !v.disturbed)) {
+      v.refGlide = sw === liftDownK ? BALANCE_B_TUNING.liftGlide : BALANCE_B_TUNING.shufGlide;
+      if (sw === shufK) shufLand = v.time;
+      if (sw === liftDownK) liftDownK = -1;
+      shufK = -1;
+      v.settleHold = false; refStart[0] = xi[0]!; refStart[1] = xi[1]!; copI[0] = copI[0]! * 0.3; copI[1] = copI[1]! * 0.3; return;
+    }
+    shufK = -1;
     if (wasClosing) { copI[0] = copI[0]! * 0.3; copI[1] = copI[1]! * 0.3; return; }
     buildSupport();
     const m = polyN >= 3 ? (ga[0] = xi[0]!, ga[1] = xi[1]!, polygonDistanceA(poly, polyN, ga, ga, 7), ga[7]!) : -1;
@@ -2031,6 +2058,38 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     return Math.abs(dx * fx + dz * fz) > BALANCE_B_TUNING.closeDegLon || dx * fz - dz * fx < BALANCE_B_TUNING.closeLatMin;
   }
 
+  /** shuffle: count the eligible time and, by the seeded hazard, begin a small voluntary step; true when one was begun. */
+  function shuffleTick(ctx: BehaviourContext, sinceLand: number, settling: boolean): boolean {
+    const T = BALANCE_B_TUNING, dt = ctx.dt;
+    shufLd += (Math.abs(load[0]! - load[1]!) - shufLd) * Math.min(1, dt / T.shufLeanTau);
+    const ok = !v.disturbed && !settling && shufRng !== null && shufK < 0 && liftK < 0 && liftDownK < 0 && !liftRel && cmdFoot < 0 && !splitHold
+      && stance[0] === 1 && stance[1] === 1 && contact[0] === 1 && contact[1] === 1 && v.speed < T.shufSpeed && v.marginNow > T.shufMargin
+      && sinceLand > T.shufMin;
+    if (!ok) { shufT = 0; return false; }
+    shufT += dt;
+    if (shufT < T.shufMin) return false;
+    const rate = params.shuffle * (1 + T.shufLeanK * shufLd) / T.shufMean;
+    if (shufRng!.next() >= rate * dt) return false;
+    // the lighter foot (either, by the stream, when the two carry about the same)
+    const dl = load[0]! - load[1]!;
+    const k = Math.abs(dl) > 0.1 ? (dl > 0 ? 1 : 0) : (shufRng!.next() < 0.5 ? 0 : 1);
+    closingTarget(k, 0);
+    const fx = hfx(), fz = hfz();
+    const jf = shufRng!.range(-1, 1) * T.shufJit, jl = shufRng!.range(-1, 1) * T.shufJitLat;
+    let dx = cand[0]! - planted[3 * k]! + fx * jf + fz * jl, dz = cand[1]! - planted[3 * k + 2]! + fz * jf - fx * jl;
+    const d = Math.sqrt(dx * dx + dz * dz);
+    if (d > T.shufLen) { dx *= T.shufLen / d; dz *= T.shufLen / d; }
+    else if (d < T.shufLenMin) {
+      // (too small to show: the jitter's direction along the heading, at the least length)
+      const sg = jf >= 0 ? 1 : -1;
+      dx = fx * sg * T.shufLenMin; dz = fz * sg * T.shufLenMin;
+    }
+    req.foot = k; req.x = planted[3 * k]! + dx; req.z = planted[3 * k + 2]! + dz;
+    req.duration = T.shufDur; req.height = T.shufHeight; req.hold = 0; req.noShift = false; req.air = false; req.y = 0; req.recovery = false;
+    reqPending = true; cmdArm = false; shufK = k; shufT = 0;
+    return true;
+  }
+
   /** Which foot to move to restore a normal stance, or −1. */
   function abnormalStance(): number {
     if (splitHold) return -1; // (splitFoot: the split is the commanded stance)
@@ -2115,7 +2174,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       trailNeed = Math.sqrt((ga[0]! - v2[0]!) ** 2 + (ga[1]! - v2[1]!) ** 2) > TG.trailOut;
       if (trailNeed) need = true;
     }
-    if (need || (v.speed > 0.15 && !settling) || replant >= 0) {
+    const spTol = v.time - shufLand < v.refGlide + 0.3 ? BALANCE_B_TUNING.shufSpeedTol : 0.15;
+    if (need || (v.speed > spTol && !settling) || replant >= 0) {
       if (!v.disturbed) { v.disturbed = true; v.recoverySteps = 0; v.closeSteps = 0; v.staggerT = 0; }
     }
     if (v.disturbed) v.staggerT += dt;
@@ -2128,7 +2188,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       v.swingHold = req.hold;
       v.air = !!req.air; v.airY = req.y ?? 0;
       // (liftLeg: lifting a foot is a pose, not a disturbance: no recovery clock runs while it is held)
-      if (!v.disturbed && !(liftK >= 0 && req.foot === liftK)) { v.disturbed = true; v.recoverySteps = 0; v.closeSteps = 0; v.staggerT = 0; }
+      if (!v.disturbed && !(liftK >= 0 && req.foot === liftK) && !(shufK >= 0 && req.foot === shufK)) { v.disturbed = true; v.recoverySteps = 0; v.closeSteps = 0; v.staggerT = 0; }
       v.fixed = !!req.recovery;
       cmdGo = cmdArm; cmdArm = false;
       beginStep(ctx, req.foot, req.duration, false, !req.recovery);
@@ -2237,6 +2297,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         return;
       }
     }
+    // shuffle (liveliness): now and then a small weight-shift step while standing still
+    if (params.shuffle > 0 && shuffleTick(ctx, sinceLand, settling)) return;
     // recovered?
     if (v.disturbed && v.speed < 0.06 && v.marginNow > 0.02 && sinceLand > 0.2 && (!params.recentre || abnormalStance() < 0 || v.closeSteps >= 2)) v.calmT += dt;
     else v.calmT = 0;
@@ -2285,7 +2347,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     } else {
       ready = load[sw]! < BALANCE_B_TUNING.shiftLoadDone;
     }
-    if (ready || v.shiftT >= v.shiftMax || contact[sw] === 0) {
+    if (sw === shufK) ready = ready && v.speed < BALANCE_B_TUNING.shufReadyV;
+    if (ready || v.shiftT >= (sw === shufK ? BALANCE_B_TUNING.shufShiftMax : v.shiftMax) || contact[sw] === 0) {
       probeGround(ctx, swingTarget[0]!, swingTarget[2]!);
       liftOff();
     }
@@ -2431,7 +2494,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     if (v.mode === MODE_SHIFT) {
       // move the capture point (and with it the COM) over the stance foot: the reference glides there
       const sk = 1 - v.swingSide;
-      const a = smooth01(v.shiftT / BALANCE_B_TUNING.shiftGlide);
+      const a = smooth01(v.shiftT / (sk === 1 - shufK ? BALANCE_B_TUNING.shufShift : BALANCE_B_TUNING.shiftGlide));
       stanceAnchor(sk, 0.02);
       const tx = anc[0]!, tz = anc[1]!;
       const rx0 = xiRef[0]! + (tx - xiRef[0]!) * a, rz0 = xiRef[1]! + (tz - xiRef[1]!) * a;
@@ -3435,6 +3498,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       if (warmA) for (let k = 0; k < 2; k++) if (touching[k] === 0) { touchOff[k] = 2; warmFirst = true; }
       noiseX = new SmoothNoise(ctx.rng.fork(1), 0.25, params.swayAmplitude);
       noiseZ = new SmoothNoise(ctx.rng.fork(2), 0.2, params.swayAmplitude * 1.3);
+      shufRng = ctx.rng.fork(3); shufT = 0; shufK = -1; shufLd = 0; shufLand = -1e9;
       lastPose.set(ctx.below.pose);
       lastTone.set(ctx.below.tone);
       v.pelvisCmdY = P[1]!;
