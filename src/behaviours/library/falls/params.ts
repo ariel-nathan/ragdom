@@ -29,6 +29,7 @@ export const FALL_PARAMS = {
   descendSitLetGoY: { default: 0.45, min: 0.1, max: 0.9, unit: 'm', doc: 'Sit route: below this pelvis height the balance feedback stops and the body is let sit back.' },
   descendSitHandBack: { default: 0.2, min: 0, max: 0.6, unit: 'm', doc: 'Sit route: the hands go to the floor this far behind the pelvis, either side of it.' },
   descendLieTime: { default: 2.5, min: 0.3, max: 6, unit: 's', doc: 'Sit route: time to lie back from seated.' },
+  descendSitSideReach: { default: 0.25, min: 0, max: 0.6, unit: 'm', doc: 'Sit route with descendSide (side-sit): that hand goes to the floor this far outside that foot.' },
   descendAssist: { default: 0, min: 0, max: 0.15, doc: 'Descent (staged): optional hip helper force, a share of body weight, forward along the heading during stage 2 (over the toes onto the hands); 0 = pure physics. A non-physical assist: reported by a descentAssist event when on.' },
   descendSide: { default: 'none', options: ['none', 'left', 'right'], doc: 'Descent: go down toward this side (e.g. the good leg). Staged: the balance target moves descendSideShift toward that foot; open-loop: a descendSideAbd hip lean toward it.' },
   descendSideShift: { default: 0.06, min: 0, max: 0.15, unit: 'm', doc: 'Descent (staged) with descendSide: sideways shift of the balance target toward that foot.' },
