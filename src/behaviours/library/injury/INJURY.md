@@ -301,7 +301,7 @@ restarted balance layer (e.g. the walking controller handing back) gets them aga
 - weakening: bodyBalanceB `sink` ramps with blood loss to 0.5 at the sinking threshold (a half-squat with balance still
   active). A balance without `sink` gets `kneeBend` instead.
 - sinking: `sink` → 1; 0.5 s after it has had time to get there (the balance applies it at ≤ 1/3 per s since balance
-  5c2ad60, so sink 1 takes 3 s from 0; the director keeps a copy of the rate until the balance exports it) the director
+  5c2ad60, so sink 1 takes 3 s from 0; the director reads balance2's exported `SINK_RATE`) the director
   calls `startDescent(character, { strength, consciousness, capArmL, capArmR, capLegL, capLegR })`.
 - `balanceLost` at any stage: `startFall(character, { strength, consciousness, capArmL, capArmR, capLegL, capLegR })`.
 - unconscious or dead while still up: `startFall` with consciousness 0 (fully passive: a knocked-out neck stays loose).
