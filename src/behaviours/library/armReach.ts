@@ -149,6 +149,38 @@ const SLIP_TIME = 0.25, MAX_SLIPS = 4;
 /** hand: 'both': each hand this far (m) to the side of the contact point. At 5.5 cm the two hands touched
  *  and squeezed each other, bending a wrist up to 2.8° past its limit (stiff solver, 40 iterations). */
 const BOTH_HALF_GAP = 0.07;
+/** hand: 'both' with `stack`: the top hand's contact centre lies one hand thickness (STACK_LIFT, m: the hand capsule's
+ *  diameter) further out along the wound's normal than the bottom hand's, so its palm lies on the back of the bottom
+ *  hand and its press goes through it. Not within the tolerance STACK_WAIT (s) after its planned arrival, the top hand
+ *  goes beside the bottom one instead (centres STACK_SIDE apart along the surface). */
+const STACK_LIFT = 2 * HAND_RADIUS, STACK_WAIT = 0.3, STACK_SIDE = 2 * BOTH_HALF_GAP;
+/** releaseHand: the released hand backs off DROP_LIFT (m) along the normal over DROP_LIFT_TIME (s), then its commands
+ *  ease into the layers below over DROP_FADE (s). A bottom hand under a stacked one waits DROP_EASE (s) while the top
+ *  hand stops pressing and lifts DROP_HOVER (m) off it, then slides out DROP_SLIDE back along its own length (toward the
+ *  wrist, in the surface) over DROP_SLIDE_TIME; then the top hand comes down onto the wound at DROP_LAY (1/s, of one
+ *  hand thickness), pressing again as it lands. (Pressed through a hand that slid away, the top hand fell onto the wound,
+ *  5 cm in 0.1 s.) */
+const DROP_LIFT = 0.1, DROP_LIFT_TIME = 0.4, DROP_FADE = 0.6, DROP_LAY = 2.5;
+const DROP_EASE = 0.2, DROP_HOVER = 0.01, DROP_SLIDE = 0.15, DROP_SLIDE_TIME = 0.4;
+/** ... and the top hand comes down DROP_LAY_WAIT (s) after the bottom hand is out (as that eases away, its hand passes
+ *  under the top one). */
+const DROP_LAY_WAIT = 0.3;
+/** stack: the top hand's path takes STACK_DELAY (s) longer, so it lands after the bottom one (arriving first, it met the
+ *  bottom hand on its way in, 4 mm into it). */
+const STACK_DELAY = 0.25;
+/** ... and comes in from STACK_APPROACH (m) further out along the normal: from the usual approach point its way in ran
+ *  into the fingers of the bottom hand (which point to the top hand's side), and it stayed wedged there, 2.4 cm off. */
+const STACK_APPROACH = 0.1;
+/** The press of a stack is shared: the top hand presses STACK_PRESS_TOP of `press` through the bottom one, the bottom hand
+ *  STACK_PRESS_BOTTOM of it on its own. Two full presses (bottom squeezed between the top hand and the body) sank the
+ *  bottom hand's fingers 1.5-2 cm into the chest and the hands 5-8 mm into each other (the physics lets a loaded contact
+ *  creep within its penetration slop); a single hand pressed on its own sits 0.2 mm in. The top hand stops STACK_HOVER (m)
+ *  off the back of the bottom one and comes down and presses over STACK_LAND (s) after its arrival. */
+const STACK_PRESS_TOP = 0.5, STACK_PRESS_BOTTOM = 0.3, STACK_HOVER = 0.015, STACK_LAND = 0.4;
+/** stack: the top hand's place follows the bottom hand where it actually is (its offset from its own place, up to
+ *  STACK_FOLLOW m, smoothed at STACK_FOLLOW_RATE 1/s): aimed at the bottom hand's ideal place, the top hand pressed on
+ *  its edge and pushed it 2-2.5 cm off the wound. */
+const STACK_FOLLOW = 0.04, STACK_FOLLOW_RATE = 8;
 /** A hand still closing in on its target is not judged yet: every PROGRESS (m) it gains on its best
  *  distance so far restarts the clock of the decisions on a slow hand (replan, other hand, unreachable,
  *  assistNeeded). Without it those decisions flip on a few ms of arrival time (solver noise, the mirror side). */
@@ -449,6 +481,8 @@ export const armReach = defineBehaviour({
     correction: { default: 2, min: 0, max: 10, unit: '1/s', doc: 'Closed-loop sag correction gain (0 = open loop).' },
     tolerance: { default: 0.04, min: 0.005, max: 0.2, unit: 'm', doc: "Hand-to-target distance counted as 'reached' (about one hand radius)." },
     finishOnReach: { default: false, doc: 'On reaching, release (see release) and then succeed, instead of holding.' },
+    stack: { default: false, doc: "hand 'both': one hand on the wound (the one 'auto' would send) and the other palm on the back of it, pressing through it (two hands stacked on a heavy bleed); when the top hand cannot get there it goes beside the first one (side by side)." },
+    releaseHand: { default: 'none', options: ['none', 'left', 'right'], doc: 'Live: let one hand go while the other keeps holding. The released hand backs off the surface (from under a stacked hand: slides out to its own side), then eases into the layers below; a stacked hand left alone comes down onto the wound. Emits releasing {hand}.' },
     release: { default: false, doc: 'Live: let the arm go. Its commands ease into the layers below (hand ≤ ~2.5 m/s; over limp the tone just ramps out, no drive toward rest), then the behaviour succeeds. Emits releasing.' },
     maxJointSpeed: { default: 450, min: 50, max: 2000, unit: 'deg/s', doc: 'Cap on the commanded rotation speed of each arm joint (guards against IK branch flips).' },
   },
@@ -528,6 +562,18 @@ export const armReach = defineBehaviour({
     const lastDist = Float64Array.of(1e9, 1e9); // the hand's distance from its contact point at the last step
     const headRoute = new Uint8Array(2); // the hand's path is routed round the head (up its own side)
     const lateral = new Float64Array(2); // 'both': side-by-side shift along the surface (m)
+    // stack: per hand the stack level (0 on the wound, 1 on the back of the other hand; eased) and its target; the top hand
+    // (-1 none); the top hand fell back to side by side; set up for the current target
+    const lay = new Float64Array(2), layT = new Float64Array(2);
+    let stackTop = -1, stackBack = false, stackSet = false;
+    const keepPlan = new Uint8Array(2); // re-plan without the approach waypoint (a hand already held where it is)
+    // releaseHand: time since the hand's release began (0 = not released), done (faded out), its back-off direction (chest rest)
+    const dropT = new Float64Array(2), dropped = new Uint8Array(2), DD = new Float64Array(6);
+    // its wait (DROP_EASE from under a stacked hand, else 0) and back-off time; the press relief of a hand (m, this update)
+    const dropWait = new Float64Array(2), dropMove = new Float64Array(2), PL = new Float64Array(2), PLH = new Float64Array(2);
+    const evReleasing: { hand: string }[] = [{ hand: 'left' }, { hand: 'right' }];
+    const handPart = Int32Array.of(rig.handL, rig.handR);
+    const BO = new Float64Array(3); // the bottom hand's offset from its place (chest rest), smoothed
     // trunk rotation vector (parent rest axes), tracked: 3 × (value, velocity, target)
     const TR = new Float64Array(9);
     // leg cooperation: hip flexion, abduction, rotation, knee flexion, ankle dorsiflexion, tracked (value, velocity, target)
@@ -680,8 +726,11 @@ export const armReach = defineBehaviour({
     const resolveParams = (): void => {
       // only a change of WHAT is reached (target kind, site, part, hand, approach) replans; moving
       // the point / offset just moves the live end of the current path (graceful moving targets)
-      const key = params.target + '|' + params.site + '|' + params.part + '|' + params.hand + '|' + params.approach;
-      if (key !== lastKey) { lastKey = key; SC[6] = -1; needPlan = true; legsPlanned = false; autoPrefer = -1; replans = 0; slips = 0; declined = false; SC[5] = 0; }
+      const key = params.target + '|' + params.site + '|' + params.part + '|' + params.hand + '|' + params.approach + '|' + params.stack;
+      if (key !== lastKey) {
+        lastKey = key; SC[6] = -1; needPlan = true; legsPlanned = false; autoPrefer = -1; replans = 0; slips = 0; declined = false; SC[5] = 0;
+        stackSet = false; stackBack = false; stackTop = -1; keepPlan[0] = 0; keepPlan[1] = 0; lay[0] = 0; lay[1] = 0; layT[0] = 0; layT[1] = 0; BO.fill(0);
+      }
       const site = params.target === 'part' && params.site !== '' ? BODY_SITES[params.site] : undefined;
       if (params.target === 'part' && params.site !== '' && !site) throw new RangeError(`armReach: unknown site '${params.site}'`);
       const partName = site ? site.part : params.part;
@@ -734,6 +783,19 @@ export const armReach = defineBehaviour({
         worldToPartRest(rig, st, chestPart, CW, surfaceRest);
         worldDirToPartRest(rig, st, chestPart, N, NR);
         W[0] = surfaceRest[0]!; W[1] = surfaceRest[1]!; W[2] = surfaceRest[2]!;
+        if (lay[h]! > 0) {
+          // stacked: one hand thickness further out, on the back of the bottom hand
+          const s = lay[h]! * STACK_LIFT, l = lay[h]!;
+          W[0] = W[0]! + s * NR[0]! + l * BO[0]!; W[1] = W[1]! + s * NR[1]! + l * BO[1]!; W[2] = W[2]! + s * NR[2]! + l * BO[2]!;
+          CW[0] = CW[0]! + s * N[0]!; CW[1] = CW[1]! + s * N[1]!; CW[2] = CW[2]! + s * N[2]!;
+        }
+        if (dropT[h]! > 0) {
+          // releaseHand: backing off (DD, eased in over DROP_LIFT_TIME)
+          let v = (dropT[h]! - dropWait[h]!) / dropMove[h]!;
+          v = v > 1 ? 1 : v < 0 ? 0 : v;
+          const s = v * v * (3 - 2 * v);
+          W[0] = W[0]! + s * DD[3 * h]!; W[1] = W[1]! + s * DD[3 * h + 1]!; W[2] = W[2]! + s * DD[3 * h + 2]!;
+        }
         if (lateral[h] !== 0) {
           // 'both': shift along the surface (tangent: rest X made perpendicular to the normal)
           const d = NR[0]!;
@@ -750,11 +812,39 @@ export const armReach = defineBehaviour({
       }
     };
 
+    /** 'auto' for a body point: the hand on the target's side of the midline, near it the nearer hand (sets active). */
+    const nearerHand = (ctx: BehaviourContext): void => {
+      contactRest(ctx, 0);
+      const x = W[0]!;
+      if (x > 0.04) active[0] = 1;
+      else if (x < -0.04) active[1] = 1;
+      else {
+        const st = ctx.sensors.states;
+        handContactPoint(rig, 'left', st, 0, W_8_11);
+        handContactPoint(rig, 'right', st, 0, W_11_14);
+        worldToPartRest(rig, st, chestPart, W_8_11, W_14_17);
+        worldToPartRest(rig, st, chestPart, W_11_14, W_17_20);
+        const dl = (W[14]! - W[0]!) ** 2 + (W[15]! - W[1]!) ** 2 + (W[16]! - W[2]!) ** 2;
+        const dr = (W[17]! - W[0]!) ** 2 + (W[18]! - W[1]!) ** 2 + (W[19]! - W[2]!) ** 2;
+        active[dl <= dr ? 0 : 1] = 1;
+      }
+    };
+
     const chooseHands = (ctx: BehaviourContext): void => {
       active[0] = 0; active[1] = 0; lateral[0] = 0; lateral[1] = 0;
       const mode = params.hand;
       if (mode === 'left') active[0] = 1;
       else if (mode === 'right') active[1] = 1;
+      else if (mode === 'both' && params.stack && part >= 0 && ownArm === 0) {
+        // stacked: the bottom hand is the one 'auto' would send, the other lies on it (or, fallen back, beside it)
+        active[0] = 1; active[1] = 1;
+        if (stackTop < 0) { lateral[0] = 0; lateral[1] = 0; active[0] = 0; active[1] = 0; nearerHand(ctx); stackTop = active[0] ? 1 : 0; active[0] = 1; active[1] = 1; }
+        const top = stackTop, bot = 1 - top;
+        if (stackBack) { lateral[top] = top === 0 ? STACK_SIDE : -STACK_SIDE; layT[top] = 0; }
+        else layT[top] = dropT[bot]! > 0 ? 0 : 1;
+        layT[bot] = 0;
+        if (!stackSet) { stackSet = true; lay[0] = layT[0]!; lay[1] = layT[1]!; }
+      }
       else if (mode === 'both') { active[0] = 1; active[1] = 1; lateral[0] = BOTH_HALF_GAP; lateral[1] = -BOTH_HALF_GAP; }
       else if (autoPrefer >= 0) active[autoPrefer] = 1;
       else {
@@ -764,24 +854,11 @@ export const armReach = defineBehaviour({
           // knee, shin, foot: the opposite hand (the leg drawn up across the body meets it; the
           // same-side arm would be trapped outside the folded leg)
           active[targetLeg === 0 ? 1 : 0] = 1;
-        } else {
-          contactRest(ctx, 0);
-          const x = W[0]!;
-          if (x > 0.04) active[0] = 1;
-          else if (x < -0.04) active[1] = 1;
-          else {
-            // nearer hand
-            const st = ctx.sensors.states;
-            handContactPoint(rig, 'left', st, 0, W_8_11);
-            handContactPoint(rig, 'right', st, 0, W_11_14);
-            worldToPartRest(rig, st, chestPart, W_8_11, W_14_17);
-            worldToPartRest(rig, st, chestPart, W_11_14, W_17_20);
-            const dl = (W[14]! - W[0]!) ** 2 + (W[15]! - W[1]!) ** 2 + (W[16]! - W[2]!) ** 2;
-            const dr = (W[17]! - W[0]!) ** 2 + (W[18]! - W[1]!) ** 2 + (W[19]! - W[2]!) ** 2;
-            active[dl <= dr ? 0 : 1] = 1;
-          }
-        }
+        } else nearerHand(ctx);
       }
+      // a released hand is out of it (still active while it backs off and eases out)
+      if (dropped[0]) active[0] = 0;
+      if (dropped[1]) active[1] = 0;
     };
 
     /** Waypoint pushed radially (horizontal, from the torso axis) out of the trunk at height y. */
@@ -828,10 +905,11 @@ export const armReach = defineBehaviour({
       let n = 1;
       headRoute[h] = 0;
       // waypoint off the surface (part targets)
-      const hasW1 = part >= 0 && params.approach > 0;
-      const ex = hasW1 ? W[0]! + params.approach * NR[0]! : W[0]!;
-      const ey = hasW1 ? W[1]! + params.approach * NR[1]! : W[1]!;
-      const ez = hasW1 ? W[2]! + params.approach * NR[2]! : W[2]!;
+      const hasW1 = part >= 0 && params.approach > 0 && !keepPlan[h];
+      const apr = params.approach + (lay[h]! > 0.5 ? STACK_APPROACH : 0);
+      const ex = hasW1 ? W[0]! + apr * NR[0]! : W[0]!;
+      const ey = hasW1 ? W[1]! + apr * NR[1]! : W[1]!;
+      const ez = hasW1 ? W[2]! + apr * NR[2]! : W[2]!;
       const riseFirst = ownArm !== 0 && PRESENT === PRESENT_HIGH;
       if (riseFirst) {
         // the other arm is held high across the front: first rise in front on the own side, above it
@@ -1149,7 +1227,8 @@ export const armReach = defineBehaviour({
     };
 
     const goalAim = (st: ArrayLike<number>, h: number): void => { goalAimInto(rig, st, chestPart, part, params, W, NR, corr, h, W_27_30, W_4_7, RT); };
-    const setupSolver = (h: number): void => { setupSolverFor(solvers[h]!, padOffset, h, fingerContact, part, params); };
+    // (a stacked hand presses into the back of the bottom hand, not the wound's part)
+    const setupSolver = (h: number): void => { setupSolverFor(solvers[h]!, padOffset, h, fingerContact, lay[h]! > 0.5 ? handPart[1 - h]! : part, params); };
 
     /**
      * Final configuration of hand h (multi-start): seeds are the measured arm, the analytic
@@ -1166,11 +1245,12 @@ export const armReach = defineBehaviour({
       // (a named site on the other arm keeps the reach its presentation was solved for, girdle included: with the pull
       // the upper-arm and shoulder sites ended 15-20 cm short)
       // (posture economy is for a body on its feet reaching to its front or side: lying, or behind the back (the
-      // kidneys), the pull held the hand 2 cm off, out of contact; two hands on one wound: the second, held off its
-      // place beside the first, never came within the tolerance; a leg: the arm hangs down to it from a girdle at
+      // kidneys), the pull held the hand 2 cm off, out of contact; two hands side by side on one wound: the second, held
+      // off its place beside the first, never came within the tolerance (stacked on the chest, neck or head both keep it: the
+      // elbows stay low, the hands meet square; on the belly, with it, the top hand lay across the bottom one 12 mm into it); a leg: the arm hangs down to it from a girdle at
       // rest anyway, and the pull's different reach changed how a body on a hit thigh went down)
       const on = Math.hypot(offset[0]!, offset[1]!, offset[2]!);
-      const plainBody = ownArm === 0 && (params.hand === 'both' || !upright || (part >= 0 && (rig.partRegion[part] === 'leg_l' || rig.partRegion[part] === 'leg_r')) || (part >= 0 && on > 0 && offset[2]! < -0.3 * on));
+      const plainBody = ownArm === 0 && ((params.hand === 'both' && !(params.stack && pivots === 0)) || !upright || (part >= 0 && (rig.partRegion[part] === 'leg_l' || rig.partRegion[part] === 'leg_r')) || (part >= 0 && on > 0 && offset[2]! < -0.3 * on));
       CFH[h] = plainBody ? 0 : ownArm === 0 ? 1 : armSite ? 0 : COMF_FAR; CEL[h] = plainBody || (ownArm !== 0 && armSite) ? 0 : 1;
       for (let s = 0; s < 10; s++) {
         if (s === 5) {
@@ -1301,6 +1381,7 @@ export const armReach = defineBehaviour({
       onStart(ctx) {
         TR.fill(0); LG.fill(0); leashLim.fill(LEASH); for (const e of elJ) if (e >= 0) leashLim[e] = LEASH_EL; REL.T[2] = 0; RT[0] = 0; RT[1] = 0; releaseSent = false; assistSent = false; legsPlanned = false; legsOn = false; autoPrefer = -1; replans = 0; slips = 0; declined = false; SC[4] = 1; SC[5] = 0;
         SC[2] = ctx.elapsed;
+        dropT[0] = 0; dropT[1] = 0; dropped[0] = 0; dropped[1] = 0;
       },
       onParams() {
         resolveParams();
@@ -1327,6 +1408,59 @@ export const armReach = defineBehaviour({
         }
         if (RT[0]! > 0) { let u = RT[0]! / REL_LIFT_TIME; if (u > 1) u = 1; RT[1] = REL_LIFT * u * u * (3 - 2 * u); } else RT[1] = 0;
         const out = ctx.out, st = ctx.sensors.states, dt = ctx.dt;
+        {
+          // releaseHand: one hand lets go, the other holds on
+          const hr = params.releaseHand === 'left' ? 0 : params.releaseHand === 'right' ? 1 : -1;
+          if (hr >= 0 && dropT[hr] === 0 && !dropped[hr]) {
+            const e = evReleasing[hr]!;
+            ctx.emit('releasing', e);
+            contactRest(ctx, hr);
+            const under = stackTop === 1 - hr && !stackBack && dropT[stackTop]! === 0;
+            if (under) {
+              // from under the stacked hand: back along its own length (toward the wrist) in the surface: lifted, it
+              // would carry the top hand
+              W[36] = 0; W[37] = 1; W[38] = 0;
+              partRestDirToWorld(rig, st, handPart[hr]!, W_36_39, W_33_36);
+              worldDirToPartRest(rig, st, chestPart, W_33_36, W_36_39);
+              const d = W[36]! * NR[0]! + W[37]! * NR[1]! + W[38]! * NR[2]!;
+              let tx = W[36]! - d * NR[0]!, ty = W[37]! - d * NR[1]!, tz = W[38]! - d * NR[2]!;
+              const tl = Math.sqrt(tx * tx + ty * ty + tz * tz) || 1;
+              DD[3 * hr] = DROP_SLIDE * tx / tl; DD[3 * hr + 1] = DROP_SLIDE * ty / tl; DD[3 * hr + 2] = DROP_SLIDE * tz / tl;
+              dropWait[hr] = DROP_EASE; dropMove[hr] = DROP_SLIDE_TIME;
+            } else { DD[3 * hr] = DROP_LIFT * NR[0]!; DD[3 * hr + 1] = DROP_LIFT * NR[1]!; DD[3 * hr + 2] = DROP_LIFT * NR[2]!; dropWait[hr] = 0; dropMove[hr] = DROP_LIFT_TIME; }
+            if (!active[hr]) dropped[hr] = 1; // not reaching with it (yet): nothing to ease out
+            dropT[hr] = 1e-9;
+          }
+          if (dropT[0]! > 0 && !dropped[0]) dropT[0] = dropT[0]! + dt;
+          if (dropT[1]! > 0 && !dropped[1]) dropT[1] = dropT[1]! + dt;
+          // a stacked hand whose bottom hand is out from under it comes down onto the wound
+          PL[0] = 0; PL[1] = 0;
+          if (stackTop >= 0 && !stackBack && dropT[1 - stackTop]! > 0) {
+            const b = 1 - stackTop;
+            if (dropT[b]! >= dropWait[b]! + dropMove[b]! + DROP_LAY_WAIT - 1e-9) layT[stackTop] = 0;
+            // the top hand stops pressing (and hovers just off the bottom hand) while that slides out; it presses again as it lands
+            let v = dropT[b]! / DROP_EASE;
+            v = v > 1 ? 1 : v;
+            PL[stackTop] = v * v * (3 - 2 * v) * lay[stackTop]! * (0.03 * params.press + DROP_HOVER);
+          }
+          PLH[0] = PL[0]!; PLH[1] = PL[1]!;
+          if (stackTop >= 0 && !stackBack && part >= 0) {
+            // stacked: the press is shared (STACK_PRESS_TOP / _BOTTOM of it), and the top hand lands softly: it stops
+            // STACK_HOVER off the back of the bottom hand and comes down onto it and presses over STACK_LAND after its arrival
+            const pd = 0.03 * params.press, b = 1 - stackTop;
+            if (dropT[b]! === 0) {
+              let v = arriveT[stackTop]! >= 0 ? (ctx.elapsed - arriveT[stackTop]!) / STACK_LAND : 0;
+              v = v > 1 ? 1 : v < 0 ? 0 : v;
+              const sm = v * v * (3 - 2 * v);
+              PL[stackTop] = PL[stackTop]! + ((1 - STACK_PRESS_TOP * sm) * pd + STACK_HOVER * (1 - sm)) * lay[stackTop]!;
+            }
+            if (dropT[stackTop]! === 0) PL[b] = PL[b]! + (1 - STACK_PRESS_BOTTOM) * pd;
+          }
+          for (let h = 0; h < 2; h++) {
+            const dl = layT[h]! - lay[h]!, st1 = DROP_LAY * dt;
+            lay[h] = dl > st1 ? lay[h]! + st1 : dl < -st1 ? lay[h]! - st1 : layT[h]!;
+          }
+        }
         if (ownArm !== 0) {
           // the target arm comes forward to meet the hand (additive over the layers below); the
           // reaching hand plans once it is there, so its path is laid out round the presented arm
@@ -1456,18 +1590,19 @@ export const armReach = defineBehaviour({
         }
         const duration = SC[1]!;
         const t = ctx.elapsed - SC[0]!;
-        let tau = t / duration;
-        tau = tau > 1 ? 1 : tau;
-        const u = tau * tau * tau * (10 + tau * (-15 + 6 * tau));
         const pressDepth = part >= 0 ? 0.03 * params.press : 0;
         let allReached = true;
         let trunkDone = false;
         for (let h = 0; h < 2; h++) {
           if (!active[h]) continue;
           const side = h === 0 ? 'left' : 'right';
+          // (the stacked hand's path takes a little longer: it lands after the bottom hand)
+          let tau = t / (lay[h]! > 0.5 ? duration + STACK_DELAY : duration);
+          tau = tau > 1 ? 1 : tau;
+          const u = tau * tau * tau * (10 + tau * (-15 + 6 * tau));
           contactRest(ctx, h);
           // ---- trunk assistance (first active hand), ramped in with the path ----
-          if (!trunkDone) {
+          if (!trunkDone && (dropT[h]! === 0 || h === 1 || !active[1])) {
             trunkDone = true;
             trunkTarget(ctx, h);
             // the lean ramps in with the path; a re-plan of the same target restarts the hand's path, not
@@ -1483,14 +1618,15 @@ export const armReach = defineBehaviour({
             // the trunk moved the chest frame since contactRest: recompute (cheap)
             contactRest(ctx, h);
           }
-          if (part >= 0 && params.approach > 0) {
+          if (part >= 0 && params.approach > 0 && !keepPlan[h]) {
             // the approach point follows the (possibly moving) surface
             const o = 15 * h + 3 * (pathCount[h]! - 1);
-            path[o] = W[0]! + params.approach * NR[0]!; path[o + 1] = W[1]! + params.approach * NR[1]!; path[o + 2] = W[2]! + params.approach * NR[2]!;
+            const apr = params.approach + (lay[h]! > 0.5 ? STACK_APPROACH : 0);
+            path[o] = W[0]! + apr * NR[0]!; path[o + 1] = W[1]! + apr * NR[1]!; path[o + 2] = W[2]! + apr * NR[2]!;
           }
           evalPath(h, u);
           // aim: path point, pressed into the surface at the end, plus the sag correction
-          const pressNow = pressDepth * u - RT[1]!; // (RT[1]: the release lift-off)
+          const pressNow = pressDepth * u - RT[1]! - PL[h]!; // (RT[1]: the release lift-off; PL: press relief)
           W[27] = W[24]! - pressNow * NR[0]! + corr[3 * h]!;
           W[28] = W[25]! - pressNow * NR[1]! + corr[3 * h + 1]!;
           W[29] = W[26]! - pressNow * NR[2]! + corr[3 * h + 2]!;
@@ -1501,7 +1637,9 @@ export const armReach = defineBehaviour({
           const sv = solvers[h]!;
           setupSolver(h);
           // goal: the final configuration, refined every step toward the live end (it moves with the body)
+          RT[1] = RT[1]! + PL[h]!;
           goalAim(st, h);
+          RT[1] = RT[1]! - PL[h]!;
           const qg = qGoal[h]!, qr = qRef[h]!, qc = qCur[h]!, qs = qStart[h]!;
           for (let k = 0; k < ARM_DOFS; k++) qr[k] = qg[k]!;
           sv.setTarget(st, W_4_7, normal);
@@ -1544,11 +1682,40 @@ export const armReach = defineBehaviour({
             out.toneWeight[j] = 1;
           }
           prevInit[h] = 1;
+          if (dropT[h]! > dropWait[h]! + dropMove[h]!) {
+            // releaseHand, backed off: the arm's commands ease into the frame below, then it is out of the reach
+            let v = (dropT[h]! - dropWait[h]! - dropMove[h]!) / DROP_FADE;
+            v = v > 1 ? 1 : v;
+            const s = v * v * v * (10 + v * (-15 + 6 * v));
+            for (let k = 0; k < 4; k++) {
+              const j = JOINTS[4 * h + k]!;
+              if (j < 0) continue;
+              const o = 4 * j;
+              for (let q = 0; q < 4; q++) scratch[o + q] = out.pose[o + q]!;
+              slerpInto(out.pose, o, scratch, o, ctx.below.pose, o, s);
+              out.tone[j] = params.tone + (ctx.below.tone[j]! - params.tone) * s;
+            }
+            if (v >= 1) { dropped[h] = 1; active[h] = 0; continue; }
+          }
           // measured error (chest rest space): contact centre vs actual hand centre
           handContactPoint(rig, side, st, fingerContact ? padOffset[h]! : 0, W_8_11);
           worldToPartRest(rig, st, chestPart, W_8_11, W_11_14);
           let ex = W[0]! - W[11]!, ey = W[1]! - W[12]!, ez = W[2]! - W[13]!;
           const dist = Math.sqrt(ex * ex + ey * ey + ez * ez);
+          if (stackTop === 1 - h && !stackBack) {
+            // the bottom hand of a stack: where it actually is, for the top hand (once it has arrived, and not leaving)
+            let ox = 0, oy = 0, oz = 0;
+            if (tau >= 1 && dropT[h]! === 0) {
+              // (along the surface only: the bottom hand pressed into the skin, followed, drew the top one in after it,
+              // pressing harder, 4-6 mm into the bottom hand)
+              const en = ex * NR[0]! + ey * NR[1]! + ez * NR[2]!;
+              ox = en * NR[0]! - ex; oy = en * NR[1]! - ey; oz = en * NR[2]! - ez;
+              const ol = Math.sqrt(ox * ox + oy * oy + oz * oz), k = ol > STACK_FOLLOW ? STACK_FOLLOW / ol : 1;
+              ox *= k; oy *= k; oz *= k;
+            }
+            const a = Math.min(1, STACK_FOLLOW_RATE * dt);
+            BO[0] = BO[0]! + (ox - BO[0]!) * a; BO[1] = BO[1]! + (oy - BO[1]!) * a; BO[2] = BO[2]! + (oz - BO[2]!) * a;
+          }
           // a hand on the other arm: is the palm on the limb (surface distance of its contact point)?
           let onLimb = false;
           if (ownArm !== 0) { surfaceDistance(rig, st, part, W_8_11, SD4); onLimb = SD4[0]! < LIMB_TOUCH; lastGap[h] = SD4[0]!; }
@@ -1558,6 +1725,14 @@ export const armReach = defineBehaviour({
           const gap = Math.sqrt((res.hand[0]! - W[8]!) ** 2 + (res.hand[1]! - W[9]!) ** 2 + (res.hand[2]! - W[10]!) ** 2);
           LAG[h] = tau < 1 && headRoute[h] ? gap : 0;
           lastDist[h] = dist;
+          if (h === stackTop && !stackBack && dropT[h]! === 0 && dropT[1 - h]! === 0 && arriveT[h]! >= 0 && !gotThere[h] && dist > params.tolerance
+            && ctx.elapsed - arriveT[h]! >= STACK_WAIT - 1e-9) {
+            // the top hand cannot get onto the back of the bottom one: it goes beside it (the bottom hand stays as it is)
+            stackBack = true; lay[h] = 0; layT[h] = 0;
+            const b = 1 - h;
+            slipPlan[b] = 1; keepPlan[b] = 1; arriveT[h] = -1;
+            needPlan = true;
+          }
           {
             // caught on the way: far behind its command and (in the chest frame) all but still. The path
             // clock waits for it (above), so it would wait for ever: lay the path out again from here, once
@@ -1575,7 +1750,7 @@ export const armReach = defineBehaviour({
           if (gap > 0.07) {
             const leak = 1 - 2 * dt;
             corr[3 * h] = corr[3 * h]! * leak; corr[3 * h + 1] = corr[3 * h + 1]! * leak; corr[3 * h + 2] = corr[3 * h + 2]! * leak;
-          } else if (tau > 0.7 && params.correction > 0) {
+          } else if (tau > 0.7 && params.correction > 0 && dropT[h]! === 0 && PLH[h]! === 0) {
             if (part >= 0 && params.press > 0) {
               // the press sinks the hand a little into the skin (the contact is compliant): that much
               // of the outward error is the press, not sag, and is dropped; a hand short of the
@@ -1613,7 +1788,7 @@ export const armReach = defineBehaviour({
           // a palm on a limb (the other arm) covers a wound a few cm off the exact point: palm-sized tolerance
           const tolH = ownArm === 0 ? params.tolerance : Math.max(params.tolerance, onLimb ? LIMB_TOL_TOUCH : LIMB_TOL);
           // events (not while the hand lifts off for a release)
-          if (tau >= 1 && RT[0]! === 0) {
+          if (tau >= 1 && RT[0]! === 0 && dropT[h]! === 0) {
             if (dist < tolH) {
               SLIP[h] = 0;
               nearTime[h] = nearTime[h]! + dt;
@@ -1687,7 +1862,7 @@ export const armReach = defineBehaviour({
           // a hand that never got there reports 'unreachable' even after a loose 'reached' (within the tolerance)
           const offLim = ownArm !== 0 && !armSite ? tolH : Math.min(0.5 * tolH, BLOCK_DIST);
           if (dist <= offLim) gotThere[h] = 1;
-          if (arriveT[h]! >= 0 && !unreachableSent[h] && !(reached[h] && gotThere[h]) && RT[0]! === 0) {
+          if (arriveT[h]! >= 0 && !unreachableSent[h] && !(reached[h] && gotThere[h]) && RT[0]! === 0 && dropT[h]! === 0) {
             if (dist > offLim) {
               if (dist < offBest[h]! - BLOCK_PROGRESS) { offBest[h] = dist; if (!reached[h]) offTime[h] = 0; }
               offTime[h] = offTime[h]! + dt;
@@ -1701,14 +1876,14 @@ export const armReach = defineBehaviour({
           }
           // (at the deadline a hand near the other arm but not on it is judged by the plain tolerance: hovering 5 cm
           // off the back of the shoulder it is not there yet)
-          if (!reached[h] && !unreachableSent[h] && RT[0]! === 0 && dist > (ownArm !== 0 && !onLimb ? params.tolerance : tolH) && ctx.elapsed - SC[6]! >= deadline + Math.min(STEPT[0]!, STEP_EXTRA) - 1e-9) {
+          if (!reached[h] && !unreachableSent[h] && RT[0]! === 0 && dropT[h]! === 0 && dist > (ownArm !== 0 && !onLimb ? params.tolerance : tolH) && ctx.elapsed - SC[6]! >= deadline + Math.min(STEPT[0]!, STEP_EXTRA) - 1e-9) {
             // past the deadline from the target's start (the path itself may not have arrived yet)
             unreachableSent[h] = 1;
             const e = evUnreach[h]!;
             e.residual = dist;
             ctx.emit('unreachable', e);
           }
-          if (!reached[h]) allReached = false;
+          if (!reached[h] && dropT[h]! === 0) allReached = false;
         }
         if ((params.finishOnReach && allReached && !finished) || (params.release && !releaseSent)) {
           // release: a hand on the body first lifts off it (REL_LIFT along the surface normal over
