@@ -70,8 +70,23 @@ export function startFall(character: Character, params: Partial<FallParams> = {}
     if (impaired) l.completeFadeIn?.();
     return l;
   }
-  stopBodyLayers(character);
-  return character.behaviours.start(bodyFall, params as never, { priority: FALL_PRIORITY, fadeIn: impaired ? IMPAIRED_FADE_IN : FALL_FADE_IN });
+  // the body-owning layers below are stopped when the fall takes the body: at once, or for a staged descent at the end of
+  // its wait (the balance keeps the body until it is at rest over both feet; the hook is set on the instance by a per-call
+  // def with bodyFall's id and params).
+  const staged = params.start === 'descend' && (params.descendFeedback ?? (FALL_PARAMS.descendFeedback.default as number)) > 0;
+  if (!staged) {
+    stopBodyLayers(character);
+    return character.behaviours.start(bodyFall, params as never, { priority: FALL_PRIORITY, fadeIn: impaired ? IMPAIRED_FADE_IN : FALL_FADE_IN });
+  }
+  const def = defineBehaviour({
+    id: bodyFall.id, doc: bodyFall.doc, params: FALL_PARAMS,
+    create(p, rig) {
+      const b = createBodyFall(p as unknown as FallParams, rig);
+      b.hostRelease = () => stopBodyLayers(character);
+      return b;
+    },
+  });
+  return character.behaviours.start(def, params as never, { priority: FALL_PRIORITY, fadeIn: impaired ? IMPAIRED_FADE_IN : FALL_FADE_IN });
 }
 
 /**
