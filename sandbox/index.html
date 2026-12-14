@@ -155,6 +155,10 @@
             <label class="inline"><input type="checkbox" id="chk-ov-steps" /> Footsteps</label>
             <label class="inline" title="Wound dots on the body, live and in recordings (W)"><input type="checkbox" id="chk-ov-wounds" checked /> Wounds</label>
           </div>
+          <div class="row">
+            <label for="sel-body">Body</label>
+            <select id="sel-body" title="How characters are drawn: the physics shapes, or a skinned body driven by them. Remembered; ?body=shapes|ivory|tint|model"></select>
+          </div>
         </details>
 
         <details open>
@@ -252,6 +256,7 @@
       <div class="row">
         <label class="inline"><input type="checkbox" id="rp-follow" checked /> Follow (F)</label>
         <label class="inline"><input type="checkbox" id="rp-wounds" checked /> Wounds (W)</label>
+        <label class="inline">Body <select id="rp-body" title="How characters are drawn (same choice as live)"></select></label>
         <button id="rp-live">Back to live</button>
       </div>
       <p class="hint">Space play/pause &middot; &larr; &rarr; step (Shift: 10) &middot; Home/End &middot; R restart<br />
