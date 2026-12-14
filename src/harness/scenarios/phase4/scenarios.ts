@@ -9,7 +9,7 @@ import { FIXED_DT, STATE_STRIDE } from '../../../core/types.js';
 import type { Vec3 } from '../../../core/types.js';
 import { spineSplitOf } from '../../../rig/variants.js';
 import { partPointToWorld, worldDirToPartRest } from '../../../behaviours/bodyFrame.js';
-import { projectToSurface } from '../../../behaviours/bodySurface.js';
+import { projectLegacy } from '../../../behaviours/bodySurface.js';
 import { handContactPoint } from '../../../behaviours/ik/arm.js';
 import { bodyBalanceB } from '../../../behaviours/library/balance2/index.js';
 import { bodyBalance } from '../../../behaviours/library/balance/index.js';
@@ -142,28 +142,32 @@ function flat(e: InjuryEvent): Record<string, number | string | boolean> {
   return out;
 }
 
-/** World entry point of a scripted hit: the surface point facing the hit, shifted `offset` across the line of fire. */
-function entryPoint(c: Character, part: number, d: Vec3, offset: number, aim?: readonly number[]): Vec3 {
-  const rig = c.rig, st = c.sensors.states;
+/**
+ * World entry point of a scripted hit: the surface point facing the hit, shifted `offset` across the line of fire, and
+ * the part it lands on. `part` is today's part name; on the spine4 variant a hit on 'spine_lower' / 'spine_upper' lands
+ * where it lands on today's body (bodySurface projectLegacy), on whichever half holds that point.
+ */
+function entryPoint(c: Character, partName: string, d: Vec3, offset: number, aim?: readonly number[]): { point: Vec3; part: string } {
+  const rig = c.rig, st = c.sensors.states, part = rig.partIndex(partName);
+  const sp = new Float64Array(3), n = new Float64Array(3), w = new Float64Array(3);
   if (aim) {
-    const sp = new Float64Array(3), n = new Float64Array(3), w = new Float64Array(3);
-    projectToSurface(rig, part, aim, sp, n);
-    partPointToWorld(rig, st, part, sp, w);
-    return [w[0]!, w[1]!, w[2]!];
+    const at = projectLegacy(rig, partName, aim, sp, n);
+    partPointToWorld(rig, st, at, sp, w);
+    return { point: [w[0]!, w[1]!, w[2]!], part: rig.partNames[at]! };
   }
   // front / back shots: shifted toward the character's left (+X); side shots: toward its front (+Z)
   const side = Math.abs(d[0]) > 0.5;
   const lx = side ? 0 : 1, lz = side ? 1 : 0;
   const wd = new Float64Array([-d[0] + (offset / 0.12) * lx, 0, -d[2] + (offset / 0.12) * lz]);
-  const loc = new Float64Array(3), sp = new Float64Array(3), n = new Float64Array(3), w = new Float64Array(3);
+  const loc = new Float64Array(3);
   worldDirToPartRest(rig, st, part, wd, loc);
   // side shots: aim at the segment middle. projectToSurface is radial from the nearest point of a capsule's axis, so a
   // 1 m direction with a slight tilt of a near-vertical limb lands up to a cap away (upper arm: entry 1.322 vs 1.379 m,
   // zone shoulder instead of upperArm); a short vector keeps the direction with the axis point at the centre.
   if (side) { const l = Math.hypot(loc[0]!, loc[1]!, loc[2]!); if (l > 0) for (let i = 0; i < 3; i++) loc[i] = loc[i]! * 1e-3 / l; }
-  projectToSurface(rig, part, loc, sp, n);
-  partPointToWorld(rig, st, part, sp, w);
-  return [w[0]!, w[1]!, w[2]!];
+  const at = projectLegacy(rig, partName, loc, sp, n);
+  partPointToWorld(rig, st, at, sp, w);
+  return { point: [w[0]!, w[1]!, w[2]!], part: rig.partNames[at]! };
 }
 
 // ---- scenario factory -----------------------------------------------------------------------------------
@@ -201,15 +205,15 @@ export function makePhase4(spec: Phase4Spec): AfterStepScenario {
       if (cc) cc.setVelocity(0, ctx.step >= Math.round(0.5 / FIXED_DT) ? spec.walk ?? 0 : 0);
       for (let i = 0; i < spec.hits.length; i++) {
         if (ctx.step !== hitSteps[i]) continue;
-        const h = spec.hits[i]!, c = ctx.character, part = c.rig.partIndex(h.part);
+        const h = spec.hits[i]!, c = ctx.character;
         const d = travelOf(h.from);
-        const point = entryPoint(c, part, d, h.offset ?? 0, h.local);
+        const { point, part } = entryPoint(c, h.part, d, h.offset ?? 0, h.local);
         if (h.push) {
           c.applyImpulse(part, [d[0] * h.impulse, d[1] * h.impulse, d[2] * h.impulse], point);
           ctx.mark('p4push', { index: i, part: h.part, from: h.from, impulse: h.impulse });
           continue;
         }
-        const w = dir.applyHit({ part: h.part, point, direction: d, impulse: h.impulse, kind: h.kind, ...(h.damage !== undefined ? { damage: h.damage } : {}) });
+        const w = dir.applyHit({ part, point, direction: d, impulse: h.impulse, kind: h.kind, ...(h.damage !== undefined ? { damage: h.damage } : {}) });
         ctx.mark('p4hit', { index: i, part: h.part, from: h.from, impulse: h.impulse, kind: h.kind, zone: w.zone, side: w.side, x: point[0], y: point[1], z: point[2], dx: d[0], dz: d[2] });
         if (i === 0) setMeta(ctx, { hitStep: ctx.step, zone: w.zone, side: w.side });
         // the hit's own events are drained by the next update: mark them then

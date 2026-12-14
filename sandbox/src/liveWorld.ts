@@ -5,6 +5,7 @@
  */
 import { FIXED_DT } from '../../src/core/types';
 import { createWorld } from '../../src/world/index';
+import { applyTrunkImpulse, createHumanoid } from '../../src/rig/variants';
 import type { Character, World } from '../../src/world/types';
 import type { BehaviourDef, LayerHandle, LayerOptions } from '../../src/behaviours/types';
 import * as library from '../../src/behaviours/library/index';
@@ -65,6 +66,8 @@ export interface LiveOptions {
   readonly walking?: boolean;
   /** Unhurt characters tire in long staggers (bodyBalanceB staggerFatigue + hipsLow; B only). Default off. */
   readonly tire?: boolean;
+  /** Spine segments of the body (`?spine=4`: the 21-part four-segment spine variant, src/rig/variants.ts). Default 2 (today's 19-part body). */
+  readonly spine?: 2 | 4;
 }
 
 /** bodyBalanceB params of "Tire in long staggers" (on) and their defaults (off). */
@@ -164,7 +167,8 @@ export class LiveSession {
     s.walkingOn = (opts.walking ?? false) && opts.balance;
     s.tireOn = opts.tire ?? false;
     s.terrain = buildTerrain(world, opts.terrain);
-    for (let i = 0; i < opts.characters; i++) spawnStanding(world, { position: s.terrain.spawnAt(i * SPACING, 0) });
+    const definition = createHumanoid({ spineSegments: opts.spine ?? 2 });
+    for (let i = 0; i < opts.characters; i++) spawnStanding(world, { position: s.terrain.spawnAt(i * SPACING, 0), definition });
     s.tone.tone = opts.tone;
     s.startBase();
     s.startInjuries();
@@ -561,7 +565,7 @@ export class LiveSession {
     const wasOn = this.tone.tone >= 0.05;
     this.tone.tone = t;
     for (const h of this.toneLayers) h.setWeight(t === 1 ? 0 : 1);
-    if (t < 0.05 && wasOn) for (const c of this.characters) c.applyImpulse('spine_upper', LIMP_NUDGE);
+    if (t < 0.05 && wasOn) for (const c of this.characters) applyTrunkImpulse(c, 'spine_upper', LIMP_NUDGE);
   }
 
   setPinned(on: boolean): void {

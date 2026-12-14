@@ -277,6 +277,8 @@ function splitSpine(frame: ControlFrame, pairL: Int32Array, pairF: Int32Array): 
     frame.toneWeight[f] = frame.toneWeight[l]!;
     frame.toneScale[f] = frame.toneScale[l]!;
     frame.torqueScale[f] = frame.torqueScale[l]!;
+    const gs = frame.gravityScale;
+    if (gs !== undefined) gs[f] = gs[l]!;
   }
 }
 

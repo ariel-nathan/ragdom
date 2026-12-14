@@ -97,6 +97,16 @@ export function legacyPartName(name: string): string {
   return name === 'spine_lumbar' ? 'spine_lower' : name === 'spine_thoracic' ? 'spine_upper' : name;
 }
 
+/**
+ * The bodies of `def` that make up today's part `name`: [name] itself on today's rig and for every part that is not
+ * split; on the spine4 variant 'spine_lower' -> ['spine_lumbar', 'spine_lower'], 'spine_upper' -> ['spine_thoracic',
+ * 'spine_upper'] (bottom, top).
+ */
+export function legacyBodiesOf(def: RigDefinition, name: string): readonly string[] {
+  const pr = spineSplitOf(def)?.pairs.find((x) => x.oldPart === name);
+  return pr ? pr.parts : [name];
+}
+
 function halfRange(r: readonly [number, number]): [number, number] {
   return [r[0] / 2, r[1] / 2];
 }

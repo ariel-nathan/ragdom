@@ -132,7 +132,8 @@ import { addJointDofs, hingeD, normalize32, rateLimitJoint, shoulderD, trackDof,
  *  of an imported number is a getter call whose double result is boxed (16 B) on hot paths. */
 const DEG = Math.PI / 180;
 
-const PART_NAMES = HUMANOID.parts.map((p) => p.name);
+/** Today's 19 parts, then the spine4 variant's two extra trunk bodies (src/rig/variants.ts; a wound on them is held by part). */
+const PART_NAMES = [...HUMANOID.parts.map((p) => p.name), 'spine_lumbar', 'spine_thoracic'];
 const HAND_RADIUS = 0.035;
 /** Torso keep-out in chest rest space (character at rest at the origin): box half-width, depth, height range; head sphere. */
 const TORSO_X = 0.17, TORSO_Z = 0.13, TORSO_Y0 = 0.9, TORSO_Y1 = 1.52, HEAD_Y = 1.68, HEAD_R = 0.1;
