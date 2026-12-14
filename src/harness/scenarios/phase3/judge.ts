@@ -8,7 +8,7 @@
 import { expectAtLeast, expectAtMost, expectTrue } from '../../checks.js';
 import { countNonFinitePoses, countNonFinite } from '../../metrics.js';
 import type { Check, Recording } from '../../types.js';
-import { FALL, LYING } from './targets.js';
+import { FALL, LYING, WOUND } from './targets.js';
 
 export interface FallAnalysis {
   readonly fell: boolean;
@@ -45,6 +45,8 @@ export interface FallAnalysis {
   readonly timeToRest: number;
   readonly residualSpeed: number;
   readonly finalPosture: string;
+  /** Lying class from the chest axes ('' when not lying by that rule); used by the lying check alongside the sensor posture. */
+  readonly chestLying: string;
   /** The final posture held for the whole rest window. */
   readonly postureStable: boolean;
   readonly maxJointSeparation: number;
@@ -184,6 +186,22 @@ export function analyseFall(rec: Recording, heightAt: (x: number, z: number) => 
   const r0 = Math.max(i0, N - rw);
   const residual = maxIn(mps, r0, N);
   const fp = rec.posture[N - 1] ?? 'other';
+  // lying by the chest axes (the bodyFall rest class): the sensor's posture classifier calls a body lying along stairs or
+  // a slope "seated" (reported to the sensors owner). Lying: the chest's up axis at least ~40 deg from vertical and the
+  // COM within FALL.lyingComHeight of the ground; the class is the chest axis that points most down.
+  let chestLying = '';
+  {
+    const B = rec.bodies.length, k = rec.bodies.findIndex((b) => b.role === 'character' && b.name.endsWith('.spine_upper'));
+    if (k >= 0 && N > 0) {
+      const o = ((N - 1) * B + k) * 7;
+      const x = rec.poses[o + 3]!, y = rec.poses[o + 4]!, z = rec.poses[o + 5]!, w = rec.poses[o + 6]!;
+      // world y components of the chest's up (0,1,0), forward (0,0,1) and left (1,0,0) axes (rest rotation identity)
+      const upY = 1 - 2 * (x * x + z * z), fwY = 2 * (y * z - w * x), lfY = 2 * (x * y + w * z);
+      if (upY < FALL.lyingUpY && rec.tracks.comHeight[N - 1]! < FALL.lyingComHeight) {
+        chestLying = Math.abs(fwY) >= Math.abs(lfY) ? (fwY < 0 ? 'prone' : 'supine') : (lfY < 0 ? 'side_l' : 'side_r');
+      }
+    }
+  }
   let stable = N > 0;
   for (let i = r0; i < N; i++) if (rec.posture[i] !== fp) { stable = false; break; }
   return {
@@ -206,6 +224,7 @@ export function analyseFall(rec: Recording, heightAt: (x: number, z: number) => 
     timeToRest,
     residualSpeed: residual,
     finalPosture: fp,
+    chestLying,
     postureStable: stable,
     maxJointSeparation: maxIn(rec.tracks.maxJointSeparation, 0, N),
     maxPartSpeed: maxIn(mps, 0, N),
@@ -234,9 +253,53 @@ export function fallChecks(_rec: Recording, a: FallAnalysis): Check[] {
     expectAtMost('peak joint-limit violation during the fall', a.limitViolationDeg, FALL.limitViolationDeg, 'deg'),
     expectAtMost('time to rest (all parts < 0.1 m/s)', a.timeToRest, FALL.timeToRest, 's'),
     expectAtMost('residual motion (max part speed, last 1 s)', a.residualSpeed, FALL.residualSpeed, 'm/s'),
-    expectTrue(`final posture lying (${a.finalPosture})`, (LYING as readonly string[]).includes(a.finalPosture)),
+    expectTrue(`final posture lying (${a.finalPosture}${a.chestLying && !(LYING as readonly string[]).includes(a.finalPosture) ? `, chest axes: ${a.chestLying}` : ''})`, (LYING as readonly string[]).includes(a.finalPosture) || a.chestLying !== ''),
     expectTrue('final posture stable over the last 1 s', a.postureStable),
   );
   if (Number.isFinite(a.elbowAtLoad)) out.push(expectAtLeast('elbow not locked when the hands take load (min flexion)', a.elbowAtLoad, FALL.elbowMinDeg, 'deg'));
   return out;
+}
+
+/** Wounded-leg measures from the woundProbe tracks (injKnee, injKneeDrive, jointRelSpeed), from the hand-over marker on. */
+export interface WoundAnalysis {
+  readonly takenOver: boolean;
+  /** Max estimated active extension drive of the injured knee (N·m). */
+  readonly maxDrive: number;
+  /** Max injured-knee extension speed (deg/s) and total extension (deg: knee at hand-over minus its minimum after). */
+  readonly maxExtensionSpeed: number;
+  readonly extension: number;
+  readonly kneeAtHandover: number;
+  /** Max relative joint angular speed in the snap window after the hand-over (rad/s) and in the same window before it. */
+  readonly snap: number;
+  readonly snapBefore: number;
+}
+
+export function analyseWound(rec: Recording): WoundAnalysis {
+  const N = rec.steps, dt = rec.dt, x = rec.tracks.extra;
+  const s0 = rec.events.find((e) => e.type === 'fallStart')?.step ?? -1;
+  const k = x.injKnee, d = x.injKneeDrive, js = x.jointRelSpeed;
+  if (s0 < 0 || !k || !d || !js) return { takenOver: false, maxDrive: 0, maxExtensionSpeed: 0, extension: 0, kneeAtHandover: Number.NaN, snap: 0, snapBefore: 0 };
+  let maxDrive = 0, maxV = 0, minK = Infinity;
+  for (let i = s0 + 1; i < N; i++) {
+    if (d[i]! > maxDrive) maxDrive = d[i]!;
+    const v = (k[i - 1]! - k[i]!) / dt;
+    if (v > maxV) maxV = v;
+    if (k[i]! < minK) minK = k[i]!;
+  }
+  const W = Math.round(WOUND.snapWindow / dt);
+  return {
+    takenOver: true, maxDrive, maxExtensionSpeed: maxV, extension: Math.max(0, k[s0]! - minK), kneeAtHandover: k[s0]!,
+    snap: maxIn(js, s0 + 1, Math.min(N, s0 + 1 + W)), snapBefore: maxIn(js, Math.max(0, s0 - W), s0),
+  };
+}
+
+export function woundChecks(rec: Recording): Check[] {
+  const a = analyseWound(rec);
+  return [
+    expectTrue('wounded leg: the fall was taken over at balanceLost', a.takenOver),
+    expectAtMost('wounded leg: injured knee active extension drive (max, from hand-over)', a.maxDrive, WOUND.maxExtensionDrive, 'N·m'),
+    expectAtMost(`wounded leg: injured knee extension past its hand-over angle (${a.kneeAtHandover.toFixed(0)} deg)`, a.extension, WOUND.maxExtension, 'deg'),
+    expectAtMost('wounded leg: injured knee extension speed (max, from hand-over)', a.maxExtensionSpeed, WOUND.maxExtensionSpeed, 'deg/s'),
+    expectAtMost(`wounded leg: no snap at the take-over (max leg/spine/neck joint relative speed in ${WOUND.snapWindow} s; ${a.snapBefore.toFixed(1)} before)`, a.snap, WOUND.maxSnap, 'rad/s'),
+  ];
 }
