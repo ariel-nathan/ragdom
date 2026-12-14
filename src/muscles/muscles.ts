@@ -3,7 +3,8 @@ import type { ControlFrame } from '../behaviours/types.js';
 import { TONE_MAX } from '../behaviours/types.js';
 import type { RigInfo } from '../rig/types.js';
 import type { MuscleOptions, MuscleSystem } from './types.js';
-import { DEFAULT_PASSIVE_FRICTION } from './types.js';
+import { DEFAULT_PASSIVE_DAMPING, DEFAULT_PASSIVE_FRICTION } from './types.js';
+import { GRAVITY, STATE_STRIDE } from '../core/types.js';
 
 /**
  * Create the muscle system of one character.
@@ -37,10 +38,44 @@ export function createMuscleSystem(
   const point: [number, number, number] = [0, 0, 0];
   const vec: [number, number, number] = [0, 0, 0];
 
+  const dampRatio = Math.max(0, options.passiveDamping ?? DEFAULT_PASSIVE_DAMPING);
+  // Per joint: dry friction f0 (N·m) and passive damping c (N·m·s/rad, 0 on the spine).
+  const fric0 = new Float64Array(J);
+  const damp = passiveDampingCoefficients(rig, dampRatio);
+  const fricSent = new Float64Array(J);
+  const jParent = new Int32Array(J);
+  for (let j = 0; j < J; j++) {
+    fric0[j] = passive * rig.jointMaxTorque[j]!;
+    jParent[j] = rig.partParent[rig.jointChild[j]!]!;
+  }
+
   function setFriction(): void {
-    for (let j = 0; j < J; j++) backend.setJointFriction(joints[j]!, passive * rig.jointMaxTorque[j]!);
+    for (let j = 0; j < J; j++) {
+      fricSent[j] = fric0[j]!;
+      backend.setJointFriction(joints[j]!, fric0[j]!);
+    }
   }
   setFriction();
+
+  /**
+   * Passive damping of motor-off joints: Jolt's joint friction (only active while the motor is off) is
+   * set each step to f0 + c·|ω_child − ω_parent|. The friction clamp never reverses the relative
+   * velocity, so this is unconditionally stable, and it vanishes at rest (cannot hold a posture).
+   */
+  function updatePassiveDamping(states: Float32Array): void {
+    for (let j = 0; j < J; j++) {
+      let f = fric0[j]!;
+      const c = damp[j]!;
+      if (c > 0 && drives[j * 3]! === 0) {
+        const a = rig.jointChild[j]! * STATE_STRIDE + 10, b = jParent[j]! * STATE_STRIDE + 10;
+        const wx = states[a]! - states[b]!, wy = states[a + 1]! - states[b + 1]!, wz = states[a + 2]! - states[b + 2]!;
+        f += c * Math.sqrt(wx * wx + wy * wy + wz * wz);
+      } else if (drives[j * 3]! !== 0) continue; // motor on: friction unused, keep the last value
+      if (f === fricSent[j]) continue;
+      fricSent[j] = f;
+      backend.setJointFriction(joints[j]!, f);
+    }
+  }
 
   const sys: MuscleSystem & { assistForce: number; assistTorque: number } = {
     targets,
@@ -48,7 +83,7 @@ export function createMuscleSystem(
     assistForce: 0,
     assistTorque: 0,
 
-    apply(frame: ControlFrame): void {
+    apply(frame: ControlFrame, states?: Float32Array): void {
       const pose = frame.pose;
       for (let j = 0; j < J; j++) {
         const k4 = j * 4;
@@ -98,6 +133,7 @@ export function createMuscleSystem(
       }
       backend.setJointTargets(joints, targets);
       backend.setJointDrives(joints, drives);
+      if (states !== undefined) updatePassiveDamping(states);
 
       // assists
       const a = frame.assists;
@@ -137,4 +173,33 @@ export function createMuscleSystem(
     },
   };
   return sys;
+}
+
+/**
+ * Passive damping coefficient (N·m·s/rad) per joint: c_j = 2·ζ·sqrt(K_j·I_j), with I_j the rest inertia
+ * of everything distal to the joint about it (rig.jointChainInertia) and K_j = m_j·g·d_j its hanging
+ * gravity stiffness (distal mass times the anchor-to-distal-COM distance). A limb hanging from joint j
+ * then swings with damping ratio about ζ. Spine joints (region 'spine') get 0: what they carry is the
+ * trunk, which never hangs from them, and damping them slows the fold of a collapsing body.
+ */
+export function passiveDampingCoefficients(rig: RigInfo, ratio: number): Float64Array {
+  const J = rig.jointCount, parts = rig.def.parts;
+  const out = new Float64Array(J);
+  const inChain = new Uint8Array(rig.partCount);
+  for (let j = 0; j < J; j++) {
+    if (rig.jointRegion[j] === 'spine') continue;
+    const c = rig.jointChild[j]!;
+    const a = parts[c]!.joint!.anchor;
+    inChain.fill(0);
+    let m = 0, x = 0, y = 0, z = 0;
+    for (let i = c; i < rig.partCount; i++) {
+      if (i !== c && (rig.partParent[i]! < 0 || !inChain[rig.partParent[i]!])) continue;
+      inChain[i] = 1;
+      const pm = rig.partMass[i]!, p = parts[i]!.position;
+      m += pm; x += pm * p[0]; y += pm * p[1]; z += pm * p[2];
+    }
+    const d = m > 0 ? Math.hypot(x / m - a[0], y / m - a[1], z / m - a[2]) : 0;
+    out[j] = 2 * ratio * Math.sqrt(m * GRAVITY * d * rig.jointChainInertia[j]!);
+  }
+  return out;
 }
