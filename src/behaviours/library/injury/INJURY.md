@@ -74,9 +74,11 @@ or forbids it with `applyHit({ ..., arterial: true | false })`. An opened artery
 higher) and never clots. (The neck's own rate is 0.010 L/s: the carotid is the dangerous part.)
 
 The reaction follows the class (unpressed rate: the hand's own pressure does not change the decision):
-- heavy / arterial: an urgent clamp: the reach sets off within 0.1 s of the hit, hand speed 2.4 m/s. The faster
-  bleed brings the stages (weakening, sinking, collapse) correspondingly sooner: a carotid hit at timeScale 5 is
-  downed about 6 s after the hit even with the hand on it;
+- arterial: an urgent clamp: the reach sets off 0.1 s after the hit (instead of `reachDelay` 0.3 s). The bleed
+  brings the stages (weakening, sinking, collapse) correspondingly sooner: a carotid hit at timeScale 5 is downed about
+  6 s after the hit even with the hand on it;
+- heavy: pressed, first among the wounds (highest rate); its delay stays 0.3 s (shorter delays, inside the hit
+  reaction, and a faster hand both held worse in the harness);
 - steady: pressed as long as it bleeds;
 - trickle, none (bruise, clotted cut): a pain clutch, then let go (below).
 

@@ -36,9 +36,11 @@ const FIXED = 1 / 60;
 const HELD_OFF_MAX = 0.08;
 /** The held wound keeps the hand unless another wound's (unpressed) bleed score is this many times higher. */
 const SWITCH_RATIO = 1.5;
-/** Heavy / arterial bleeds: reach delay cap (s) and hand speed (m/s) of the clamp. */
-const URGENT_DELAY = 0.1;
-const URGENT_SPEED = 2.4;
+/** Reach delay cap (s) for an arterial bleed (the clamp comes at once) and a heavy one. Measured: a faster hand (2.4 m/s)
+ *  held worse (chest-back-25 hold share 2/10), and a heavy-bleed delay of 0.1–0.2 s (inside the hit reaction) cost the
+ *  thigh-left-25 hold 2/10, so heavy keeps the default 0.3 s and the speed stays the reach's. */
+const URGENT_DELAY_ARTERIAL = 0.1;
+const URGENT_DELAY_HEAVY = 0.3;
 /** bodyBalanceB has the `sink` param (half-squat with balance active). */
 const HAS_SINK = 'sink' in (bodyBalanceB.params as Record<string, unknown>);
 /** sink at the sinking threshold (weakening ramps to it), and the wait after sink reaches 1 before the descent (s). */
@@ -401,13 +403,6 @@ export class InjuryDirector {
     return c === 'steady' || c === 'heavy' || c === 'arterial';
   }
 
-  /** Heavy or arterial (unpressed): clamped at once and fast. */
-  private urgent(w: Wound): boolean {
-    if (!w.bleeding) return false;
-    const c = this.model.classOf(this.rawRate(w));
-    return c === 'heavy' || c === 'arterial';
-  }
-
   /** The hand on a wound that does not bleed: clutched for a time from contact, then let go (the arm eases back). */
   private manageClutch(): void {
     const m = this.model;
@@ -453,9 +448,10 @@ export class InjuryDirector {
     if (m.stage >= STAGE_UNCONSCIOUS) { if (this.reachLayer) { const w = this.reachWound; this.stopReach(); this.handEvent(w, this.reachHand, 'released'); } return; }
     let best: Wound | null = null, bestScore = 0;
     for (const w of m.wounds) {
-      // a heavy / arterial bleed is clamped at once (reachDelay at most URGENT_DELAY)
-      const urgent = this.urgent(w);
-      if (this.unreachable.has(w.id) || w.severity < this.opts.reachMinSeverity || m.time < w.time + (urgent ? Math.min(URGENT_DELAY, this.opts.reachDelay) : this.opts.reachDelay)) continue;
+      // a heavy / arterial bleed is clamped sooner (reachDelay capped by class)
+      const cls = w.bleeding ? m.classOf(this.rawRate(w)) : 'none';
+      const delay = cls === 'arterial' ? Math.min(URGENT_DELAY_ARTERIAL, this.opts.reachDelay) : cls === 'heavy' ? Math.min(URGENT_DELAY_HEAVY, this.opts.reachDelay) : this.opts.reachDelay;
+      if (this.unreachable.has(w.id) || w.severity < this.opts.reachMinSeverity || m.time < w.time + delay) continue;
       if (!this.pressWorthy(w) && this.clutchDone.has(w.id)) continue; // a bruise / trickle already clutched and let go
       const ra = this.retryAt.get(w.id);
       if (ra !== undefined) { if (m.time < ra) continue; this.retryAt.delete(w.id); this.failedHands.delete(w.id); }
@@ -481,7 +477,7 @@ export class InjuryDirector {
       return;
     }
     if (this.reachLayer && this.reachWound === best.id && this.reachHand === hand) return;
-    const p = { target: 'part', part: best.part, x: best.local[0], y: best.local[1], z: best.local[2], hand, ...(this.urgent(best) ? { speed: URGENT_SPEED } : {}) };
+    const p = { target: 'part', part: best.part, x: best.local[0], y: best.local[1], z: best.local[2], hand };
     if (this.reachLayer && this.reachLayer.status === 'running' && this.reachLayer.setParams) {
       this.model.setPressure(this.reachWound, false);
       this.reachLayer.setParams(p as never);
