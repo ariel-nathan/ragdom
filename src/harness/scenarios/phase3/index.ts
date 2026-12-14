@@ -7,5 +7,5 @@ export const PHASE3_SCENARIOS: Scenario[] = buildPhase3Scenarios();
 export * from './targets.js';
 export * from './judge.js';
 export * from './probe.js';
-export { buildPhase3Scenarios, dirVector, fallSpecs, phase3HeightAt, stairsWithLanding, takeOver } from './scenarios.js';
+export { buildPhase3Scenarios, setPhase3PushScale, dirVector, fallSpecs, phase3HeightAt, stairsWithLanding, takeOver } from './scenarios.js';
 export * from './report.js';
