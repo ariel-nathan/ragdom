@@ -55,7 +55,7 @@ export interface FallParams {
   consciousness: number; passiveTone: number; start: 'balanceLost' | 'direct' | 'descend'; reactTime: number;
   strength: number; descendTime: number; descendTone: number; descendFallDistance: number;
   descendFeedback: number; descendAnkleGain: number; descendHipGain: number; descendLateralGain: number; descendLead: number;
-  descendTolerance: number; descendKneelTime: number; descendLoadN: number; descendHold: number; descendHandLead: number; descendWait: number; descendBeginTolerance: number; descendBeginSpeed: number; descendBeginTime: number; descendIntegral: number; descendHandShare: number; descendToeLead: number; descendHandTouchN: number; descendLeanTime: number; descendHandWeightN: number; descendRoute: 'kneel' | 'sit'; descendSitLetGoY: number; descendSitHandBack: number; descendLieTime: number; descendSitSideReach: number; descendAssist: number; descendSide: 'none' | 'left' | 'right'; descendSideShift: number; descendSideAbd: number; rollDoneSpeed: number; rollDoneTime: number;
+  descendTolerance: number; descendKneelTime: number; descendLoadN: number; descendHold: number; descendHandLead: number; descendWait: number; descendBeginTolerance: number; descendBeginSpeed: number; descendBeginTime: number; descendIntegral: number; descendHandShare: number; descendToeLead: number; descendHandTouchN: number; descendLeanTime: number; descendHandWeightN: number; descendRoute: 'kneel' | 'sit'; descendSitLetGoY: number; descendSitHandBack: number; descendLieTime: number; descendSitSideReach: number; descendSinkSpeed: number; descendSitSideBack: number; descendSitTouchY: number; descendAssist: number; descendSide: 'none' | 'left' | 'right'; descendSideShift: number; descendSideAbd: number; rollDoneSpeed: number; rollDoneTime: number;
   braceTone: number; headTone: number; trunkTone: number; legTone: number;
   yieldTone: number; yieldDamping: number; trunkYieldTone: number; yieldTime: number;
   settleDelay: number; settleSpeed: number; settleTimeout: number; relaxTime: number;
@@ -156,6 +156,8 @@ export class BodyFall {
   private sitTip = 0;
   /** Side-sit: first hand load, low-passed over 0.2 s (the touch spike is not a load). */
   private hAf = 0;
+  /** Side-sit: 1 once the first hand carries its load (braked lowering). */
+  private sitBrake = 0;
   private fbIL = 0;
   private dcWaitT = 0;
   private dcQuiet = 0;
@@ -259,7 +261,7 @@ export class BodyFall {
     this.dcS1 = 0; this.dcS2 = 0; this.dcHold = 0; this.armK = 0; this.dcSupported = 0;
     this.dcWait = this.dc > 0 ? 1 : 0; this.dcWaitT = 0; this.dcQuiet = 0; this.announced = 0;
     if (this.dcWait === 0) this.release();
-    this.fbHip = 0; this.fbAnk = 0; this.fbAbd = 0; this.fbIF = 0; this.fbIL = 0; this.dcS3 = 0; this.dcLean = 0; this.sitTip = 0; this.hAf = 0; this.armMask[0] = 1; this.armMask[1] = 1;
+    this.fbHip = 0; this.fbAnk = 0; this.fbAbd = 0; this.fbIF = 0; this.fbIL = 0; this.dcS3 = 0; this.dcLean = 0; this.sitTip = 0; this.hAf = 0; this.sitBrake = 0; this.armMask[0] = 1; this.armMask[1] = 1;
     this.dropK = 0;
     this.lowered = 0; this.rollLow = 0; this.rollDone = 0; this.assistOn = 0;
     this.stallT = 0;
@@ -666,8 +668,11 @@ export class BodyFall {
         eF = rx * fx + rz * fz - p.descendLead; eL = rx * fz - rz * fx;
       }
       this.hAf += (hA - this.hAf) * Math.min(1, dt / 0.2);
-      if (this.dcSupported === 0 && this.hAf >= p.descendHandWeightN) { this.dcSupported = 1; ctx.emit('descentStage', { stage: 'handLoaded' }); }
-      this.armMask[A] = 1; this.armMask[B] = this.dcSupported;
+      // braked lowering: once the hand carries descendHandWeightN the balance feedback stays on (target toward the hand),
+      // the squat deepens again only while the hand keeps half that load and the pelvis sinks slower than descendSinkSpeed
+      if (this.sitBrake === 0 && this.hAf >= p.descendHandWeightN) { this.sitBrake = 1; ctx.emit('descentStage', { stage: 'handLoaded' }); }
+      if (this.dcSupported === 0 && pelY < p.descendSitTouchY) this.dcSupported = 1;
+      this.armMask[A] = 1; this.armMask[B] = this.sitBrake;
       const err = Math.sqrt(eF * eF + eL * eL);
       if (this.dcSupported === 0) {
         const lim = 30;
@@ -682,7 +687,9 @@ export class BodyFall {
         this.fbAnk -= this.fbAnk * k; this.fbHip -= this.fbHip * k; this.fbAbd -= this.fbAbd * k;
       }
       // the squat stops deepening from the touch until the hand carries its load (leaning onto it, not sitting back)
-      const gate = this.dcSupported === 1 ? 1 : this.dcLean > 0 ? 0 : Math.max(0, 1 - err / p.descendTolerance);
+      const sink = -st[this.pelvisPart * STRIDE + 8]!;
+      const brake = Math.max(0, Math.min(1, (p.descendSinkSpeed - sink) / p.descendSinkSpeed)) * (this.hAf >= 0.5 * p.descendHandWeightN ? 1 : 0);
+      const gate = this.dcSupported === 1 ? 1 : this.sitBrake === 1 ? brake : this.dcLean > 0 ? 0 : Math.max(0, 1 - err / p.descendTolerance);
       this.dcS2 = Math.min(1, this.dcS2 + gate * dt / p.descendKneelTime);
       this.armK = Math.min(1, this.armK + dt / 0.4);
       if (pelF >= p.descendLoadN) { this.dc = 3; this.dcHold = 0; ctx.emit('descentStage', { stage: 'seated' }); }
@@ -695,13 +702,18 @@ export class BodyFall {
       this.dcS2 = Math.min(1, this.dcS2 + dt / p.descendKneelTime);
       this.dcHold += dt;
       if (this.dcHold >= p.descendHold) {
-        const t = ctx.elapsed;
-        S[1] = t; S[2] = t; S[3] = 0; S[11] = 0;
-        this.debug.impactAt = t;
-        S[6] = this.restClassNow(ctx);
-        this.debug.restClass = S[6]!;
-        ctx.emit('settling', { posture: REST_CLASSES[S[6]!]! });
-        return PHASE_SETTLE;
+        // lie down onto that side (forearm, then shoulder) toward the side rest pose over descendLieTime
+        if (this.dcS3 === 0) ctx.emit('descentStage', { stage: 'lie' });
+        this.dcS3 = Math.min(1, this.dcS3 + dt / p.descendLieTime);
+        if (this.dcS3 >= 1) {
+          const t = ctx.elapsed;
+          S[1] = t; S[2] = t; S[3] = 0; S[11] = 0;
+          this.debug.impactAt = t;
+          S[6] = this.restClassNow(ctx);
+          this.debug.restClass = S[6]!;
+          ctx.emit('settling', { posture: REST_CLASSES[S[6]!]! });
+          return PHASE_SETTLE;
+        }
       }
       return PHASE_PROTECT;
     }
@@ -762,7 +774,7 @@ export class BodyFall {
       if (sit && side !== 0 && sg === side) {
         // side-sit: the descendSide hand goes to the floor outside that foot, a little behind it
         const fo = this.feet[a]! * STRIDE, lat = this.params.descendSitSideReach;
-        const x = st[fo]! + sg * lx * lat, z = st[fo + 2]! + sg * lz * lat;
+        const x = st[fo]! + sg * lx * lat - fx * this.params.descendSitSideBack, z = st[fo + 2]! + sg * lz * lat - fz * this.params.descendSitSideBack;
         this.rayO[0] = x; this.rayO[1] = st[c + 1]! + 0.3; this.rayO[2] = z;
         const y = ctx.world.raycast(this.rayO, this.rayD, 4, this.hit) ? this.hit.point[1] : this.groundY0;
         this.dcTarget[3 * a] = x; this.dcTarget[3 * a + 1] = y; this.dcTarget[3 * a + 2] = z;
@@ -881,7 +893,7 @@ export class BodyFall {
             const sitR = p.descendRoute === 'sit';
             const sd = sitR ? this.sideSign() : 0;
             v = (1 - u2) * this.crouchT[3 * j + d]! + u2 * (sitR ? (sd > 0 ? this.sitSideT[0]! : sd < 0 ? this.sitSideT[1]! : this.sitT) : this.reachT)[3 * j + d]!;
-            v = (1 - u3) * v + u3 * (sitR ? this.lieT : this.quadT)[3 * j + d]!;
+            v = (1 - u3) * v + u3 * (sitR ? (sd > 0 ? this.rest[2]! : sd < 0 ? this.rest[3]! : this.lieT) : this.quadT)[3 * j + d]!;
           } else for (let k = 0; k < NCLS; k++) v += w[k]! * this.cls[k]![3 * j + d]!;
           v = (1 - r) * v + r * rest[3 * j + d]!;
         }
