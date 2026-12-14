@@ -148,6 +148,9 @@ export interface StairRow {
   slideMax: number;
   /** Mean lateral distance between consecutive footholds (step width, m). */
   width: number;
+  /** Mean horizontal / downward foot speed at touchdown (m/s). */
+  tdVh: number;
+  tdVy: number;
 }
 
 export function staircaseRow(run: LocoRun, spec: LocoSpec): StairRow {
@@ -211,6 +214,7 @@ export function staircaseRow(run: LocoRun, spec: LocoSpec): StairRow {
     ankleSatSingle: ssN ? ssSat / ssN : NaN, ankleSatDouble: dsN ? dsSat / dsN : NaN, hipSat: m ? hip / m : NaN, fall,
     sway: m ? Math.SQRT2 * Math.sqrt(sw2 / m) : NaN, slideMean: slN ? slSum / slN : NaN, slideMax: slN ? slMax : NaN,
     width: fs.length > 1 ? widthOf(fs) : NaN,
+    tdVh: fs.length ? fs.reduce((a, f) => a + f.tdVh, 0) / fs.length : NaN, tdVy: fs.length ? fs.reduce((a, f) => a + f.tdVy, 0) / fs.length : NaN,
     xiRms: xn ? Math.sqrt(xr / xn) : NaN, predErr: fs.length ? fs.reduce((a, f) => a + (f.predErr === f.predErr ? f.predErr : 0), 0) / fs.length : NaN,
   };
 }

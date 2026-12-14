@@ -114,7 +114,8 @@ export interface LocoRun {
   /** Per step: t, cmdVx, cmdVz, comX, comZ, vx, vz, pelvisY, pitch, roll, contactL, contactR, footLx, footLz, footRx, footRz, loco active (1/0), fallen (1/0), loco phase (-1 none), ankleSatL, ankleSatR, hipSatL, hipSatR, tilt toward heading (+ forward, rad, signed) */
   readonly data: Float64Array;
   /** predErr: |actual − predicted (at lift-off)| capture point at this touchdown (m). */
-  readonly footsteps: { t: number; foot: 'l' | 'r'; x: number; z: number; predErr: number }[];
+  /** tdVh / tdVy: horizontal and downward speed of the landing foot at touchdown (m/s; previous step's velocity). */
+  readonly footsteps: { t: number; foot: 'l' | 'r'; x: number; z: number; predErr: number; tdVh: number; tdVy: number }[];
   readonly modes: { t: number; mode: string }[];
   readonly gaits: { t: number; gait: string }[];
   readonly hash: string;
@@ -144,6 +145,7 @@ export async function runLocomotion(spec: LocoSpec, seed: number, params?: Parti
   let h = 2166136261 >>> 0;
   const mix = (x: number): void => { const q = Math.round(x * 1e5) | 0; h = Math.imul(h ^ (q & 0xffff), 16777619) >>> 0; h = Math.imul(h ^ (q >>> 16), 16777619) >>> 0; };
   const jt = new Float32Array(c.rig.jointCount * 4);
+  const prevFv = new Float64Array(6);
   const aL = c.rig.jointIndex('ankle_l'), aR = c.rig.jointIndex('ankle_r'), hL = c.rig.jointIndex('hip_l'), hR = c.rig.jointIndex('hip_r');
   const w0 = performance.now();
   for (let i = 0; i < n; i++) {
@@ -156,7 +158,7 @@ export async function runLocomotion(spec: LocoSpec, seed: number, params?: Parti
     world.step();
     cc.update();
     for (const e of cc.events) {
-      if (e.type === 'footstep') { const d = cc.loco?.debug; footsteps.push({ t, foot: e.foot, x: e.x, z: e.z, predErr: d ? Math.hypot(d.xi[0]! - d.predXi[0]!, d.xi[1]! - d.predXi[1]!) : Number.NaN }); }
+      if (e.type === 'footstep') { const d = cc.loco?.debug; const kk = e.foot === 'l' ? 0 : 1; footsteps.push({ t, foot: e.foot, x: e.x, z: e.z, predErr: d ? Math.hypot(d.xi[0]! - d.predXi[0]!, d.xi[1]! - d.predXi[1]!) : Number.NaN, tdVh: Math.hypot(prevFv[3 * kk]!, prevFv[3 * kk + 2]!), tdVy: -prevFv[3 * kk + 1]! }); }
       else if (e.type === 'modeChanged') modes.push({ t, mode: e.mode });
       else if (e.type === 'gaitChanged') gaits.push({ t, gait: e.gait });
     }
@@ -188,6 +190,7 @@ export async function runLocomotion(spec: LocoSpec, seed: number, params?: Parti
       }
       data[o + 25 + 2 * k] = sx; data[o + 26 + 2 * k] = sz; data[o + 29 + k] = f.load;
     }
+    prevFv.set(s.footL.velocity, 0); prevFv.set(s.footR.velocity, 3);
     { const d = cc.loco?.debug; data[o + 24] = d && d.phase === 1 ? Math.hypot(d.xi[0]! - d.xiRef[0]!, d.xi[1]! - d.xiRef[1]!) : Number.NaN; }
     mix(st[p]!); mix(st[p + 1]!); mix(st[p + 2]!);
   }

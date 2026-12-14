@@ -69,7 +69,7 @@ describe('locomotion judge', () => {
       data[o] = t; data[o + 2] = 1.4; data[o + 4] = 1.4 * t; data[o + 6] = 1.4;
       data[o + 7] = fall && t > 5 ? 0.3 : 0.95; data[o + 10] = 1; data[o + 11] = 1; data[o + 16] = 1;
     }
-    for (let k = 0; k * 0.543 < 10; k++) footsteps.push({ t: k * 0.543, foot: k % 2 ? 'r' : 'l', x: k % 2 ? -0.08 : 0.08, z: 0.76 * k, predErr: 0 });
+    for (let k = 0; k * 0.543 < 10; k++) footsteps.push({ t: k * 0.543, foot: k % 2 ? 'r' : 'l', x: k % 2 ? -0.08 : 0.08, z: 0.76 * k, predErr: 0, tdVh: 0, tdVy: 0 });
     const spec: LocoSpec = { name: 'syn', stage: 1, duration: 10, speed: 1.4, command: () => undefined, steady: [[1, 9]] };
     return { run: { scenario: 'syn', seed: 1, dt, n, data, footsteps, modes: [], gaits: [], hash: '0', msPerStep: 0.5 }, spec };
   }
