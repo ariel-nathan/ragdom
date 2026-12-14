@@ -48,9 +48,9 @@ for (const spec of selected) {
   lines.push(`${spec.name.padEnd(w)}${String(spec.stage).padEnd(6)}${`${rs.filter((r) => r.pass).length}/${rs.length}`.padEnd(7)}${f || '-'} | fellAt ${val('fell at')} steps ${val('footsteps')} v ${val('mean speed')}`);
 }
 lines.push('', 'walking table (from 2 s after the command start until 0.5 s before a fall or the command end; per seed):');
-lines.push('scenario         seed  cmd  survived steps  speed  stepL (model)  DS s (model)  pelvisY  chestPitch  ankleSat SS/DS  hipSat  fall  xiRMS  predErr');
+lines.push('scenario         seed  cmd  survived steps  speed  stepL (model)  DS s (model)  pelvisY  chestPitch  ankleSat SS/DS  hipSat  fall  xiRMS  predErr  sway  width  slide mean/max  td vh/vy');
 const f2 = (x: number, d = 2): string => (Number.isFinite(x) ? x.toFixed(d) : '-');
-for (const r of stair) lines.push(`${r.scenario.padEnd(17)}${String(r.seed).padEnd(6)}${f2(r.commanded, 1).padEnd(5)}${f2(r.survived, 1).padEnd(9)}${String(r.steps).padEnd(7)}${f2(r.speed).padEnd(7)}${`${f2(r.stepLength)} (${f2(r.stepLengthModel)})`.padEnd(15)}${`${f2(r.dsTime)} (${f2(r.dsModel)})`.padEnd(14)}${f2(r.pelvisY, 3).padEnd(9)}${f2(r.chestPitchDeg, 1).padEnd(12)}${`${f2(r.ankleSatSingle)}/${f2(r.ankleSatDouble)}`.padEnd(16)}${f2(r.hipSat).padEnd(8)}${r.fall.padEnd(6)}${f2(r.xiRms, 3).padEnd(7)}${f2(r.predErr, 3)}`);
+for (const r of stair) lines.push(`${r.scenario.padEnd(17)}${String(r.seed).padEnd(6)}${f2(r.commanded, 1).padEnd(5)}${f2(r.survived, 1).padEnd(9)}${String(r.steps).padEnd(7)}${f2(r.speed).padEnd(7)}${`${f2(r.stepLength)} (${f2(r.stepLengthModel)})`.padEnd(15)}${`${f2(r.dsTime)} (${f2(r.dsModel)})`.padEnd(14)}${f2(r.pelvisY, 3).padEnd(9)}${f2(r.chestPitchDeg, 1).padEnd(12)}${`${f2(r.ankleSatSingle)}/${f2(r.ankleSatDouble)}`.padEnd(16)}${f2(r.hipSat).padEnd(8)}${r.fall.padEnd(6)}${f2(r.xiRms, 3).padEnd(7)}${f2(r.predErr, 3).padEnd(9)}${f2(r.sway).padEnd(6)}${f2(r.width).padEnd(7)}${`${f2(r.slideMean, 3)}/${f2(r.slideMax, 3)}`.padEnd(13)}${f2(r.tdVh)}/${f2(r.tdVy)}`);
 lines.push('', `determinism: ${detN - detBad}/${detN} scenarios reproduce the seed-${seeds[0]} hash`);
 lines.push(`not built yet: ${PLANNED.join(', ')}`);
 lines.push('', `PASS ${rows.filter((r) => r.pass).length}/${rows.length} runs`);
