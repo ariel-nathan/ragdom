@@ -1,6 +1,6 @@
 /**
  * Animated locomotion report.
- *   npm run -s anim:report -- [--seeds 1,...,10] [--useeds 1,2,3] [--jobs N<=6] [--filter substring]... [--spine 2|4]
+ *   npm run -s anim:report -- [--seeds 1,...,10] [--useeds 1,2,3] [--jobs N<=6] [--filter substring]... [--spine 2|4] [--source procedural|clip]
  *                             [--out reports/anim] [--verbose]
  * Undisturbed scenarios run with --useeds (default 1,2,3), take-over scenarios with --seeds (default 1..10). Seed 1 of
  * every scenario is run twice (determinism). Prints the undisturbed table, the take-over table (trigger x speed) and the
@@ -15,11 +15,12 @@ import { ANIM_SCENARIOS, type AnimRun } from '../src/harness/scenarios/animated/
 import type { AnimTask } from './anim-worker.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const { values } = parseArgs({ options: { seeds: { type: 'string' }, useeds: { type: 'string' }, jobs: { type: 'string' }, filter: { type: 'string', multiple: true }, spine: { type: 'string' }, out: { type: 'string', default: 'reports/anim' }, verbose: { type: 'boolean', default: false } }, strict: true });
+const { values } = parseArgs({ options: { seeds: { type: 'string' }, useeds: { type: 'string' }, jobs: { type: 'string' }, filter: { type: 'string', multiple: true }, spine: { type: 'string' }, source: { type: 'string' }, out: { type: 'string', default: 'reports/anim' }, verbose: { type: 'boolean', default: false } }, strict: true });
 const seeds = values.seeds ? values.seeds.split(',').map(Number) : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 const useeds = values.useeds ? values.useeds.split(',').map(Number) : [1, 2, 3];
 const jobs = Math.max(1, Math.min(6, values.jobs ? Number(values.jobs) : 6));
 const spine = Number(values.spine ?? process.env.SINEW_SPINE ?? 2) === 4 ? 4 : 2;
+const source: 'clip' | 'procedural' = values.source === 'clip' ? 'clip' : 'procedural';
 const outDir = resolve(root, values.out!);
 const selected = ANIM_SCENARIOS.filter((s) => !values.filter || values.filter.some((f) => s.name.includes(f)));
 
@@ -48,10 +49,10 @@ async function pool(tasks: Omit<AnimTask, 'id'>[]): Promise<Res[]> {
 
 const f = (x: number, d = 3): string => (x === x ? x.toFixed(d) : '-');
 const t0 = performance.now();
-const plan = selected.flatMap((s) => (s.kind === 'undisturbed' ? useeds : seeds).map((seed) => ({ scenario: s.name, seed, spine })));
-console.log(`anim: ${selected.length} scenarios, ${plan.length} runs, ${jobs} job(s), spine ${spine}...`);
+const plan = selected.flatMap((s) => (s.kind === 'undisturbed' ? useeds : seeds).map((seed) => ({ scenario: s.name, seed, spine, source })));
+console.log(`anim: ${selected.length} scenarios, ${plan.length} runs, ${jobs} job(s), spine ${spine}, source ${source}...`);
 const runs = await pool(plan);
-const again = await pool(selected.map((s) => ({ scenario: s.name, seed: (s.kind === 'undisturbed' ? useeds : seeds)[0]!, spine })));
+const again = await pool(selected.map((s) => ({ scenario: s.name, seed: (s.kind === 'undisturbed' ? useeds : seeds)[0]!, spine, source })));
 const errors = runs.filter((r) => r.error);
 for (const e of errors) console.log(`ERROR ${e.scenario} seed ${e.seed}: ${e.error}`);
 const ok = runs.filter((r) => !r.error);
@@ -119,7 +120,7 @@ out(`Determinism: ${detOk}/${again.length} scenarios reproduce their seed-${seed
 if (errors.length) out(`Errors: ${errors.length}`);
 if (values.verbose) for (const r of ok) console.log(`${r.scenario} s${r.seed}: ${r.outcome} ${r.takeoverReason} fell ${f(r.fellAt, 2)} ${r.fallReason} ret ${r.returned} | ${r.events.join('; ')}`);
 mkdirSync(outDir, { recursive: true });
-writeFileSync(join(outDir, 'summary.json'), JSON.stringify({ spine, seeds, useeds, runs: ok.map(({ events: _e, ...r }) => r), errors: errors.length, determinism: { ok: detOk, of: again.length, differ: detBad } }, null, 1) + '\n');
+writeFileSync(join(outDir, 'summary.json'), JSON.stringify({ spine, source, seeds, useeds, runs: ok.map(({ events: _e, ...r }) => r), errors: errors.length, determinism: { ok: detOk, of: again.length, differ: detBad } }, null, 1) + '\n');
 writeFileSync(join(outDir, 'report.md'), lines.join('\n') + '\n');
 console.log(`\n(${((performance.now() - t0) / 1000).toFixed(0)} s) ${join(outDir, 'summary.json')}`);
 process.exit(0);
