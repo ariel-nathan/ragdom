@@ -160,6 +160,9 @@ export const BALANCE_B_TUNING = {
   liftI0: 1,
   // liftInset: the balance point's inboard offset from the stance sole's centre while the foot is held up (m; shiftInset otherwise)
   liftInset: 0,
+  // liftRelT: after the release the body first moves toward the other foot for liftRelT s (the balance point glides liftRelInset m
+  // inboard of the stance sole's centre), then the foot comes down; 0 = down at once
+  liftRelT: 0.4, liftRelInset: 0.06,
   // slideLoad > 0: in double support a planted foot sliding faster than slideV m/s keeps at least slideLoad of the load (an unloaded
   // foot has no friction: on a slope it slides downhill and the reference chases it)
   slideLoad: 0.15, slideV: 0.15,
@@ -257,6 +260,8 @@ export const BALANCE_B_TUNING = {
   // velocity, speed >= crossPickV m/s, decided at the first plan) the body rotates about the OUTER foot's edge and the inner foot unloads
   // within a frame (measured at lateral push 75: 0.45 then 0.00 m·g); the first recovery step is then taken by the inner foot, crossing in
   // front of the loaded outer foot (crossover up to crossPickMax m beyond its line), instead of lifting the only loaded foot (0 = off)
+  // (left off: crossing feet are rare: none in the 402 stagger runs measured, smallest foot gap on phase 4 0.094 m; on, decide
+  // recovered 1008 -> 988 and passes 1524 -> 1496)
   crossPick: 0, crossPickV: 0.9, crossPickLat: 1.5, crossPickMax: 0.25,
   durScale: 0.75, durFloor: 0.24, tdGate: 0, accSpeed: 0.8, fastPeak: 0.42, fastOuter: 0.6, closePlain: 1, durSpeedMin: 0,
   // horizontal travel profile exponents (see buildTravel; 2/2 = minimum jerk)
@@ -956,7 +961,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   let cmdFoot = -1, cmdToe = 0, splitHold = false, cmdArm = false, cmdGo = false, cmdLanded = false;
   let spSeen = 0, spF = 0, spL = 0, spT = 0;
   // liftLeg: the lifted foot (-1 none), the param as last acted on, time the capture point has been out of the stance sole
-  let liftK = -1, liftSeen = 0, liftOutT = 0, liftFresh = false;
+  let liftK = -1, liftSeen = 0, liftOutT = 0, liftFresh = false, liftDownK = -1, liftRel = false, liftRelT = 0;
   /** liftLeg: lift foot k (step in place with an open-ended hold at the top of its swing). */
   function commandLift(k: number): boolean {
     if (v.mode !== MODE_STAND || (k !== 0 && k !== 1)) return false;
@@ -968,11 +973,17 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   }
   /** liftLeg 0: the lifted foot comes down (the hold ends; the lowering phase follows). */
   function releaseLift(): void {
+    if (liftK >= 0 && v.swingSide === liftK && v.swingHold > 1e3 && v.mode === MODE_SWING && BALANCE_B_TUNING.liftRelT > 0) { liftRel = true; liftRelT = 0; return; }
+    lowerLift();
+  }
+  /** liftLeg: end the hold (the swing's lowering phase follows) and stop the single-support stance. */
+  function lowerLift(): void {
     if (liftK >= 0 && v.swingSide === liftK && v.swingHold > 1e3) {
       if (v.mode === MODE_SWING) v.swingHold = Math.max(0, v.swingT + Math.min(0.3, v.swingDur * 0.5) - v.swingDur);
       else v.swingHold = 0;
+      liftDownK = liftK;
     }
-    liftK = -1;
+    liftK = -1; liftRel = false;
   }
   /** splitFoot: queue the commanded step of foot k (see BalanceBController.commandStep). */
   function commandSplit(k: number, fwd: number, lat: number, toes: number, dur: number): boolean {
@@ -1666,6 +1677,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       if (polyN >= 3) { (ga[0] = xi[0]!, ga[1] = xi[1]!, ga[2] = BALANCE_B_TUNING.settleMargin, polygonClampA(poly, polyN, ga, refStart)); v.settleHold = true; }
     }
     v.calmLand = wasClosing;
+    // (liftLeg: the lifted foot set down settles like a closing step: the reference glides to the middle)
+    if (sw === liftDownK) { liftDownK = -1; v.settleHold = false; refStart[0] = xi[0]!; refStart[1] = xi[1]!; v.refGlide = 0.7; copI[0] = copI[0]! * 0.3; copI[1] = copI[1]! * 0.3; return; }
     if (wasClosing) { copI[0] = copI[0]! * 0.3; copI[1] = copI[1]! * 0.3; return; }
     buildSupport();
     const m = polyN >= 3 ? (ga[0] = xi[0]!, ga[1] = xi[1]!, polygonDistanceA(poly, polyN, ga, ga, 7), ga[7]!) : -1;
@@ -1702,7 +1715,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     const r = rect[st]!;
     const sg = st === 0 ? -1 : 1; // inboard along the foot's left axis (fz, -fx)
     // (splitFoot: the commanded step shifts the weight only part of the way: a full shift carries the body out over the stance foot)
-    const ins = (splitHold && !cmdLanded ? BALANCE_B_TUNING.splitInset : liftK >= 0 && liftK === 1 - st && v.mode === MODE_SWING ? BALANCE_B_TUNING.liftInset : BALANCE_B_TUNING.shiftInset) * sg;
+    const ins = (splitHold && !cmdLanded ? BALANCE_B_TUNING.splitInset : liftK >= 0 && liftK === 1 - st && v.mode === MODE_SWING ? (liftRel ? BALANCE_B_TUNING.liftInset + (BALANCE_B_TUNING.liftRelInset - BALANCE_B_TUNING.liftInset) * smooth01(liftRelT / BALANCE_B_TUNING.liftRelT) : BALANCE_B_TUNING.liftInset) : BALANCE_B_TUNING.shiftInset) * sg;
     anc[0] = r.cx - r.fx * back + r.fz * ins;
     anc[1] = r.cz - r.fz * back - r.fx * ins;
   }
@@ -2086,7 +2099,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       v.swingHeight = req.height;
       v.swingHold = req.hold;
       v.air = !!req.air; v.airY = req.y ?? 0;
-      if (!v.disturbed) { v.disturbed = true; v.recoverySteps = 0; v.closeSteps = 0; v.staggerT = 0; }
+      // (liftLeg: lifting a foot is a pose, not a disturbance: no recovery clock runs while it is held)
+      if (!v.disturbed && !(liftK >= 0 && req.foot === liftK)) { v.disturbed = true; v.recoverySteps = 0; v.closeSteps = 0; v.staggerT = 0; }
       v.fixed = !!req.recovery;
       cmdGo = cmdArm; cmdArm = false;
       beginStep(ctx, req.foot, req.duration, false, !req.recovery);
@@ -3427,8 +3441,9 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       // liftLeg: lift when standing; 0 sets the foot down
       if (params.liftLeg !== liftSeen) {
         if (params.liftLeg === 0) { releaseLift(); liftSeen = 0; }
-        else if (commandLift(params.liftLeg - 1)) liftSeen = params.liftLeg;
+        else if (!liftRel && commandLift(params.liftLeg - 1)) liftSeen = params.liftLeg;
       }
+      if (liftRel) { liftRelT += ctx.dt; if (v.mode !== MODE_SWING || liftRelT >= BALANCE_B_TUNING.liftRelT) lowerLift(); }
       countAir();
       for (let k = 0; k < 2; k++) if (contact[k] === 1) stRamp[k] = Math.min(1, stRamp[k]! + ctx.dt / BALANCE_B_TUNING.stanceRamp);
       if (v.mode !== MODE_FAIL) checkGiveUp(ctx);
