@@ -10,6 +10,7 @@ import { createWorld } from '../../../src/world/index.js';
 import { createShimWorld } from './worldShim.js';
 import { createHoldPose, definePose, holdPose, relax } from '../../../src/behaviours/index.js';
 import { restPose } from '../../../src/rig/index.js';
+import { applyTrunkImpulse, spineSplitOf } from '../../../src/rig/variants.js';
 import type { Character, World } from '../../../src/world/types.js';
 import type { Posture, SensorFrame } from '../../../src/sensors/types.js';
 
@@ -465,6 +466,16 @@ export interface FallResult {
   /** Lying class changes after the body first came to rest lying (any time). */
   lyingFlicker: number;
 }
+/**
+ * Impulse at the chest's centre of mass: today's chest body (spine_upper). On a split-spine rig that body is the top half
+ * of today's chest, so the impulse is shared over both halves (applyTrunkImpulse: the same linear and angular impulse as
+ * on today's single body).
+ */
+function chestImpulse(c: Character, j: Vec3, st: ArrayLike<number>): void {
+  if (spineSplitOf(c.rig.def)) applyTrunkImpulse(c, 'spine_upper', j);
+  else c.applyImpulse(c.rig.chest, j, [st[0]!, st[1]!, st[2]!]);
+}
+
 export async function pushFall(heading: number, dir: PushDir, impulse: number, seed = 1): Promise<FallResult> {
   const w = await makeWorld(seed);
   const c = w.spawnCharacter({ position: [0, 0, 0], heading });
@@ -474,7 +485,7 @@ export async function pushFall(heading: number, dir: PushDir, impulse: number, s
   const d: [number, number] = dir === 'front' ? [fx, fz] : dir === 'back' ? [-fx, -fz] : dir === 'left' ? [lx, lz] : [-lx, -lz];
   const base = sample(c, stateTime(w));
   const st = partState(c, c.rig.chest);
-  c.applyImpulse(c.rig.chest, [d[0] * impulse, 0, d[1] * impulse], [st[0]!, st[1]!, st[2]!]);
+  chestImpulse(c, [d[0] * impulse, 0, d[1] * impulse], st);
   return finishFall(w, c, `push ${dir} ${impulse}Ns h=${(heading / DEG).toFixed(0)}°`, heading, d, base, 4);
 }
 /** Limp collapse with a small nudge (N·s) at the chest toward `nudgeAngle` (world, about Y, 0 = +Z). */
@@ -486,7 +497,7 @@ export async function limpCollapse(seed: number, nudgeAngle: number, nudge = 8, 
   startLimp(c, 0.2);
   const d: [number, number] = [Math.sin(nudgeAngle), Math.cos(nudgeAngle)];
   const st = partState(c, c.rig.chest);
-  c.applyImpulse(c.rig.chest, [d[0] * nudge, 0, d[1] * nudge], [st[0]!, st[1]!, st[2]!]);
+  chestImpulse(c, [d[0] * nudge, 0, d[1] * nudge], st);
   // 5 s: with the physically small passive joint friction (DEFAULT_PASSIVE_FRICTION) a limp body keeps
   // settling for longer; one run (seed 2, 120°) lands on its side at 1.9 s and rolls prone at 3.1 s, a real
   // posture change that a 4 s run counted as flicker in its last second.

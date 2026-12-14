@@ -21,7 +21,28 @@ import { createWorld } from '../../../src/world/index.js';
 import type { Character, World } from '../../../src/world/types.js';
 import { clampJointToLimits, createPose, defineBehaviour, setJointAngles } from '../../../src/behaviours/index.js';
 import { createLimitFrames, limitViolationDelta, type JointLimitFrame } from '../../../src/rig/limits.js';
-import { DEG, quatAngle, readStates, report, simDelta, spawnPinned } from './helpers.js';
+import { DEG, physDelta, quatAngle, readStates, report, simDelta, spawnPinned } from './helpers.js';
+import { spineSplitOf } from '../../../src/rig/variants.js';
+import { HUMANOID } from '../../../src/rig/humanoid.js';
+import { createRigInfo } from '../../../src/rig/rigInfo.js';
+import type { RigInfo } from '../../../src/rig/types.js';
+
+/**
+ * Limit frames in the pose convention: the physics frames, except on a split-spine rig, where a pose drives each pair
+ * through its leader as today's joint (the muscles split it over the two halves): the leader gets today's frame (null =
+ * not tested for the followers).
+ */
+function poseFrames(rig: RigInfo): (JointLimitFrame | null)[] {
+  const frames: (JointLimitFrame | null)[] = createLimitFrames(rig);
+  const split = spineSplitOf(rig.def);
+  if (!split) return frames;
+  const legacy = createRigInfo(HUMANOID), lf = createLimitFrames(legacy);
+  for (const pr of split.pairs) {
+    frames[rig.jointIndex(pr.leader)] = lf[legacy.jointIndex(pr.leader)]!;
+    frames[rig.jointIndex(pr.follower)] = null;
+  }
+  return frames;
+}
 
 type Q = [number, number, number, number];
 const mul = (a: readonly number[], b: readonly number[]): Q => [
@@ -52,7 +73,7 @@ function boundaryAngle(f: JointLimitFrame, phi: number): number {
 }
 
 interface Spec { j: number; dir: number; phi: number; tt: number; tb: number }
-interface Case { joint: string; j: number; dir: number; frame: JointLimitFrame; target: Float32Array; clamped: Float32Array; sim: number[] }
+interface Case { joint: string; j: number; dir: number; frame: JointLimitFrame; target: Float32Array; clamped: Float32Array; sim: number[]; viol: number }
 
 const DIRS = 8;
 const BATCH = 56; // characters per world (19 bodies each; the backend has a 2048-body cap)
@@ -61,15 +82,15 @@ const skipped: string[] = [];
 
 beforeAll(async () => {
   const specs: Spec[] = [];
-  let frames: JointLimitFrame[] = [];
+  let frames: (JointLimitFrame | null)[] = [];
   for (let start = 0, first = true; first || start < specs.length; start += BATCH) {
     const world: World = await createWorld({ seed: 3 });
     if (first) {
       const probe = world.spawnCharacter({ position: [-50, 0, -50] });
-      frames = createLimitFrames(probe.rig);
+      frames = poseFrames(probe.rig);
       world.removeCharacter(probe);
       frames.forEach((f, j) => {
-        if (f.type !== 'swingTwist') return;
+        if (f === null || f.type !== 'swingTwist') return;
         for (let d = 0; d < DIRS; d++) {
           const phi = (2 * Math.PI * d) / DIRS;
           const tb = boundaryAngle(f, phi);
@@ -117,7 +138,14 @@ beforeAll(async () => {
     });
     for (let s = 0; s < 120; s++) world.step();
     for (const { spec, ch, target, clamped } of batch) {
-      cases.push({ joint: ch.rig.jointNames[spec.j]!, j: spec.j, dir: spec.dir, frame: frames[spec.j]!, target, clamped, sim: simDelta(ch.rig, readStates(world, ch), spec.j) });
+      const st = readStates(world, ch), sim = simDelta(ch.rig, st, spec.j);
+      // physical limit violation (deg): a split-spine leader's pair is held by its two halves' own limits
+      const pr = spineSplitOf(ch.rig.def)?.pairs.find((x) => x.leader === ch.rig.jointNames[spec.j]);
+      const phys = createLimitFrames(ch.rig);
+      const viol = pr
+        ? Math.max(...[pr.leader, pr.follower].map((n) => { const k = ch.rig.jointIndex(n); return limitViolationDelta(phys[k]!, physDelta(ch.rig, st, k)); })) / DEG
+        : limitViolationDelta(frames[spec.j]!, sim) / DEG;
+      cases.push({ joint: ch.rig.jointNames[spec.j]!, j: spec.j, dir: spec.dir, frame: frames[spec.j]!, target, clamped, sim, viol });
     }
     world.dispose();
   }
@@ -134,7 +162,7 @@ describe('clamp vs. physics at the limit boundary (weightless, 8 directions per 
     const byJoint = new Map<string, number>();
     for (const c of cases) {
       const d = c.sim;
-      const viol = limitViolationDelta(c.frame, d) / DEG;
+      const viol = c.viol;
       const toClamp = quatAngle(d, 0, c.clamped, 4 * c.j) / DEG;
       const toTarget = quatAngle(d, 0, c.target, 4 * c.j) / DEG;
       const clampToTarget = quatAngle(c.clamped, 4 * c.j, c.target, 4 * c.j) / DEG;

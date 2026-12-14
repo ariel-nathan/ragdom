@@ -6,6 +6,7 @@ import { STATE_STRIDE, type Vec3 } from '../../../src/core/types.js';
 import type { PoseArray, RigInfo } from '../../../src/rig/types.js';
 import type { Character, World } from '../../../src/world/types.js';
 import { forwardKinematics } from '../../../src/behaviours/index.js';
+import { spineSplitOf } from '../../../src/rig/variants.js';
 
 export const DEG = Math.PI / 180;
 /** Height of the pelvis centre at rest (rig origin on the ground). */
@@ -86,9 +87,20 @@ export function report(line: string): void {
   process.stderr.write(`${line}\n`);
 }
 
-/** Joint delta D_j = Rp0 · (Rparent⁻¹ · Rchild) · Rc0⁻¹ of the simulated character. */
+/**
+ * Joint delta D_j = Rp0 · (Rparent⁻¹ · Rchild) · Rc0⁻¹ of the simulated character. On a split-spine rig in the pose
+ * convention: a leader joint over its pair (its parent to the follower's child), a follower as identity.
+ */
 export function simDelta(rig: RigInfo, s: Float32Array, j: number): number[] {
-  const c = rig.jointChild[j]!, p = rig.partParent[c]!;
+  const pr = spineSplitOf(rig.def)?.pairs.find((x) => x.leader === rig.jointNames[j] || x.follower === rig.jointNames[j]);
+  if (pr && pr.follower === rig.jointNames[j]) return [0, 0, 0, 1];
+  return physDelta(rig, s, j, pr ? rig.jointChild[rig.jointIndex(pr.follower)]! : rig.jointChild[j]!);
+}
+
+/** The physical joint's own delta (each joint of a split pair by itself); `child` overrides the joint's child part. */
+export function physDelta(rig: RigInfo, s: Float32Array, j: number, child = rig.jointChild[j]!): number[] {
+  const c = child;
+  const p = rig.partParent[rig.jointChild[j]!]!;
   const mul = (a: readonly number[], b: readonly number[]): number[] => [
     a[3]! * b[0]! + a[0]! * b[3]! + a[1]! * b[2]! - a[2]! * b[1]!,
     a[3]! * b[1]! - a[0]! * b[2]! + a[1]! * b[3]! + a[2]! * b[0]!,
