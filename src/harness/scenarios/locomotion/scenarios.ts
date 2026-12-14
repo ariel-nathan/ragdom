@@ -120,7 +120,7 @@ export interface LocoRun {
   readonly hash: string;
   readonly msPerStep: number;
 }
-export const COLS = 25;
+export const COLS = 31;
 
 /** Small seed-dependent push at t = 0.5 s so seeds differ (the simulation itself is deterministic). */
 function seedPush(seed: number): Vec3 {
@@ -173,6 +173,21 @@ export async function runLocomotion(spec: LocoSpec, seed: number, params?: Parti
     data[o + 18] = cc.loco ? cc.loco.debug.phase : -1;
     if (c.readJointTorques && c.readJointTorques(jt)) { data[o + 19] = jt[4 * aL + 3]!; data[o + 20] = jt[4 * aR + 3]!; data[o + 21] = jt[4 * hL + 3]!; data[o + 22] = jt[4 * hR + 3]!; }
     data[o + 23] = s.tilt * (s.tiltDirection[0]! * Math.sin(cc.state.heading) + s.tiltDirection[2]! * Math.cos(cc.state.heading));
+    // contact-point slip of each foot: velocity of its lowest sole corner (v + ω × r), horizontal, while supporting
+    for (let k = 0; k < 2; k++) {
+      const f = k === 0 ? s.footL : s.footR, b = (k === 0 ? c.rig.footL : c.rig.footR) * STATE_STRIDE, cr = f.corners;
+      let sx = 0, sz = 0;
+      if (f.contact && cr) {
+        let lo = 0;
+        for (let q = 1; q < 4; q++) if (cr[3 * q + 1]! < cr[3 * lo + 1]!) lo = q;
+        const rx = cr[3 * lo]! - st[b]!, ry = cr[3 * lo + 1]! - st[b + 1]!, rz = cr[3 * lo + 2]! - st[b + 2]!;
+        const wx = st[b + 10]!, wy = st[b + 11]!, wz = st[b + 12]!;
+        const vx = st[b + 7]! + wy * rz - wz * ry, vz = st[b + 9]! + wx * ry - wy * rx;
+        const gv = f.groundVelocity;
+        sx = vx - (gv ? gv[0]! : 0); sz = vz - (gv ? gv[2]! : 0);
+      }
+      data[o + 25 + 2 * k] = sx; data[o + 26 + 2 * k] = sz; data[o + 29 + k] = f.load;
+    }
     { const d = cc.loco?.debug; data[o + 24] = d && d.phase === 1 ? Math.hypot(d.xi[0]! - d.xiRef[0]!, d.xi[1]! - d.xiRef[1]!) : Number.NaN; }
     mix(st[p]!); mix(st[p + 1]!); mix(st[p + 2]!);
   }

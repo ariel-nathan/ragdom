@@ -103,7 +103,7 @@ const TORSO_KP = 900, TORSO_KD = 90;
 /** Leg shortening per unit of load share below one half in double support (m). */
 const SPLIT_LEN = 0.08;
 /** Extra lateral offset of the foothold beyond the periodic-gait one (m). */
-const LAT_MARGIN = 0.03;
+const LAT_MARGIN = 0;
 /** Extra distance the capture point is kept inside the foot that stays, at lift-off (m): the load reaches a new
  *  foot late and the ankle cannot move the centre of pressure to the sole's outer edge, so a capture point that
  *  overshoots the periodic offset cannot be brought back. */
