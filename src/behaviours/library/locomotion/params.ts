@@ -117,6 +117,18 @@ export const LOCOMOTION_PARAMS = {
     default: 0.7, min: 0, max: 3, unit: 'm/s',
     doc: 'Commanded speed above which ffDsAxial and ffPendulumCap act.',
   },
+  trunkNoContact: {
+    default: 0, min: 0, max: 1, step: 1,
+    doc: 'Keep the trunk-attitude torque on the stance hip while that foot is off contact (weights from the gait phase, not the contact flags). 0: the torque drops out whenever no foot reports contact.',
+  },
+  swingHipRate: {
+    default: 0, min: 0, max: 2000, unit: 'deg/s',
+    doc: 'Slew limit on the swing hip pose target (no jumps at lift-off or from a replanned foothold). 0 = off.',
+  },
+  dsHoldMax: {
+    default: 0.25, min: 0, max: 1, unit: 's',
+    doc: 'Double support ends when the trailing foot carries under 35 % of the load, or this long after the planned double-support time at the latest.',
+  },
   ffTrunkGain: {
     default: 1, min: 0, max: 2,
     doc: 'Scale of the trunk-attitude torque reacted through the stance hips.',
