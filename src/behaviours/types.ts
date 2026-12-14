@@ -185,6 +185,8 @@ export interface LayerHandle<P extends object = object> {
   readonly id: number;
   readonly behaviour: string;
   readonly status: BehaviourStatus | 'stopped';
+  /** LayerOptions.priority it was started with (always present on the real stack; optional for hand-made fakes). */
+  readonly priority?: number;
   /** Current effective weight including fades. */
   readonly weight: number;
   setWeight(weight: number): void;
@@ -200,6 +202,12 @@ export interface LayerHandle<P extends object = object> {
    * hand-made fakes still type-check.
    */
   setParams?(params: Partial<P>): void;
+  /**
+   * End a running fade-in now: the layer has its full weight from the next update on (no-op while fading out or once
+   * removed). For a host that learns late that the layers below must not drive the body any more (e.g. bodyFall given
+   * an impaired limb after it started). Optional for the same reason as setParams.
+   */
+  completeFadeIn?(): void;
 }
 
 /**

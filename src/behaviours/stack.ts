@@ -84,6 +84,7 @@ export type { StackOptions } from './types.js';
 /** LayerHandle of the real stack: `setParams` is always present. */
 export interface LiveLayerHandle<P extends object = object> extends LayerHandle<P> {
   setParams(params: Partial<P>): void;
+  completeFadeIn(): void;
 }
 
 /** The real stack's type: like BehaviourStack, but `start` returns a LiveLayerHandle. */
@@ -195,6 +196,11 @@ class Layer implements LiveLayerHandle<object> {
 
   get weight(): number {
     return this.removed ? 0 : this.effective;
+  }
+
+  completeFadeIn(): void {
+    if (this.removed || this.fadingOut) return;
+    this.u = 1;
   }
 
   setWeight(weight: number): void {
