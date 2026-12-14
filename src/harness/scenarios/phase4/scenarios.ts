@@ -11,6 +11,9 @@ import { partPointToWorld, worldDirToPartRest } from '../../../behaviours/bodyFr
 import { projectToSurface } from '../../../behaviours/bodySurface.js';
 import { handContactPoint } from '../../../behaviours/ik/arm.js';
 import { bodyBalanceB } from '../../../behaviours/library/balance2/index.js';
+import { bodyBalance } from '../../../behaviours/library/balance/index.js';
+import { armsCounterbalance } from '../../../behaviours/library/armsCounterbalance.js';
+import { PRIORITY } from '../../../behaviours/index.js';
 import { InjuryDirector, type InjuryConfig, type InjuryEvent } from '../../../behaviours/library/injury/index.js';
 import type { HitKind } from '../../../behaviours/library/injury/zones.js';
 import type { RigInfo } from '../../../rig/types.js';
@@ -20,7 +23,7 @@ import type { Recording, ScenarioContext } from '../../types.js';
 import { metaAt0, setMeta } from '../kit.js';
 import { flatTerrain } from '../terrain.js';
 import { holdSpawnPose, spawnOnTerrain } from '../terrainSpawn.js';
-import { BLEED, FLESH, FROM, HIT_TIME, INSTANT, KNOCKOUT, REACT, REACT_IMPULSES, REACT_PARTS, TORSO_OFFSET, travelOf, type From } from './targets.js';
+import { BLEED, CLUTCH, FLESH, FROM, HIT_TIME, HOLD_LONG, HOLD_STEP, INSTANT, KNOCKOUT, REACT, REACT_IMPULSES, REACT_PARTS, TORSO_OFFSET, travelOf, ZONE_CASES, ZONE_IMPULSE, type From } from './targets.js';
 import { judge } from './judge.js';
 
 export interface HitSpec {
@@ -32,9 +35,15 @@ export interface HitSpec {
   readonly damage?: number;
   /** Lateral offset (m) of the entry point from the line of fire through the part centre (toward the character's left of that line). */
   readonly offset?: number;
+  /** Aim point in the part's rest axes (m from its centre, projected to the surface) instead of the point facing the hit. */
+  readonly local?: readonly [number, number, number];
+  /** The zone the judge expects in the payload (default from part and direction). */
+  readonly zone?: string;
+  /** A shove, not a wound: the impulse goes to the physics only (no InjuryDirector.applyHit). */
+  readonly push?: boolean;
 }
 
-export type Phase4Kind = 'react' | 'bleed' | 'knockout' | 'instant' | 'flesh' | 'repeat';
+export type Phase4Kind = 'react' | 'zone' | 'bleed' | 'knockout' | 'instant' | 'flesh' | 'repeat' | 'holdStep' | 'holdLong' | 'clutch';
 
 export interface Phase4Spec {
   readonly name: string;
@@ -44,11 +53,15 @@ export interface Phase4Spec {
   readonly hits: readonly HitSpec[];
   readonly config?: Partial<InjuryConfig>;
   readonly label?: string;
+  /** 'viewer': the playground's default character (bodyBalance A, armsCounterbalance 'natural') instead of bodyBalanceB alone. */
+  readonly setup?: 'viewer' | 'viewerB';
+  /** An arm wound held by the other hand: judged with HOLD_LONG.armPressureShareMin. */
+  readonly armHold?: boolean;
 }
 
 /** Tracks recorded every step (after the physics step), in this order. */
 export const JOINT_TRACKS = [
-  'lumF', 'lumL', 'lumR', 'thoF', 'thoL', 'thoR', 'neckF', 'neckL', 'kneeL', 'kneeR', 'hipFL', 'hipFR', 'shFL', 'shFR', 'shAL', 'shAR',
+  'lumF', 'lumL', 'lumR', 'thoF', 'thoL', 'thoR', 'neckF', 'neckL', 'kneeL', 'kneeR', 'hipFL', 'hipFR', 'ankL', 'ankR', 'shFL', 'shFR', 'shAL', 'shAR',
 ] as const;
 
 const directors = new WeakMap<World, InjuryDirector>();
@@ -88,6 +101,8 @@ function trackJoints(ctx: ScenarioContext): void {
   jointRotVec(rig, st, j('knee_r'), RV); ctx.track('kneeR', RV[0]! * DEG);
   jointRotVec(rig, st, j('hip_l'), RV); ctx.track('hipFL', -RV[0]! * DEG);
   jointRotVec(rig, st, j('hip_r'), RV); ctx.track('hipFR', -RV[0]! * DEG);
+  jointRotVec(rig, st, j('ankle_l'), RV); ctx.track('ankL', RV[0]! * DEG);
+  jointRotVec(rig, st, j('ankle_r'), RV); ctx.track('ankR', RV[0]! * DEG);
   jointRotVec(rig, st, j('shoulder_l'), RV); ctx.track('shFL', -RV[0]! * DEG); ctx.track('shAL', RV[2]! * DEG);
   jointRotVec(rig, st, j('shoulder_r'), RV); ctx.track('shFR', -RV[0]! * DEG); ctx.track('shAR', -RV[2]! * DEG);
 }
@@ -110,8 +125,14 @@ function flat(e: InjuryEvent): Record<string, number | string | boolean> {
 }
 
 /** World entry point of a scripted hit: the surface point facing the hit, shifted `offset` across the line of fire. */
-function entryPoint(c: Character, part: number, d: Vec3, offset: number): Vec3 {
+function entryPoint(c: Character, part: number, d: Vec3, offset: number, aim?: readonly number[]): Vec3 {
   const rig = c.rig, st = c.sensors.states;
+  if (aim) {
+    const sp = new Float64Array(3), n = new Float64Array(3), w = new Float64Array(3);
+    projectToSurface(rig, part, aim, sp, n);
+    partPointToWorld(rig, st, part, sp, w);
+    return [w[0]!, w[1]!, w[2]!];
+  }
   // front / back shots: shifted toward the character's left (+X); side shots: toward its front (+Z)
   const side = Math.abs(d[0]) > 0.5;
   const lx = side ? 0 : 1, lz = side ? 1 : 0;
@@ -139,7 +160,10 @@ export function makePhase4(spec: Phase4Spec): AfterStepScenario {
     setup(world) {
       const terrain = flatTerrain(world);
       const c = spawnOnTerrain(world, terrain, { heading: 0 });
-      c.behaviours.start(bodyBalanceB);
+      if (spec.setup === 'viewer' || spec.setup === 'viewerB') {
+        if (spec.setup === 'viewer') c.behaviours.start(bodyBalance); else c.behaviours.start(bodyBalanceB);
+        c.behaviours.start(armsCounterbalance, { style: 'natural' } as never, { priority: PRIORITY.upperBody });
+      } else c.behaviours.start(bodyBalanceB);
       holdSpawnPose(c);
       directors.set(world, new InjuryDirector(c, { config: spec.config ?? {} }));
     },
@@ -150,7 +174,12 @@ export function makePhase4(spec: Phase4Spec): AfterStepScenario {
         if (ctx.step !== hitSteps[i]) continue;
         const h = spec.hits[i]!, c = ctx.character, part = c.rig.partIndex(h.part);
         const d = travelOf(h.from);
-        const point = entryPoint(c, part, d, h.offset ?? 0);
+        const point = entryPoint(c, part, d, h.offset ?? 0, h.local);
+        if (h.push) {
+          c.applyImpulse(part, [d[0] * h.impulse, d[1] * h.impulse, d[2] * h.impulse], point);
+          ctx.mark('p4push', { index: i, part: h.part, from: h.from, impulse: h.impulse });
+          continue;
+        }
         const w = dir.applyHit({ part: h.part, point, direction: d, impulse: h.impulse, kind: h.kind, ...(h.damage !== undefined ? { damage: h.damage } : {}) });
         ctx.mark('p4hit', { index: i, part: h.part, from: h.from, impulse: h.impulse, kind: h.kind, zone: w.zone, side: w.side, x: point[0], y: point[1], z: point[2], dx: d[0], dz: d[2] });
         if (i === 0) setMeta(ctx, { hitStep: ctx.step, zone: w.zone, side: w.side });
@@ -181,6 +210,7 @@ export function makePhase4(spec: Phase4Spec): AfterStepScenario {
           ctx.track('handWound', Math.min(a, Math.hypot(HP[0]! - HW[0]!, HP[1]! - HW[1]!, HP[2]! - HW[2]!)));
         }
       } else ctx.track('handWound', Number.NaN);
+      ctx.track('pressure', w && w.pressure ? 1 : 0);
       const m = dir.model;
       ctx.track('stage', m.stage); ctx.track('consc', m.consciousness); ctx.track('loss', m.bloodLoss); ctx.track('strength', m.strength);
       ctx.track('pelvisY', st[STATE_STRIDE * rig.pelvis + 1]!); ctx.track('headY', st[STATE_STRIDE * rig.head + 1]!);
@@ -211,10 +241,70 @@ export function buildPhase4Specs(): Phase4Spec[] {
     out.push({
       name: `p4-react-${p.label}-${from}-${J}`, kind: 'react', label: p.label,
       description: `${J} N·s ${p.kind} on ${p.part} from the ${from}${torso ? ` (${TORSO_OFFSET * 100} cm off centre)` : ''} at ${HIT_TIME} s: reaction direction and signature, hand to wound, leg load, events.`,
-      duration: HIT_TIME + REACT.after,
+      duration: HIT_TIME + (p.label === 'thigh' ? REACT.thighAfter : REACT.after),
       hits: [{ t: HIT_TIME, part: p.part, from, impulse: J, kind: p.kind, ...(torso ? { offset: TORSO_OFFSET } : {}) }],
     });
   }
+  for (const z of ZONE_CASES) for (const from of z.from) {
+    out.push({
+      name: `p4-zone-${z.label}-${from}`, kind: 'zone', label: z.label,
+      description: `${z.impulse ?? ZONE_IMPULSE} N·s bullet on the ${z.label} (${z.part}) from the ${from}: the location's own reaction signature, hand to wound, events.`,
+      duration: HIT_TIME + REACT.after,
+      hits: [{ t: HIT_TIME, part: z.part, from, impulse: z.impulse ?? ZONE_IMPULSE, kind: 'bullet', zone: z.label, ...(z.local ? { local: z.local } : {}), ...(z.offset ? { offset: z.offset } : {}) }],
+    });
+  }
+  out.push({
+    name: 'p4-hold-while-stepping', kind: 'holdStep', label: 'abdomen',
+    description: `${HOLD_STEP.woundImpulse} N·s abdomen wound, then a ${HOLD_STEP.push} N·s shove on the pelvis from the side (no wound) that makes the body step: pressure kept on.`,
+    duration: HIT_TIME + HOLD_STEP.after,
+    hits: [
+      { t: HIT_TIME, part: 'spine_lower', from: 'front', impulse: HOLD_STEP.woundImpulse, kind: 'bullet', offset: TORSO_OFFSET },
+      { t: HOLD_STEP.pushAt, part: 'pelvis', from: 'left', impulse: HOLD_STEP.push, kind: 'blunt', push: true },
+    ],
+  });
+  for (const viewer of [false, true]) for (const [label, part] of [['thigh', 'thigh_l'], ['chest', 'spine_upper']] as const) {
+    const torso = part.startsWith('spine');
+    out.push({
+      name: `p4-hold-long-${label}${viewer ? '-viewer' : ''}`, kind: 'holdLong', label,
+      description: `${HOLD_LONG.impulse} N·s bullet on the ${label} from the front, then ${HOLD_LONG.after} s: the hand stays on the wound (or goes back) until the body goes down` +
+        (viewer ? ' (the playground character: bodyBalance A, natural arms, timeScale 10).' : ' (timeScale 1: stays standing and conscious).'),
+      duration: HIT_TIME + HOLD_LONG.after,
+      hits: [{ t: HIT_TIME, part, from: 'front', impulse: HOLD_LONG.impulse, kind: 'bullet', ...(torso ? { offset: TORSO_OFFSET } : {}) }],
+      ...(viewer ? { setup: 'viewer' as const, config: { timeScale: 10 } } : {}),
+    });
+  }
+  // arm wounds (user: "move one hand over the wound on the opposite arm and hold it"): the other hand covers it
+  for (const viewer of [false, true]) for (const part of ['upperarm_l', 'upperarm_r', 'forearm_l', 'forearm_r', 'hand_l', 'hand_r'] as const) {
+    out.push({
+      name: `p4-hold-arm-${part}${viewer ? '-viewer' : ''}`, kind: 'holdLong', label: part.split('_')[0]!, armHold: true,
+      description: `${HOLD_LONG.armImpulse} N·s bullet on ${part} from the front, then ${HOLD_LONG.armAfter} s: the other hand covers the wound and stays` +
+        (viewer ? ' (bodyBalanceB, natural arms, timeScale 10).' : '.'),
+      duration: HIT_TIME + HOLD_LONG.armAfter,
+      hits: [{ t: HIT_TIME, part, from: 'front', impulse: HOLD_LONG.armImpulse, kind: 'bullet', zone: part.startsWith('upper') ? 'upperArm' : part.startsWith('fore') ? 'forearm' : 'hand' }],
+      ...(viewer ? { setup: 'viewerB' as const, config: { timeScale: 10 } } : {}),
+    });
+  }
+  // blunt blows that do not bleed (user: "for blunt wound, after some time, removes the hand from wound")
+  for (const [label, part, J] of [['thigh', 'thigh_r', 40], ['chest', 'spine_upper', 30]] as const) {
+    out.push({
+      name: `p4-clutch-blunt-${label}`, kind: 'clutch', label,
+      description: `${J} N·s blunt blow on ${part} (a bruise: no bleed): the hand clutches it for the clutch time, then lets go and does not come back.`,
+      duration: HIT_TIME + CLUTCH.after,
+      hits: [{ t: HIT_TIME, part, from: 'front', impulse: J, kind: 'blunt', ...(part.startsWith('spine') ? { offset: TORSO_OFFSET } : {}) }],
+    });
+  }
+  // the user's recording: 15 N·s abdomen, then 15 N·s chest 1.42 s later (viewer: balance B, natural arms, timeScale 10)
+  for (const viewer of [false, true]) out.push({
+    name: `p4-hold-two-torso${viewer ? '-viewer' : ''}`, kind: 'holdLong', label: 'abdomen',
+    description: `${HOLD_LONG.twoImpulse} N·s bullet on the abdomen, then one on the chest ${HOLD_LONG.twoGap} s later: the hand settles on the worse bleeder and stays (no on/off cycling between the two)` +
+      (viewer ? ' (bodyBalanceB, natural arms, timeScale 10, as in the user recording).' : '.'),
+    duration: HIT_TIME + HOLD_LONG.after,
+    hits: [
+      { t: HIT_TIME, part: 'spine_lower', from: 'front', impulse: HOLD_LONG.twoImpulse, kind: 'bullet', offset: TORSO_OFFSET },
+      { t: HIT_TIME + HOLD_LONG.twoGap, part: 'spine_upper', from: 'front', impulse: HOLD_LONG.twoImpulse, kind: 'bullet', offset: TORSO_OFFSET },
+    ],
+    ...(viewer ? { setup: 'viewerB' as const, config: { timeScale: 10 } } : {}),
+  });
   for (const kind of ['blunt', 'blade', 'blast'] as const) {
     out.push({
       name: `p4-react-chest-front-25-${kind}`, kind: 'react', label: 'chest',

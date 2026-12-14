@@ -53,6 +53,13 @@ export interface InjuryConfig {
   instantKill: boolean;
   /** Bleed rate (L/s) under which a wound counts as stopped (`bleedStop`). */
   bleedStopRate: number;
+  /** A non-penetrating hit (blunt) opens a bleeding wound only from this severity (the skin splits); below it, a bruise. */
+  bluntBleedMin: number;
+  /** A blunt wound's bleed clots with at most this time constant (s), whatever the zone. */
+  bluntClotTau: number;
+  /** A blunt wound's limb impairment fades with this time constant (s) to bruiseResidual of its first value. */
+  bruiseTau: number;
+  bruiseResidual: number;
 }
 
 export const INJURY_DEFAULTS: Readonly<InjuryConfig> = Object.freeze({
@@ -73,6 +80,10 @@ export const INJURY_DEFAULTS: Readonly<InjuryConfig> = Object.freeze({
   knockoutTime: 8,
   instantKill: true,
   bleedStopRate: 0.0002,
+  bluntBleedMin: 0.6,
+  bluntClotTau: 20,
+  bruiseTau: 30,
+  bruiseResidual: 0.25,
 });
 
 /** A resolved hit (the director fills part / local / normal from the physics; hosts using the model alone pass them). */
@@ -133,7 +144,13 @@ export type InjuryEvent =
   | { type: 'stageChanged'; time: number; from: InjuryStage; to: InjuryStage; bloodLoss: number }
   | { type: 'unconscious'; time: number; cause: 'knockout' | 'bloodLoss' }
   | { type: 'conscious'; time: number }
-  | { type: 'dead'; time: number; cause: 'instant' | 'bloodLoss'; woundId: number };
+  | { type: 'dead'; time: number; cause: 'instant' | 'bloodLoss'; woundId: number }
+  /** From the director (not the model): the hand going to / on / leaving a wound. state: 'start' (a hand sets off, or
+   *  another hand takes over), 'reached' (on the wound, pressing), 'lost' (knocked off; it goes back), 'unreachable'
+   *  (this hand cannot get there), 'timeout' (no reached / unreachable from the reach within reachTimeout: treated as
+   *  lost), 'released' (stopped: unconscious, wound closed, or no hand left). hand: 'left' | 'right' | 'auto' (the
+   *  reach picks the nearer free hand; reached / lost / unreachable name the hand that did). */
+  | { type: 'hand'; time: number; woundId: number; hand: string; state: 'start' | 'reached' | 'lost' | 'unreachable' | 'timeout' | 'released' | 'letGo' };
 
 export const LIMB_NAMES = ['armL', 'armR', 'legL', 'legR'] as const;
 
@@ -166,6 +183,8 @@ export class InjuryModel {
   time = 0;
   bloodLost = 0;
   pain = 0;
+  /** A blunt wound exists: limbs are re-derived each advance (bruises recover). */
+  private hasBruise = false;
   /** Pain level the pain decays to (sum of wound floors). */
   painFloorLevel = 0;
   stun = 0;
@@ -205,7 +224,9 @@ export class InjuryModel {
     const c = this.config, z = ZONE_SPECS[zone], k = KIND_SPECS[hit.kind];
     const sev = InjuryModel.severityOf(hit);
     const limb = limbOf(zone, side);
-    const rate0 = z.bleed * k.bleed * sev * c.timeScale;
+    // a blunt blow bleeds only when it splits the skin (severity ≥ bluntBleedMin); below that it is a bruise (pain, impairment)
+    const rate0 = k.penetrating || sev >= c.bluntBleedMin ? z.bleed * k.bleed * sev * c.timeScale : 0;
+    if (!k.penetrating) this.hasBruise = true;
     const w: Wound = {
       id: this.nextId++, time: this.time, part: hit.part, partIndex: hit.partIndex, zone, side, kind: hit.kind,
       local: [hit.local[0], hit.local[1], hit.local[2]], normal: [hit.normal[0], hit.normal[1], hit.normal[2]],
@@ -257,7 +278,8 @@ export class InjuryModel {
       const w = this.wounds[i]!;
       const z = ZONE_SPECS[w.zone];
       const age = this.time - w.time;
-      let r = w.bleedRate0 * (Number.isFinite(z.clotTau) ? Math.exp(-age / z.clotTau) : 1);
+      const tau = KIND_SPECS[w.kind].penetrating ? z.clotTau : Math.min(z.clotTau, c.bluntClotTau);
+      let r = w.bleedRate0 * (Number.isFinite(tau) ? Math.exp(-age / tau) : 1);
       if (w.pressure) r *= 1 - c.pressureFactor;
       if (w.bandaged) r *= 1 - c.bandageFactor;
       w.bleedRate = r;
@@ -271,12 +293,23 @@ export class InjuryModel {
         this.pending.push({ type: 'bleedStart', time: this.time, woundId: w.id, part: w.part, zone: w.zone, rate: r });
       }
     }
+    if (this.hasBruise) this.updateLimbs(); // bruises recover
     // pain decays toward its floor, stun recovers after the knockout time
     this.pain = this.painFloorLevel + (this.pain - this.painFloorLevel) * Math.exp(-dt / c.painTau);
     if (this.knockoutLeft > 0) this.knockoutLeft = Math.max(0, this.knockoutLeft - dt);
     else this.stun *= Math.exp(-dt / c.stunTau);
     if (this.bloodLoss >= c.deathLoss) this.kill('bloodLoss', -1);
     this.refresh();
+  }
+
+  /** Change timeScale live: existing wounds' bleed rates are rescaled (a wound's rate is fixed at creation from the
+   *  timeScale then; writing config.timeScale directly affects only later wounds). Clotting time is not scaled. */
+  setTimeScale(k: number): void {
+    const old = this.config.timeScale;
+    if (!(k > 0) || k === old) return;
+    const f = k / old;
+    for (const w of this.wounds) { (w as { bleedRate0: number }).bleedRate0 *= f; w.bleedRate *= f; }
+    (this.config as { timeScale: number }).timeScale = k;
   }
 
   /** Hand pressure on a wound (the director sets it from the reach). */
@@ -327,6 +360,7 @@ export class InjuryModel {
   static restore(s: InjurySnapshot): InjuryModel {
     if (s.version !== 1) throw new Error(`InjuryModel.restore: unsupported version ${String(s.version)}`);
     const m = new InjuryModel(s.config);
+    m.hasBruise = s.wounds.some((w) => !KIND_SPECS[w.kind].penetrating);
     m.time = s.time; m.nextId = s.nextId; m.bloodLost = s.bloodLost; m.pain = s.pain; m.painFloorLevel = s.painFloorLevel;
     m.stun = s.stun; m.knockoutLeft = s.knockoutLeft; m.dead = s.dead; m.deathCause = s.deathCause; m.stage = s.stage; m.frozen = s.frozen;
     for (const w of s.wounds) m.wounds.push({ ...w });
@@ -348,10 +382,13 @@ export class InjuryModel {
 
   private updateLimbs(): void {
     this.limb.fill(1);
-    for (const w of this.wounds) {
+    const c = this.config;
+    for (let i = 0; i < this.wounds.length; i++) {
+      const w = this.wounds[i]!;
       if (w.limb === -1 || w.impair <= 0) continue;
-      if (w.limb === -2) { this.limb[LIMB_LEG_L] = Math.max(0, this.limb[LIMB_LEG_L]! - 0.5 * w.impair); this.limb[LIMB_LEG_L + 1] = Math.max(0, this.limb[LIMB_LEG_L + 1]! - 0.5 * w.impair); }
-      else this.limb[w.limb] = Math.max(0, this.limb[w.limb]! - w.impair);
+      const imp = KIND_SPECS[w.kind].penetrating ? w.impair : w.impair * (c.bruiseResidual + (1 - c.bruiseResidual) * Math.exp(-(this.time - w.time) / c.bruiseTau));
+      if (w.limb === -2) { this.limb[LIMB_LEG_L] = Math.max(0, this.limb[LIMB_LEG_L]! - 0.5 * imp); this.limb[LIMB_LEG_L + 1] = Math.max(0, this.limb[LIMB_LEG_L + 1]! - 0.5 * imp); }
+      else this.limb[w.limb] = Math.max(0, this.limb[w.limb]! - imp);
     }
     void LIMB_ARM_L;
   }
