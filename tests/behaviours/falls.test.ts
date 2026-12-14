@@ -80,6 +80,16 @@ describe('bodyFall descend entry and strength', () => {
   });
 });
 
+describe('bodyFall timed brace', () => {
+  it('a hand that touches braces at impactBraceTone first, then yields', () => {
+    const hand = rig.partNames.indexOf('hand_l');
+    const touch = (s: SensorFrame, k: number): void => { if (k === 10) { (s.partContact as Uint8Array)[hand] = 1; (s.partForce as Float32Array)[hand] = 300; } };
+    const early = run(13, {}, touch); // 2 steps after the touch (< impactBraceTime)
+    expect(early.frame.tone[J('elbow_l')]).toBeCloseTo(FALL_PARAMS.impactBraceTone.default, 6);
+    expect(early.frame.tone[J('elbow_r')]).toBeCloseTo(FALL_PARAMS.braceTone.default, 6); // the other hand has not touched
+  });
+});
+
 describe('measurePose', () => {
   it('gives identity joint deltas for the rest pose', () => {
     const s = neutralSensors(rig);

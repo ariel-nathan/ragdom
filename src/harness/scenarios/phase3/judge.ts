@@ -23,6 +23,8 @@ export interface FallAnalysis {
   readonly headImpulse: number;
   readonly headPeakForce: number;
   readonly headContact: boolean;
+  /** Information: max over 0.5 s windows of the minimum head contact force (N): a stall on the head. */
+  readonly headSustainedN: number;
   /** Max trunk (spine) contact approach speed (m/s). */
   readonly trunkImpactSpeed: number;
   /** First time (s, from t0) each group took >= FALL.loadN, or touched (head/trunk: any contact). Infinity = never. */
@@ -131,6 +133,17 @@ export function analyseFall(rec: Recording, heightAt: (x: number, z: number) => 
       if (sum * dt > imp) imp = sum * dt;
     }
   }
+  // information: the head carrying load for long (a stall on the head and shoulders): max over 0.5 s windows of the
+  // window's minimum head force
+  let headSustained = 0;
+  if (headF) {
+    const W5 = Math.max(1, Math.round(0.5 / dt));
+    for (let i = i0; i + W5 <= N; i++) {
+      let m = Infinity;
+      for (let k = i; k < i + W5; k++) if (headF[k]! < m) m = headF[k]!;
+      if (m > headSustained) headSustained = m;
+    }
+  }
   let spdAt = Number.NaN;
   if (iHead >= 0 && headSpd) spdAt = maxIn(headSpd, Math.max(i0, iHead - 3), iHead + 1);
   const firstProt = Math.min(rel(iHand), rel(iKnee), rel(iPelvis));
@@ -167,6 +180,7 @@ export function analyseFall(rec: Recording, heightAt: (x: number, z: number) => 
     headImpulse: fell ? imp : Number.NaN,
     headPeakForce: fell ? Math.max(0, maxIn(headF, i0, N)) : Number.NaN,
     headContact: iHead >= 0,
+    headSustainedN: fell ? headSustained : Number.NaN,
     trunkImpactSpeed: fell ? Math.max(0, maxIn(extra(rec, 'trunkImpact'), i0, N)) : Number.NaN,
     firstHand: rel(iHand), firstKnee: rel(iKnee), firstPelvis: rel(iPelvis), firstHead: rel(iHead), firstTrunk: rel(iTrunk),
     protectedFirst: firstProt < firstBad,
