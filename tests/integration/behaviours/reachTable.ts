@@ -97,6 +97,8 @@ export interface ReachRow {
   dist: number; palm: number; contact: boolean; time: number;
   events: string[]; assist: { hipFlexion: number; kneeFlexion: number; residual: number } | null;
   maxLimitViolationDeg: number;
+  /** Seconds the hand had been more than 2 cm off its contact point when the run ended (0 when within). */
+  offFor: number;
   /** Balanced posture only (else 0 / false): bodyBalanceB steps, balanceLost, the smallest
    *  stability margin (m), the largest capture-point excursion from where it was when the
    *  reach started (m), and the largest trunk (chest) lean from vertical (deg). */
@@ -106,6 +108,12 @@ export interface ReachRow {
   handRest: [number, number, number];
   /** Peak relative angular speed (deg/s) of the shoulders / elbows over the run (both arms). */
   peakShoulder: number; peakElbow: number;
+  /** With releaseSeconds: after the reach, params.release; peak hand speed relative to the chest (m/s, either hand) and joint speeds (°/s)
+   *  while the arm is let go, and the seconds until armReach finished (NaN = not within releaseSeconds). */
+  relHandSpeed: number; relShoulder: number; relElbow: number; relTime: number;
+  /** Hand speed relative to the chest (m/s, either hand) when the release starts acting: after the update that
+   *  takes the request (it still outputs the reach's commands, the frame the release eases from). */
+  relStartSpeed: number;
 }
 
 function rotQ(axis: [number, number, number], ang: number): [number, number, number, number] {
@@ -176,7 +184,7 @@ export function spawnPosture(world: World, posture: Posture, x: number): Charact
   return ch;
 }
 
-interface Run { ch: Character; site: string; hand: Hand; posture: Posture; used: 'left' | 'right'; tIn: number; time: number; events: string[]; assist: ReachRow['assist']; peakShoulder: number; peakElbow: number;
+interface Run { handle?: { setParams?(p: never): void }; row?: ReachRow; ch: Character; site: string; hand: Hand; posture: Posture; used: 'left' | 'right'; tIn: number; tOff: number; time: number; events: string[]; assist: ReachRow['assist']; peakShoulder: number; peakElbow: number;
   started: boolean; steps: number; balanceLost: boolean; minMargin: number; cpExcursion: number; trunkLeanDeg: number; cp0: number[] }
 
 /** Relative angular speed (deg/s) of joint j: |ω_child − ω_parent| (state stride 13, ω at 10..12). */
@@ -195,10 +203,15 @@ export async function runReachTable(opts: {
   /** Base solver velocity iterations per substep of these worlds (a host configuring fewer than the
    *  default); behaviours may still request more (ControlFrame.minVelocityIterations). */
   velIters?: number;
+  /** After the reach (seconds), release it (params.release) and measure it for this long (0 = no release). */
+  releaseSeconds?: number;
+  /** Run only cases [from, to) of the full case list (batches still start at `from`): reproduces one batch of a larger table. */
+  slice?: readonly [number, number];
 }): Promise<ReachRow[]> {
   const postures = opts.postures ?? POSTURES, sites = opts.sites ?? TABLE_SITES, seconds = opts.seconds ?? 4;
   const cases: { site: string; hand: Hand; posture: Posture }[] = [];
   for (const posture of postures) for (const site of sites) for (const hand of (opts.hands ?? handsFor)(site)) cases.push({ site, hand, posture });
+  if (opts.slice) cases.splice(0, cases.length, ...cases.slice(opts.slice[0], opts.slice[1]));
   const rows: ReachRow[] = [];
   const batch = opts.batch ?? 48;
   const SP = new Float64Array(3), SN = new Float64Array(3), sw = new Float64Array(3), nw = new Float64Array(3);
@@ -212,11 +225,11 @@ export async function runReachTable(opts: {
       if (c.posture === BALANCED || c.posture === 'floor') world.addStatic({ name: 'floor', shape: { kind: 'box', halfExtents: [1.4, 0.5, 1.4] }, position: [3 * i, -0.5, 0], friction: 1 });
       const ch = spawnPosture(world, c.posture, 3 * i);
       if (c.posture === 'ground' || c.posture === 'floor') ch.behaviours.start(relax, { relaxation: 0.6, persist: true }, { priority: PRIORITY.idle });
-      return { ch, ...c, used: 'left', tIn: 0, time: NaN, events: [], assist: null, peakShoulder: 0, peakElbow: 0, started: false, steps: 0, balanceLost: false, minMargin: 0, cpExcursion: 0, trunkLeanDeg: 0, cp0: [0, 0] };
+      return { ch, ...c, used: 'left', tIn: 0, tOff: 0, time: NaN, events: [], assist: null, peakShoulder: 0, peakElbow: 0, started: false, steps: 0, balanceLost: false, minMargin: 0, cpExcursion: 0, trunkLeanDeg: 0, cp0: [0, 0] };
     });
     const startReach = (r: Run): void => {
       r.started = true;
-      r.ch.behaviours.start(armReach, { target: 'part', site: r.site, hand: r.hand, ...(opts.params ?? {}) } as never, { fadeIn: 0.1, priority: PRIORITY.upperBodyHigh });
+      r.handle = r.ch.behaviours.start(armReach, { target: 'part', site: r.site, hand: r.hand, ...(opts.params ?? {}) } as never, { fadeIn: 0.1, priority: PRIORITY.upperBodyHigh });
       const f = r.ch.sensors;
       r.cp0 = [f.capturePoint[0]!, f.capturePoint[2]!];
       r.minMargin = f.stabilityMargin;
@@ -224,8 +237,9 @@ export async function runReachTable(opts: {
     const settle = runs.some((r) => r.posture === BALANCED) ? Math.round(BALANCE_SETTLE / STEP) : 0;
     for (const r of runs) if (r.posture !== BALANCED) startReach(r);
     const chestIdx = runs.length ? runs[0]!.ch.rig.partIndex('spine_upper') : -1;
-    const steps = Math.round(seconds / STEP);
-    for (let k0 = 0; k0 < settle + steps; k0++) {
+    const steps = Math.round(seconds / STEP), relSteps = Math.round((opts.releaseSeconds ?? 0) / STEP);
+    const handL = runs.length ? runs[0]!.ch.rig.partIndex('hand_l') : -1, handR = runs.length ? runs[0]!.ch.rig.partIndex('hand_r') : -1;
+    for (let k0 = 0; k0 < settle + steps + relSteps; k0++) {
       world.step();
       if (k0 === settle - 1) for (const r of runs) if (!r.started) startReach(r);
       for (const r of runs) {
@@ -245,6 +259,20 @@ export async function runReachTable(opts: {
           const upY = 1 - 2 * (qx * qx + qz * qz);
           r.trunkLeanDeg = Math.max(r.trunkLeanDeg, Math.acos(Math.max(-1, Math.min(1, upY))) * 180 / Math.PI);
         }
+        if (r.started && k >= steps && r.row) {
+          // release phase
+          if (k === steps) r.handle!.setParams?.({ release: true } as never);
+          const row = r.row, st = r.ch.sensors.states, rg = r.ch.rig;
+          const c = 13 * chestIdx; // relative to the chest (the 'ground' bodies are falling)
+          // the release starts in the next update, which still outputs the reach's commands (they are what it
+          // eases from): its first own commands act from the step after, so the speed at the start is taken here
+          if (k === steps + 1) for (const p of [handL, handR]) row.relStartSpeed = Math.max(row.relStartSpeed, Math.hypot(st[13 * p + 7]! - st[c + 7]!, st[13 * p + 8]! - st[c + 8]!, st[13 * p + 9]! - st[c + 9]!));
+          for (const p of [handL, handR]) row.relHandSpeed = Math.max(row.relHandSpeed, Math.hypot(st[13 * p + 7]! - st[c + 7]!, st[13 * p + 8]! - st[c + 8]!, st[13 * p + 9]! - st[c + 9]!));
+          row.relShoulder = Math.max(row.relShoulder, jointSpeed(r.ch, rg.jointIndex('shoulder_l')), jointSpeed(r.ch, rg.jointIndex('shoulder_r')));
+          row.relElbow = Math.max(row.relElbow, jointSpeed(r.ch, rg.jointIndex('elbow_l')), jointSpeed(r.ch, rg.jointIndex('elbow_r')));
+          for (const e of r.ch.behaviours.events) if (e.behaviour === 'armReach' && e.type === 'finished' && Number.isNaN(row.relTime)) row.relTime = (k - steps + 1) * STEP;
+          continue;
+        }
         if (!r.started || k < 0 || k >= steps) continue;
         for (const e of r.ch.behaviours.events) {
           if (e.behaviour !== 'armReach') continue;
@@ -261,7 +289,7 @@ export async function runReachTable(opts: {
         r.peakShoulder = Math.max(r.peakShoulder, jointSpeed(r.ch, rg.jointIndex('shoulder_l')), jointSpeed(r.ch, rg.jointIndex('shoulder_r')));
         r.peakElbow = Math.max(r.peakElbow, jointSpeed(r.ch, rg.jointIndex('elbow_l')), jointSpeed(r.ch, rg.jointIndex('elbow_r')));
         const m = measure(r);
-        if (m.dist < 0.02) { r.tIn += STEP; if (r.tIn >= 0.1 && Number.isNaN(r.time)) r.time = (k + 1) * STEP - 0.1; } else r.tIn = 0;
+        if (m.dist < 0.02) { r.tIn += STEP; r.tOff = 0; if (r.tIn >= 0.1 && Number.isNaN(r.time)) r.time = (k + 1) * STEP - 0.1; } else { r.tIn = 0; r.tOff += STEP; }
         if (k === steps - 1) finish(r, m);
       }
     }
@@ -270,7 +298,8 @@ export async function runReachTable(opts: {
   return rows;
 
   function finish(r: Run, m: { dist: number; palm: number; contact: boolean; handRest: [number, number, number] }): void {
-      rows.push({ site: r.site, hand: r.hand, posture: r.posture, used: r.used, dist: m.dist, palm: m.palm, contact: m.contact, time: r.time, events: r.events, assist: r.assist, maxLimitViolationDeg: r.ch.diagnostics().maxLimitViolationDeg, steps: r.steps, balanceLost: r.balanceLost, minMargin: r.posture === BALANCED ? r.minMargin : 0, cpExcursion: r.cpExcursion, trunkLeanDeg: r.trunkLeanDeg, peakShoulder: r.peakShoulder, peakElbow: r.peakElbow, handRest: m.handRest });
+      rows.push({ site: r.site, hand: r.hand, posture: r.posture, used: r.used, dist: m.dist, palm: m.palm, contact: m.contact, time: r.time, events: r.events, assist: r.assist, maxLimitViolationDeg: r.ch.diagnostics().maxLimitViolationDeg, offFor: r.tOff, steps: r.steps, balanceLost: r.balanceLost, minMargin: r.posture === BALANCED ? r.minMargin : 0, cpExcursion: r.cpExcursion, trunkLeanDeg: r.trunkLeanDeg, peakShoulder: r.peakShoulder, peakElbow: r.peakElbow, handRest: m.handRest, relHandSpeed: 0, relShoulder: 0, relElbow: 0, relTime: NaN, relStartSpeed: 0 });
+      r.row = rows[rows.length - 1];
   }
 
   function measure(r: Run): { dist: number; palm: number; contact: boolean; handRest: [number, number, number] } {

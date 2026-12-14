@@ -90,10 +90,12 @@ export function clampAbs(x: number, m: number): number {
  * Joint-speed limiter for commanded rotations: moves out.pose[j] from prev[j]
  * toward the new target by at most maxStep radians (slerp), and stores the result
  * back in prev. It guards against IK branch flips (for example shoulder twist near
- * overhead targets), which would otherwise command 1000+ deg/s jumps.
+ * overhead targets), which would otherwise command 1000+ deg/s jumps. The step comes in
+ * step[0] (radians), not as a number argument: a double passed to a call V8 does not inline
+ * is boxed (a heap number per call).
  */
-export function rateLimitJoint(prev: Float32Array, out: Float32Array, j: number, maxStep: number): void {
-  const o = 4 * j;
+export function rateLimitJoint(prev: Float32Array, out: Float32Array, j: number, step: Float64Array): void {
+  const o = 4 * j, maxStep = step[0]!;
   let dot = prev[o]! * out[o]! + prev[o + 1]! * out[o + 1]! + prev[o + 2]! * out[o + 2]! + prev[o + 3]! * out[o + 3]!;
   const sign = dot < 0 ? -1 : 1;
   dot = Math.abs(dot);

@@ -23,6 +23,39 @@ import { report } from './helpers.js';
 
 const ok = (r: ReachRow): boolean => r.dist <= 0.02 && r.contact;
 
+/** Release after the reach (params.release), measured for this long. */
+const RELEASE_S = 3;
+
+/**
+ * No silent misses: every reach ends reached (the hand within 2 cm of its contact point at the end) or with
+ * 'unreachable' / 'assistNeeded'. Returns the rows that break it.
+ */
+function silentMisses(rows: readonly ReachRow[]): ReachRow[] {
+  return rows.filter((r) => r.dist > 0.02 && !r.events.some((e) => e.startsWith('unreachable') || e.startsWith('assistNeeded')));
+}
+
+/**
+ * The release (eased out, no layer below or relax below). The limit is on what the release ADDS: a hand at most
+ * MOVING_AT_START (relative to the chest) when the release is asked for must stay ≤ 2.5 m/s during it; a hand
+ * already moving faster (the reach itself still under way, e.g. a hand slipping off its target as it reports
+ * 'unreachable') must not be sped up: its peak stays ≤ its speed at the start + MOVING_AT_START. Those rows are
+ * listed as moving at release. 'At the start' is when the release's own commands start acting (the update that
+ * takes the request still outputs the reach's, which it eases from). Joints stay within the reach bounds (elbow 700°/s, shoulder 500°/s) either way.
+ */
+const MOVING_AT_START = 0.5;
+function checkRelease(rows: readonly ReachRow[], label: string): void {
+  const still = rows.filter((r) => r.relStartSpeed <= MOVING_AT_START), moving = rows.filter((r) => r.relStartSpeed > MOVING_AT_START);
+  const worst = [...still].sort((a, b) => b.relHandSpeed - a.relHandSpeed)[0]!;
+  report(`  ${label} release: hand ≤ ${worst.relHandSpeed.toFixed(2)} m/s (${worst.site} ${worst.posture} ${worst.hand}), elbow ≤ ${Math.max(...rows.map((r) => r.relElbow)).toFixed(0)}°/s, shoulder ≤ ${Math.max(...rows.map((r) => r.relShoulder)).toFixed(0)}°/s, finished within ${RELEASE_S} s: ${rows.filter((r) => !Number.isNaN(r.relTime)).length}/${rows.length}`);
+  for (const r of moving) report(`  moving at release: ${r.site} ${r.posture} ${r.hand}: ${r.relStartSpeed.toFixed(2)} m/s at the start, peak ${r.relHandSpeed.toFixed(2)} m/s`);
+  for (const r of still) expect(r.relHandSpeed, `release hand speed ${r.site} ${r.posture} ${r.hand}`).toBeLessThanOrEqual(2.5);
+  for (const r of moving) expect(r.relHandSpeed, `release hand speed (moving at release, ${r.relStartSpeed.toFixed(2)} m/s) ${r.site} ${r.posture} ${r.hand}`).toBeLessThanOrEqual(r.relStartSpeed + MOVING_AT_START);
+  for (const r of rows) {
+    expect(r.relElbow, `release elbow ${r.site} ${r.posture} ${r.hand}`).toBeLessThanOrEqual(700);
+    expect(r.relShoulder, `release shoulder ${r.site} ${r.posture} ${r.hand}`).toBeLessThanOrEqual(500);
+  }
+}
+
 /** Sites that must be reached (≤ 2 cm, in contact) in every posture by the best hand. */
 const EVERY_POSTURE = [
   // trunk front / back
@@ -45,7 +78,7 @@ function line(r: ReachRow): string {
 
 describe('armReach reach table (real physics)', () => {
   it('every site × hand × posture: best-hand coverage ≥ 214 / 220', async () => {
-    const rows = await runReachTable({ postures: POSTURES, sites: TABLE_SITES, seconds: 4 });
+    const rows = await runReachTable({ postures: POSTURES, sites: TABLE_SITES, seconds: 4, releaseSeconds: RELEASE_S });
     report('\narmReach reach table: site / hand / posture | hand→contact centre | contact | time within 2 cm');
     for (const r of rows) report(line(r));
     const best = bestHand(rows);
@@ -64,7 +97,22 @@ describe('armReach reach table (real physics)', () => {
     }
     // joint commands stay inside the limits (the table's worst measured overshoot)
     expect(Math.max(...rows.map((r) => r.maxLimitViolationDeg))).toBeLessThan(1.5);
-  }, 600_000);
+    // every row (both hands) ends reached or reported; then the release stays slow
+    const silent = silentMisses(rows);
+    report(`  no silent misses (40 iterations): ${rows.length - silent.length}/${rows.length} rows within 2 cm or reported`);
+    for (const r of silent) report(`  SILENT: ${line(r)} ${r.events.join(',')}`);
+    expect(silent.map((r) => `${r.site} ${r.posture} ${r.hand}`)).toEqual([]);
+    checkRelease(rows, '40 iterations');
+  }, 900_000);
+
+  it('fewer solver iterations (a host at 20 velocity iterations): no silent misses, slow release', async () => {
+    const rows = await runReachTable({ postures: POSTURES, sites: TABLE_SITES, seconds: 4, velIters: 20, releaseSeconds: RELEASE_S });
+    const silent = silentMisses(rows);
+    report(`\narmReach reach table at 20 velocity iterations: ${rows.filter(ok).length}/${rows.length} rows within 2 cm in contact; no silent misses: ${rows.length - silent.length}/${rows.length}`);
+    for (const r of silent) report(`  SILENT: ${line(r)} ${r.events.join(',')} (off 2 cm for the last ${r.offFor.toFixed(2)} s)`);
+    expect(silent.map((r) => `${r.site} ${r.posture} ${r.hand}`)).toEqual([]);
+    checkRelease(rows, '20 iterations');
+  }, 900_000);
 
   it('legs not allowed to cooperate (cooperate: false): shin / foot report assistNeeded', async () => {
     // a standing reach to the lower leg needs the legs; when they may not move (a balance
@@ -133,5 +181,10 @@ describe('armReach reach table (real physics)', () => {
     for (const p of both) expect(p.d, `${p.a.posture} ${p.a.site}/${p.a.hand}`).toBeLessThan(0.015);
     // reached on one side only (a case tipped by the physics): at most 3 of the pairs
     expect(one.length).toBeLessThanOrEqual(3);
+    // and no silent misses in these worlds either (one case per world)
+    const silent = silentMisses(rows);
+    report(`  no silent misses (mirror runs): ${rows.length - silent.length}/${rows.length}`);
+    for (const r of silent) report(`  SILENT: ${line(r)} ${r.events.join(',')} (off 2 cm for the last ${r.offFor.toFixed(2)} s)`);
+    expect(silent.map((r) => `${r.site} ${r.posture} ${r.hand}`)).toEqual([]);
   }, 600_000);
 });
