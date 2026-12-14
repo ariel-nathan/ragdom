@@ -51,7 +51,7 @@ import type {
   QueryFilter,
   QueryHit,
 } from '../types.js';
-import { BODY_EXTERNALS_STRIDE, CONTACT_STRIDE, DEFAULT_VELOCITY_ITERATIONS } from '../types.js';
+import { BODY_EXTERNALS_STRIDE, CONTACT_STRIDE, DEFAULT_PENETRATION_SLOP, DEFAULT_VELOCITY_ITERATIONS } from '../types.js';
 import { loadJolt, type JoltModule } from './loader.js';
 import { makeShape } from './shapes.js';
 
@@ -445,6 +445,7 @@ class JoltBackend implements PhysicsBackend {
     phys.mNumVelocitySteps = o.velocityIterations ?? DEFAULT_VELOCITY_ITERATIONS;
     phys.mNumPositionSteps = o.positionIterations ?? 4;
     phys.mBaumgarte = 0.2;
+    phys.mPenetrationSlop = Math.max(0, o.penetrationSlop ?? DEFAULT_PENETRATION_SLOP);
     this.ps.SetPhysicsSettings(phys);
     this.phys = phys;
     this.basePosIter = phys.mNumPositionSteps;
