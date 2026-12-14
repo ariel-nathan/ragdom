@@ -57,7 +57,7 @@ export interface FallParams {
   braceTone: number; headTone: number; trunkTone: number; legTone: number;
   yieldTone: number; yieldDamping: number; trunkYieldTone: number; yieldTime: number;
   settleDelay: number; settleSpeed: number; settleTimeout: number; relaxTime: number;
-  restTone: number; restNeckTone: number; restDamping: number; restDwell: number; lowerTime: number; holdSpeed: number; fallSubsteps: number;
+  restTone: number; restNeckTone: number; restDamping: number; restDwell: number; lowerTime: number; holdSpeed: number; holdBlend: number; fallSubsteps: number;
   stallHeadN: number; stallTime: number;
   reach: number; reachDrop: number; reachLateral: number; reachLead: number; reachMinElbow: number; reachIterations: number;
   impactBraceTone: number; impactBraceTime: number; yieldRamp: number;
@@ -321,6 +321,8 @@ export class BodyFall {
   private lowered = 0;
   private stallT = 0;
   private stallAt = -1;
+  /** Time the rest hold was measured (REST entry). */
+  private holdT0 = 0;
   private readonly headPart: number;
   private readonly pelvisPart: number;
   /** Ground height under the feet when the layer started (the level the body falls from). */
@@ -429,6 +431,7 @@ export class BodyFall {
         if (S[10]! >= 0.2) {
           phase = PHASE_REST;
           measurePose(this.rig, s.states, this.hold);
+          this.holdT0 = t;
         }
       }
       if (phase === PHASE_REST && S[5] !== 1 && s.restTime >= p.restDwell) {
@@ -607,11 +610,20 @@ export class BodyFall {
       }
       // forward: the head is also turned to one side (face away from the ground)
       if (this.region[j] === R_NECK && n === 3) tmp[2] = tmp[2]! + (1 - r) * w[0]! * headRot * 20 * DEG;
+      writeJointDofs(this.rig, out.pose, j, tmp, true);
       if (phase === PHASE_REST) {
-        const o = 4 * j;
-        out.pose[o] = this.hold[o]!; out.pose[o + 1] = this.hold[o + 1]!; out.pose[o + 2] = this.hold[o + 2]!; out.pose[o + 3] = this.hold[o + 3]!;
+        // rest hold: from the settle target to the measured pose over holdBlend (an instant switch unloads the PD error the
+        // limbs were resting against and sets them moving again: ~0.15 m/s for 0.2 s, push100 v10 notes)
+        const o = 4 * j, H = this.hold;
+        const u = p.holdBlend > 0 ? minJerk((ctx.elapsed - this.holdT0) / p.holdBlend) : 1;
+        const d = out.pose[o]! * H[o]! + out.pose[o + 1]! * H[o + 1]! + out.pose[o + 2]! * H[o + 2]! + out.pose[o + 3]! * H[o + 3]!;
+        const sg = d < 0 ? -1 : 1;
+        let x = out.pose[o]! + (sg * H[o]! - out.pose[o]!) * u, y = out.pose[o + 1]! + (sg * H[o + 1]! - out.pose[o + 1]!) * u;
+        let z = out.pose[o + 2]! + (sg * H[o + 2]! - out.pose[o + 2]!) * u, w4 = out.pose[o + 3]! + (sg * H[o + 3]! - out.pose[o + 3]!) * u;
+        const l = Math.sqrt(x * x + y * y + z * z + w4 * w4) || 1;
+        x /= l; y /= l; z /= l; w4 /= l;
+        out.pose[o] = x; out.pose[o + 1] = y; out.pose[o + 2] = z; out.pose[o + 3] = w4;
       } else {
-        writeJointDofs(this.rig, out.pose, j, tmp, true);
         // descend: from the measured start pose (the balance's half squat) toward the table pose, at full pose weight (the
         // stack's own rest pose below is standing: blending against it by weight lifted the body ~0.3 m at the hand-over)
         const rr = staged ? u1 : ramp;

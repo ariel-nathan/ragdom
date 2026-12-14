@@ -33,7 +33,10 @@ export const FALL_PRIORITY = 45;
 /** Fade-out given to the balance layer when the fall takes over (s). */
 export const BALANCE_FADE = 0.1;
 /** Fade-in of the fall layer (s): quick, the fall has already begun. Measured: 0 instead of 0.05 cost push200 54 -> 48/80
- * and ledge 20 -> 13/20 (cause not traced yet). With an impaired limb the fade is 0 (IMPAIRED_FADE_IN): during a fade the
+ * and ledge 20 -> 13/20. Traced (push200-045): the balance contributes only to the first 2 fall frames (stack weights
+ * 0.26 / 0.74, gone by 0.1 s); at 0.1 s COM velocity differs by < 0.1 m/s and trunk rate by 0.3-0.6 rad/s, and these
+ * diagonal / ledge falls sit near a bifurcation (side_l vs supine with head contact), so the outcome flips: sensitivity,
+ * not the balance driving the fall afterwards. With an impaired limb the fade is 0 (IMPAIRED_FADE_IN): during a fade the
  * fading balance layer still drives the joints for a few frames (a buckled wounded knee was pushed straight at up to 56 N·m). */
 export const FALL_FADE_IN = 0.05;
 export const IMPAIRED_FADE_IN = 0;
