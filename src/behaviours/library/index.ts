@@ -8,6 +8,7 @@ export { flinch } from './flinch.js';
 export { armsCounterbalance } from './armsCounterbalance.js';
 export { breathe } from './breathe.js';
 export { bodyBalanceB } from './balance2/index.js';
+export * from './injury/index.js';
 export { bodyFall, startFall, startDescent, describeRest, measurePose, FALL_PARAMS, FALL_PRIORITY, FALL_CLASSES, type FallParams, type FallDebug, type RestDescription } from './falls/index.js';
 
 import type { BehaviourDef } from '../types.js';

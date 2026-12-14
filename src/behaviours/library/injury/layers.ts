@@ -1,0 +1,245 @@
+/**
+ * The injury director's behaviour layers. Both read a shared InjuryBodyState that the director writes between
+ * steps (the BehaviourDef is made per director, bound to its state: params cannot carry typed arrays).
+ *
+ *  - injuryCondition (PRIORITY.condition, whole body): scales torque and tone, never poses. Below the balance
+ *    layer, so bodyBalanceB's feed-forward torque limits and its `weakness` follow it (balance2: weakness =
+ *    strength × the legs' toneScale·torqueScale from below). Per limb: capability (a shot arm hangs, a shot leg
+ *    carries less); globally: motor strength from blood loss / pain / consciousness; transients set on a hit:
+ *    leg buckle (the struck leg's torque drops for ~0.5 s: it gives under the load), trunk give, neck yield (a
+ *    stunned neck does not fight the snap: its drive is saturated anyway, see the head-hit measurements).
+ *    All scales are exactly 1 for an unhurt character.
+ *  - hitReaction (PRIORITY.reactionHigh): location-specific active responses, additive on the layers below
+ *    (spine, neck, head, struck arm, guarding arms), never absolute poses. Up to SLOTS hits superpose, each with
+ *    its own envelope (latency, minimum-jerk rise, hold, release), so repeated hits add up without resetting.
+ *    The direction comes from the hit: the trunk turns with the moment of the impulse about the lumbar joint
+ *    (r × d: a left-chest hit from the front turns the chest to the left, i.e. the struck shoulder back).
+ */
+import { writeJointDofs } from '../../anatomy.js';
+import { defineBehaviour } from '../../params.js';
+import type { RigInfo } from '../../../rig/types.js';
+import { addJointDofs, upperJoints } from '../upperBody.js';
+import { ZONES, type Zone } from './zones.js';
+
+const DEG = Math.PI / 180;
+
+/** Number of hits that superpose in the reaction layer. */
+export const SLOTS = 4;
+/** Floats per slot: 0 age (s, < 0 = idle), 1 intensity, 2 zone index, 3 side, 4..6 travel dir (chest rest), 7..9 moment dir r×d (chest rest). */
+export const SLOT_K = 10;
+
+/** S indices. */
+export const S_STRENGTH = 0, S_CONSC = 1, S_NECK = 2, S_TRUNK = 3, S_BUCKLE_L = 4, S_BUCKLE_R = 5, S_STUN = 6;
+
+export class InjuryBodyState {
+  /** Capability per limb (LIMB_*): 0..1. */
+  readonly limb = new Float64Array(4).fill(1);
+  /** Scalars, see S_*. Transients (neck, trunk, buckles) decay inside the condition layer. */
+  readonly S = new Float64Array(8);
+  readonly slots = new Float64Array(SLOTS * SLOT_K);
+  /** Next slot to overwrite when all are busy (oldest). */
+  next = 0;
+  constructor() {
+    this.S[S_STRENGTH] = 1; this.S[S_CONSC] = 1;
+    for (let i = 0; i < SLOTS; i++) this.slots[i * SLOT_K] = -1;
+  }
+  /** Start a reaction slot. dir / moment are unit vectors in the chest's rest axes. */
+  trigger(intensity: number, zone: Zone, side: number, dir: ArrayLike<number>, moment: ArrayLike<number>): void {
+    let k = -1;
+    for (let i = 0; i < SLOTS; i++) if (this.slots[i * SLOT_K]! < 0) { k = i; break; }
+    if (k < 0) { k = this.next; this.next = (this.next + 1) % SLOTS; }
+    const o = k * SLOT_K, s = this.slots;
+    s[o] = 0; s[o + 1] = intensity; s[o + 2] = ZONES.indexOf(zone); s[o + 3] = side;
+    s[o + 4] = dir[0]!; s[o + 5] = dir[1]!; s[o + 6] = dir[2]!;
+    s[o + 7] = moment[0]!; s[o + 8] = moment[1]!; s[o + 9] = moment[2]!;
+  }
+  reset(): void {
+    this.limb.fill(1); this.S.fill(0); this.S[S_STRENGTH] = 1; this.S[S_CONSC] = 1;
+    for (let i = 0; i < SLOTS; i++) this.slots[i * SLOT_K] = -1;
+  }
+}
+
+// zone indices (module-local constants: see AUTHORING on imported numbers in hot code)
+const Z = (z: Zone): number => ZONES.indexOf(z);
+const Z_HEAD = Z('head'), Z_NECK = Z('neck'), Z_CHEST = Z('chest'), Z_UBACK = Z('upperBack'), Z_ABD = Z('abdomen'), Z_LBACK = Z('lowerBack');
+const Z_PELVIS = Z('pelvis'), Z_BUTT = Z('buttock'), Z_SHOULDER = Z('shoulder'), Z_UARM = Z('upperArm'), Z_FARM = Z('forearm'), Z_HAND = Z('hand');
+const Z_THIGH = Z('thigh'), Z_KNEE = Z('knee'), Z_SHIN = Z('shin'), Z_FOOT = Z('foot');
+
+/** Joint indices per region, resolved once. */
+function legJoints(rig: RigInfo, side: 'l' | 'r'): Int32Array {
+  return Int32Array.from(['hip', 'knee', 'ankle'].map((n) => rig.jointIndex(`${n}_${side}`)).filter((j) => j >= 0));
+}
+function armJoints(rig: RigInfo, side: 'l' | 'r'): Int32Array {
+  return Int32Array.from(['clavicle', 'shoulder', 'elbow', 'wrist'].map((n) => rig.jointIndex(`${n}_${side}`)).filter((j) => j >= 0));
+}
+
+export function createInjuryConditionDef(state: InjuryBodyState) {
+  return defineBehaviour({
+    id: 'injuryCondition',
+    doc: 'Injury condition: per-limb capability, motor strength and hit transients (leg buckle, trunk give, neck yield) as torque / tone scales. Bound to an InjuryDirector.',
+    params: {
+      buckleTau: { default: 0.3, min: 0.05, max: 3, unit: 's', doc: 'Decay time of the leg buckle after a leg hit.' },
+      trunkTau: { default: 0.15, min: 0.02, max: 2, unit: 's', doc: 'Decay time of the trunk give after a torso hit.' },
+      neckTau: { default: 0.4, min: 0.05, max: 3, unit: 's', doc: 'Decay time of the neck yield after a head hit (a stun holds it).' },
+      buckleDepth: { default: 0.95, min: 0, max: 1, doc: 'Fraction of leg torque lost at full buckle.' },
+    },
+    create(params, rig: RigInfo) {
+      const legs = [legJoints(rig, 'l'), legJoints(rig, 'r')] as const;
+      const arms = [armJoints(rig, 'l'), armJoints(rig, 'r')] as const;
+      const spine = Int32Array.from(['lumbar', 'thoracic'].map((n) => rig.jointIndex(n)).filter((j) => j >= 0));
+      const neck = Int32Array.from(['neck', 'head'].map((n) => rig.jointIndex(n)).filter((j) => j >= 0));
+      const S = state.S, L = state.limb;
+      return {
+        update(ctx) {
+          const dt = ctx.dt, out = ctx.out;
+          S[S_BUCKLE_L] = S[S_BUCKLE_L]! * Math.exp(-dt / params.buckleTau);
+          S[S_BUCKLE_R] = S[S_BUCKLE_R]! * Math.exp(-dt / params.buckleTau);
+          S[S_TRUNK] = S[S_TRUNK]! * Math.exp(-dt / params.trunkTau);
+          S[S_NECK] = S[S_NECK]! * Math.exp(-dt / params.neckTau);
+          const g = 0.3 + 0.7 * S[S_STRENGTH]!;
+          for (let k = 0; k < 2; k++) {
+            const cap = L[2 + k]!, b = S[S_BUCKLE_L + k]!;
+            const ts = (0.35 + 0.65 * cap) * (1 - params.buckleDepth * b) * g;
+            const tn = 1 - 0.85 * b;
+            const J = legs[k]!;
+            for (let i = 0; i < J.length; i++) { const j = J[i]!; out.torqueScale[j] = ts; out.toneScale[j] = tn; }
+            const ca = L[k]!;
+            const A = arms[k]!;
+            const tsa = (0.15 + 0.85 * ca) * g, tna = 0.3 + 0.7 * ca;
+            for (let i = 0; i < A.length; i++) { const j = A[i]!; out.torqueScale[j] = tsa; out.toneScale[j] = tna; }
+          }
+          const tnT = 1 - 0.5 * S[S_TRUNK]!;
+          for (let i = 0; i < spine.length; i++) { const j = spine[i]!; out.torqueScale[j] = g; out.toneScale[j] = tnT; }
+          const ny = Math.max(S[S_NECK]!, 0.8 * S[S_STUN]!);
+          const tnN = (1 - 0.9 * ny) * (0.4 + 0.6 * S[S_CONSC]!);
+          for (let i = 0; i < neck.length; i++) { const j = neck[i]!; out.torqueScale[j] = g; out.toneScale[j] = tnN; }
+          return 'running';
+        },
+      };
+    },
+  });
+}
+
+export function createHitReactionDef(state: InjuryBodyState) {
+  return defineBehaviour({
+    id: 'hitReaction',
+    doc: 'Location-specific hit reactions (additive on the layers below), superposed per hit; bound to an InjuryDirector.',
+    params: {
+      latency: { default: 0.04, min: 0, max: 0.3, unit: 's', doc: 'Delay before the active response (the impulse itself acts at once).' },
+      rise: { default: 0.15, min: 0.03, max: 1, unit: 's', doc: 'Minimum-jerk rise time.' },
+      hold: { default: 0.2, min: 0, max: 2, unit: 's', doc: 'Hold at the peak.' },
+      release: { default: 0.8, min: 0.1, max: 4, unit: 's', doc: 'Release back to the layers below.' },
+      gain: { default: 1, min: 0, max: 2, doc: 'Scale on every reaction angle.' },
+      legLatency: { default: 0.12, min: 0, max: 0.5, unit: 's', doc: 'Delay of the struck leg\'s withdrawal (the impulse moves it first).' },
+      favourRate: { default: 0.8, min: 0.05, max: 10, unit: '1/s', doc: 'How fast the sustained favouring of an injured leg builds up (fraction per second).' },
+      favour: { default: 0, min: 0, max: 2, doc: 'Off by default: a pose-only favour does not move load off the leg (the balance re-centres; measured struck-foot share unchanged) and makes the stance step for seconds. Sustained favouring of an injured leg: knee / hip flexion of that leg (shorter, unloaded) and a trunk lean over the good leg, by its lost capability.' },
+    },
+    create(params, rig: RigInfo) {
+      const J = upperJoints(rig);
+      const lumbar = rig.jointIndex('lumbar'), thoracic = rig.jointIndex('thoracic');
+      const scratch = new Float32Array(rig.jointCount * 4);
+      // accumulators: 0..2 lumbar, 3..5 thoracic, 6..8 neck, 9..11 head, 12..14 shoulder L, 15..17 shoulder R, 18 elbow L, 19 elbow R,
+      // 20..21 hip flexion L/R, 22..23 knee flexion L/R, 24..25 ankle dorsiflexion L/R
+      const A = new Float64Array(26);
+      const legJ = [rig.jointIndex('hip_l'), rig.jointIndex('hip_r'), rig.jointIndex('knee_l'), rig.jointIndex('knee_r'), rig.jointIndex('ankle_l'), rig.jointIndex('ankle_r')];
+      const D = new Float64Array(3);
+      const slots = state.slots;
+      const FV = new Float64Array(2); // ramped favour per leg
+      return {
+        update(ctx) {
+          const dt = ctx.dt, out = ctx.out;
+          A.fill(0);
+          let any = false;
+          for (let k = 0; k < SLOTS; k++) {
+            const o = k * SLOT_K;
+            let t = slots[o]!;
+            if (t < 0) continue;
+            t += dt; slots[o] = t;
+            const tr = t - params.latency;
+            let u = tr / params.rise; u = u < 0 ? 0 : u > 1 ? 1 : u;
+            const rise = u * u * u * (10 - 15 * u + 6 * u * u);
+            let v = (tr - params.rise - params.hold) / params.release; v = v < 0 ? 0 : v > 1 ? 1 : v;
+            const rel = 1 - v * v * v * (10 - 15 * v + 6 * v * v);
+            if (v >= 1) { slots[o] = -1; continue; }
+            any = true;
+            const w = rise * rel * slots[o + 1]! * params.gain * DEG;
+            const zone = slots[o + 2]!, side = slots[o + 3]!;
+            const dx = slots[o + 4]!, dz = slots[o + 6]!;
+            const mx = slots[o + 7]!, my = slots[o + 8]!, mz = slots[o + 9]!;
+            // trunk with the moment: flexion = +x, lateral bend (left +) = −z, rotation (left +) = +y; 40 % lumbar, 60 % thoracic
+            let kf = 0, kl = 0, kr = 0, fold = 0;
+            if (zone === Z_CHEST || zone === Z_SHOULDER) { kf = 15; kl = 10; kr = 25; }
+            else if (zone === Z_UBACK) { kl = 10; kr = 25; fold = -20; }
+            else if (zone === Z_ABD) { kr = 8; kl = 4; fold = 22; }
+            else if (zone === Z_LBACK || zone === Z_BUTT) { kl = 6; kr = 6; fold = -15; }
+            else if (zone === Z_PELVIS) { kl = 4; fold = 12; }
+            else if (zone === Z_UARM || zone === Z_FARM || zone === Z_HAND) { kr = 10; kl = 4; }
+            else if (zone === Z_THIGH || zone === Z_KNEE || zone === Z_SHIN || zone === Z_FOOT) { fold = 8; }
+            const f = (kf * mx + fold) * w, l = -kl * mz * w, r = kr * my * w;
+            A[0] = A[0]! + 0.4 * f; A[1] = A[1]! + 0.4 * l; A[2] = A[2]! + 0.4 * r;
+            A[3] = A[3]! + 0.6 * f; A[4] = A[4]! + 0.6 * l; A[5] = A[5]! + 0.6 * r;
+            // leg hits: the trunk leans away from the struck leg, over the good one (side +1 = left struck → bend right)
+            if (zone === Z_THIGH || zone === Z_KNEE || zone === Z_SHIN || zone === Z_FOOT) { A[1] = A[1]! - 3 * side * w; A[4] = A[4]! - 4 * side * w; }
+            // head / neck: snap with the impulse (a front hit, travelling backward, extends)
+            if (zone === Z_HEAD || zone === Z_NECK) {
+              A[6] = A[6]! + 12 * dz * w; A[7] = A[7]! + 10 * dx * w;
+              A[9] = A[9]! + 14 * dz * w; A[10] = A[10]! + 12 * dx * w;
+            }
+            // struck arm thrown along the travel; chest / shoulder hits throw the struck side's arm back
+            if (zone === Z_UARM || zone === Z_FARM || zone === Z_HAND || zone === Z_SHOULDER || zone === Z_CHEST) {
+              const s = side !== 0 ? side : my >= 0 ? 1 : -1; // midline chest: the side the moment turns back (rotation left = left shoulder back)
+              const kk = s > 0 ? 12 : 15;
+              const armGain = zone === Z_CHEST ? 0.6 : 1;
+              A[kk] = A[kk]! + 40 * dz * w * armGain; // flexion with the forward component (a hit from the front throws it back)
+              A[kk + 1] = A[kk + 1]! + 30 * dx * s * w * armGain; // abduction: out to its own side
+            }
+            // leg hits: withdrawal of the struck leg (hip and knee flex, the ankle keeps the sole flat): with the condition layer's
+            // buckle (torque and tone down) the knee gives under the load instead of being held straight by the balance
+            if (zone === Z_THIGH || zone === Z_KNEE || zone === Z_SHIN || zone === Z_FOOT) {
+              const k = side >= 0 ? 0 : 1;
+              let ul = (t - params.legLatency) / params.rise; ul = ul < 0 ? 0 : ul > 1 ? 1 : ul;
+              const wl = (ul * ul * ul * (10 - 15 * ul + 6 * ul * ul)) * rel * slots[o + 1]! * params.gain * DEG;
+              A[20 + k] = A[20 + k]! + 10 * wl; A[22 + k] = A[22 + k]! + 25 * wl; A[24 + k] = A[24 + k]! + 12 * wl;
+            }
+            // abdomen: guard, both arms in (flexion, internal rotation, elbows bent)
+            if (zone === Z_ABD || zone === Z_PELVIS) {
+              A[12] = A[12]! + 25 * w; A[14] = A[14]! + 25 * w; A[15] = A[15]! + 25 * w; A[17] = A[17]! + 25 * w; A[18] = A[18]! + 60 * w; A[19] = A[19]! + 60 * w;
+            }
+          }
+          // sustained favouring of an injured leg (persists while the capability is down)
+          const step = params.favourRate * dt;
+          for (let k = 0; k < 2; k++) { const want = (1 - state.limb[2 + k]!) * params.favour, f = FV[k]!; FV[k] = want > f ? Math.min(want, f + step) : Math.max(want, f - step); }
+          const fL = FV[0]!, fR = FV[1]!;
+          if (fL > 0.01 || fR > 0.01) {
+            any = true;
+            A[20] = A[20]! + 5 * DEG * fL; A[22] = A[22]! + 14 * DEG * fL; A[24] = A[24]! + 8 * DEG * fL;
+            A[21] = A[21]! + 5 * DEG * fR; A[23] = A[23]! + 14 * DEG * fR; A[25] = A[25]! + 8 * DEG * fR;
+            const lean = (fR - fL) * 3 * DEG; // lateral bend toward the good leg (left +)
+            A[1] = A[1]! + 0.4 * lean; A[4] = A[4]! + 0.6 * lean;
+          }
+          if (!any) return 'running';
+          // additive writes (only joints with a contribution)
+          if (lumbar >= 0) { D[0] = A[0]!; D[1] = A[1]!; D[2] = A[2]!; addJointDofs(rig, ctx.below, out, scratch, lumbar, D); }
+          if (thoracic >= 0) { D[0] = A[3]!; D[1] = A[4]!; D[2] = A[5]!; addJointDofs(rig, ctx.below, out, scratch, thoracic, D); }
+          if (A[6] !== 0 || A[7] !== 0) {
+            D[0] = A[6]!; D[1] = A[7]!; D[2] = A[8]!; addJointDofs(rig, ctx.below, out, scratch, J.neck, D);
+            D[0] = A[9]!; D[1] = A[10]!; D[2] = A[11]!; addJointDofs(rig, ctx.below, out, scratch, J.head, D);
+          }
+          for (let k = 0; k < 2; k++) {
+            const o = 12 + 3 * k;
+            const sj = J.shoulder[k]!, ej = J.elbow[k]!;
+            if (sj >= 0 && (A[o] !== 0 || A[o + 1] !== 0 || A[o + 2] !== 0)) { D[0] = A[o]!; D[1] = A[o + 1]!; D[2] = A[o + 2]!; addJointDofs(rig, ctx.below, out, scratch, sj, D); }
+            if (ej >= 0 && A[18 + k] !== 0) { D[0] = A[18 + k]!; D[1] = 0; D[2] = 0; addJointDofs(rig, ctx.below, out, scratch, ej, D); }
+          }
+          for (let i = 0; i < 6; i++) {
+            const j = legJ[i]!;
+            if (j < 0 || A[20 + i] === 0) continue;
+            D[0] = A[20 + i]!; D[1] = 0; D[2] = 0; addJointDofs(rig, ctx.below, out, scratch, j, D);
+          }
+          void writeJointDofs;
+          return 'running';
+        },
+      };
+    },
+  });
+}

@@ -36,6 +36,18 @@ export const BALANCE_B_PARAMS = {
     default: 8, min: 0, max: 35, unit: 'deg',
     doc: 'Knee flexion of the relaxed stance (sets the standing pelvis height).',
   },
+  favourLeft: {
+    default: 0, min: 0, max: 1,
+    doc: 'How much to spare the left leg (wound, pain; 0 = normal): standing, the weight shifts toward the right foot (left load share about 0.5 − 0.25·(favourLeft − favourRight), gliding at 0.5 per second); stepping, the left leg is preferred as the swing leg and its single-support time is shortened (a limp) where the capture point allows.',
+  },
+  favourRight: {
+    default: 0, min: 0, max: 1,
+    doc: 'How much to spare the right leg (see favourLeft).',
+  },
+  sink: {
+    default: 0, min: 0, max: 1,
+    doc: 'Sink into a squat (0 = stand, 1 = as low as the legs allow with the heels down and the hips over the ankles, pelvis about 0.8 m on the reference humanoid, standing 0.98 m): the stance knees bend and the trunk pitches forward with standing balance still active; follows changes at most 0.5 per second (ramp it over 2-10 s). While above 0 the pelvis-low give-up is lowered with it and stepping is reluctant.',
+  },
   stanceWidth: {
     default: 0.2, min: 0.12, max: 0.4, unit: 'm',
     doc: 'Preferred distance between the sole centres when standing (closing steps restore it).',
