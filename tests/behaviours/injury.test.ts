@@ -8,7 +8,7 @@ import { Session } from 'node:inspector/promises';
 import { describe, expect, it, vi } from 'vitest';
 import { createBehaviourStack, createRng, PRIORITY, type ControlFrame } from '../../src/behaviours/index.js';
 import {
-  createHitReactionDef, createInjuryConditionDef, InjuryBodyState, InjuryModel, zoneOf,
+  createHitReactionDef, createInjuryConditionDef, InjuryBodyState, InjuryModel, JOINT_SLOTS, zoneOf,
   type HitKind, type InjuryEvent, type ResolvedHit, type Zone,
 } from '../../src/behaviours/library/injury/index.js';
 import { buildRig, DT, neutralSensors, noWorld } from './fixtures.js';
@@ -50,10 +50,14 @@ describe('InjuryModel', () => {
     expect(w.bleedRate0).toBeGreaterThan(0);
     const out: InjuryEvent[] = [];
     m.drain(out);
-    expect(out.map((e) => e.type)).toEqual(['hit', 'wound', 'limbImpaired', 'bleedStart', 'stageChanged']);
-    const sc = out[4] as Extract<InjuryEvent, { type: 'stageChanged' }>;
+    expect(out.map((e) => e.type)).toEqual(['hit', 'wound', 'limbImpaired', 'jointImpaired', 'jointImpaired', 'bleedStart', 'stageChanged']);
+    const sc = out[6] as Extract<InjuryEvent, { type: 'stageChanged' }>;
     expect([sc.from, sc.to]).toEqual(['healthy', 'wounded']);
     expect(m.limb[2]).toBeCloseTo(0.2); // left leg: capability 1 - impair·severity
+    // per joint (muscle): the knee (the thigh's muscles move it) loses it all, the hip 0.4 of it, the ankle nothing
+    expect(w.damageType).toBe('muscle');
+    expect(out.filter((e) => e.type === 'jointImpaired').map((e) => (e as { joint: string }).joint)).toEqual(['hipL', 'kneeL']);
+    expect(m.joint[7]).toBeCloseTo(0.2); expect(m.joint[6]).toBeCloseTo(0.68); expect(m.joint[8]).toBe(1);
     expect(drainTypes(m)).toEqual([]); // drained
   });
 
@@ -344,4 +348,44 @@ describe('injury layers', () => {
     process.stderr.write(`\ninjury layers + model: median ${per.toFixed(1)} B/update (windows ${wins.map((w) => w.per.toFixed(1)).join(' ')}); top: ${sites.slice(0, 5).map(([k, v]) => `${k} ${(v / N).toFixed(1)}`).join(', ')}\n`);
     expect(per, sites.slice(0, 4).map(([k, v]) => `${k} ${v}`).join(', ')).toBeLessThan(16);
   }, 120_000);
+});
+
+describe('InjuryModel per-joint capability', () => {
+  const jointOf = (m: InjuryModel, name: string): number => m.joint[JOINT_SLOTS.indexOf(name as never)]!;
+  it('a forearm slash: the wrist goes, shoulder and elbow keep working', () => {
+    const m = new InjuryModel();
+    const w = m.applyHit(hit('forearm_r', 12, 'blade', { damage: 0.6, damageType: 'nerve' }), 'forearm' as Zone, -1);
+    expect(w.damageType).toBe('nerve');
+    expect(jointOf(m, 'wristR')).toBe(0);
+    expect(m.jointLoose[JOINT_SLOTS.indexOf('wristR')]).toBe(1);
+    expect(jointOf(m, 'elbowR')).toBe(1); expect(jointOf(m, 'shoulderR')).toBe(1);
+    for (const n of ['shoulderL', 'elbowL', 'wristL', 'hipL', 'kneeL', 'ankleL', 'hipR', 'kneeR', 'ankleR']) expect(jointOf(m, n)).toBe(1);
+  });
+  it('a broken shin: knee and ankle loose, no load on that leg (standing summary 0)', () => {
+    const m = new InjuryModel();
+    m.applyHit(hit('shin_l', 12, 'bullet', { damage: 0.5, damageType: 'bone' }), 'shin' as Zone, 1);
+    expect(jointOf(m, 'kneeL')).toBe(0); expect(jointOf(m, 'ankleL')).toBe(0); expect(jointOf(m, 'hipL')).toBe(1);
+    expect(m.limb[2]).toBe(0);
+    const ev: InjuryEvent[] = []; m.drain(ev);
+    const ji = ev.filter((e) => e.type === 'jointImpaired') as Extract<InjuryEvent, { type: 'jointImpaired' }>[];
+    expect(ji.map((e) => [e.joint, e.damageType, e.loose])).toEqual([['kneeL', 'bone', 1], ['ankleL', 'bone', 1]]);
+  });
+  it('a bullet into the knee joint: the knee cannot drive (bone, by default), the hip keeps most of it', () => {
+    const m = new InjuryModel();
+    const w = m.applyHit(hit('shin_l', 12, 'bullet'), 'knee' as Zone, 1);
+    expect(w.damageType).toBe('bone');
+    expect(jointOf(m, 'kneeL')).toBe(0);
+    expect(jointOf(m, 'hipL')).toBe(1);
+    expect(m.limb[2]).toBeCloseTo(1 - 1.6 * 0.4); // the standing summary keeps the original rule (the knee is not a long bone)
+  });
+  it('the damage type is seeded: same seed and hit, same type; a blunt bruise is pain', () => {
+    const types = (seed: number): string[] => {
+      const m = new InjuryModel({ seed });
+      return [0, 1, 2, 3, 4, 5].map((i) => m.applyHit(hit('thigh_l', 30, 'bullet', { damage: 1, local: [0.01 * i, 0, 0.07] }), 'thigh' as Zone, 1).damageType);
+    };
+    expect(types(3)).toEqual(types(3));
+    expect(new Set([...types(1), ...types(2), ...types(3)])).toEqual(new Set(['muscle', 'bone']));
+    const b = new InjuryModel();
+    expect(b.applyHit(hit('thigh_l', 30, 'blunt', { damage: 0.4 }), 'thigh' as Zone, 1).damageType).toBe('pain');
+  });
 });

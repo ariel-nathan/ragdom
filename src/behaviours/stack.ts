@@ -130,7 +130,19 @@ class LayerContext implements BehaviourContext {
   readonly below: ControlFrame;
   readonly out: ControlFrame;
   layer: Layer | null = null;
+  /** The stack's layers in blend order (shared, read-only): for layerBelow. */
+  list: readonly Layer[] = [];
   readonly emit: (type: string, data?: EventData) => void;
+
+  layerBelow(behaviourId: string): boolean {
+    const list = this.list, me = this.layer;
+    for (let i = 0; i < list.length; i++) {
+      const L = list[i]!;
+      if (L === me) return false;
+      if (L.behaviour === behaviourId && !L.fadingOut && !L.removed) return true;
+    }
+    return false;
+  }
 
   constructor(rig: RigInfo, below: ControlFrame, out: ControlFrame, push: (type: string, behaviour: string, layer: number, data?: EventData) => void) {
     this.rig = rig;
@@ -465,7 +477,9 @@ class Stack implements LiveBehaviourStack {
 
   private newSlot(): Slot {
     const frame = createControlFrame(this.rig.jointCount, this.opts.layerAssists);
-    return { frame, ctx: new LayerContext(this.rig, this.result, frame, this.push) };
+    const ctx = new LayerContext(this.rig, this.result, frame, this.push);
+    ctx.list = this.list;
+    return { frame, ctx };
   }
 
   /** onStop (if started), release the slot, mark removed. Does not touch `list`. */
@@ -578,6 +592,10 @@ function applyMask(f: ControlFrame, jointMask: Uint8Array, partMask: Uint8Array)
     f.torqueScale[j] = 1;
     f.dampingRatio[j] = 1;
   }
+  const gs = f.gravityScale;
+  if (gs !== undefined) for (let j = 0; j < gs.length && j < J; j++) if (!jointMask[j]) gs[j] = 1;
+  const fs = f.frictionScale;
+  if (fs !== undefined) for (let p = 0; p < fs.length && p < partMask.length; p++) if (!partMask[p]) fs[p] = 1;
   const a = f.assists;
   let w = 0;
   for (let r = 0; r < a.count; r++) {

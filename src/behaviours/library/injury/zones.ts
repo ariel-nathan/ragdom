@@ -150,6 +150,40 @@ export function arteryAt(partName: string, zone: Zone, local: ArrayLike<number>)
   }
 }
 
+/** Damage type of a wound: what it does to the joints below it.
+ *  - muscle: pain-limited weakness of the joint the muscle moves (and a little of the next one): the old per-limb rule;
+ *  - nerve: nerve / tendon cut: the joint it serves is lost (limp, truly loose), nothing else;
+ *  - bone: a broken bone: the joints at both ends cannot drive or carry load (loose);
+ *  - pain: a bruise (blunt): like muscle, fading with the bruise clock. */
+export type DamageType = 'muscle' | 'nerve' | 'bone' | 'pain';
+export const DAMAGE_TYPES: readonly DamageType[] = ['muscle', 'nerve', 'bone', 'pain'];
+
+/** Per-joint capability slots: limb × 3 (LIMB_* order), arm: shoulder, elbow, wrist; leg: hip, knee, ankle. */
+export const JOINT_SLOTS = ['shoulderL', 'elbowL', 'wristL', 'shoulderR', 'elbowR', 'wristR', 'hipL', 'kneeL', 'ankleL', 'hipR', 'kneeR', 'ankleR'] as const;
+export type JointSlot = (typeof JOINT_SLOTS)[number];
+/** Rig joints per slot (the clavicle follows the shoulder). */
+export const JOINT_SLOT_RIG: readonly (readonly string[])[] = [
+  ['clavicle_l', 'shoulder_l'], ['elbow_l'], ['wrist_l'], ['clavicle_r', 'shoulder_r'], ['elbow_r'], ['wrist_r'],
+  ['hip_l'], ['knee_l'], ['ankle_l'], ['hip_r'], ['knee_r'], ['ankle_r'],
+];
+
+/** Per zone, the joints of its limb (0 proximal .. 2 distal) a wound affects: `p` the joint its muscles move (full
+ *  loss), `s` the next one (muscle: 0.4 of it; -1 none), `bone` the joints at the ends of its bone (bone type). A
+ *  forearm wound moves the wrist only (shoulder and elbow keep working); a shin wound the ankle; a knee wound the knee. */
+export const ZONE_JOINTS: Readonly<Partial<Record<Zone, { readonly p: number; readonly s: number; readonly bone: readonly number[]; readonly longBone: boolean }>>> = Object.freeze({
+  shoulder: { p: 0, s: 1, bone: [0], longBone: false },
+  upperArm: { p: 1, s: 0, bone: [0, 1], longBone: true },
+  forearm: { p: 2, s: -1, bone: [1, 2], longBone: true },
+  hand: { p: 2, s: -1, bone: [2], longBone: false },
+  thigh: { p: 1, s: 0, bone: [0, 1], longBone: true },
+  knee: { p: 1, s: -1, bone: [1], longBone: false },
+  shin: { p: 2, s: 1, bone: [1, 2], longBone: true },
+  foot: { p: 2, s: -1, bone: [2], longBone: false },
+  buttock: { p: 0, s: -1, bone: [0], longBone: false },
+  pelvis: { p: 0, s: -1, bone: [0], longBone: false },
+  lowerBack: { p: 0, s: -1, bone: [0], longBone: false },
+});
+
 /** Limb index (LIMB_*) a zone on `side` impairs, or -1. Midline leg zones (pelvis, lower back) impair the side hit, or both when midline (-2). */
 export function limbOf(zone: Zone, side: number): number {
   const l = ZONE_SPECS[zone].limb;

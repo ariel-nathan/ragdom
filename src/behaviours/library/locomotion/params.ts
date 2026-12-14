@@ -97,4 +97,77 @@ export const LOCOMOTION_PARAMS = {
     default: 1, min: 0, max: 1, step: 1,
     doc: '1: emit recover (the director hands over to bodyBalanceB) when the capture point is out of reach; 0: never (pure walking, for judging the gait alone).',
   },
+  ffHeightGain: {
+    default: 1, min: 0, max: 2,
+    doc: 'Scale of the pelvis-height PD inside the stance support force (1 = 12000 N/m, 1500 N·s/m on top of m·g).',
+  },
+  ffHeightMode: {
+    default: 0, min: 0, max: 1, step: 1,
+    doc: 'Target of the pelvis-height PD in the support force. 0: the constant gait pelvis height. 1: the inverted-pendulum arc over the supporting foot (single support: the stance foot; double support while walking: the leading foot), height and vertical velocity, so the support force does not fight the vault.',
+  },
+  ffDsAxial: {
+    default: 0, min: 0, max: 1, step: 1,
+    doc: 'Walking faster than ffFastSpeed, double support: the trailing leg gets only a push along the leg (ball of the foot to hip, vertical part its share of m·g, no pelvis-height share); the leading leg takes the whole pelvis-height correction.',
+  },
+  ffPendulumCap: {
+    default: 0, min: 0, max: 3,
+    doc: 'Walking faster than ffFastSpeed: cap the pelvis-height correction in the support force at this multiple of m·v²/L (the vertical force swing of an inverted pendulum of leg length L at speed v). 0 = no cap. The capped-off part is reported as debug.ffResidual (N).',
+  },
+  ffFastSpeed: {
+    default: 0.7, min: 0, max: 3, unit: 'm/s',
+    doc: 'Commanded speed above which ffDsAxial and ffPendulumCap act.',
+  },
+  trunkNoContact: {
+    default: 0, min: 0, max: 1, step: 1,
+    doc: 'Keep the trunk-attitude torque on the stance hip while that foot is off contact (weights from the gait phase, not the contact flags). 0: the torque drops out whenever no foot reports contact.',
+  },
+  swingHipRate: {
+    default: 0, min: 0, max: 2000, unit: 'deg/s',
+    doc: 'Slew limit on the swing hip pose target (no jumps at lift-off or from a replanned foothold). 0 = off.',
+  },
+  dsHoldMax: {
+    default: 0.25, min: 0, max: 1, unit: 's',
+    doc: 'Double support ends when the trailing foot carries under 35 % of the load, or this long after the planned double-support time at the latest.',
+  },
+  ffTrunkGain: {
+    default: 1, min: 0, max: 2,
+    doc: 'Scale of the trunk-attitude torque reacted through the stance hips.',
+  },
+  heelRise: {
+    default: 0, min: 0, max: 40, unit: 'deg',
+    doc: 'Push-off: the trailing foot rolls onto its toe in double support (pitch ramping to this over the nominal double-support time) and its pressure point moves to the ball of the foot. 0 = the trailing foot stays flat.',
+  },
+  swingPlan: {
+    default: 0, min: 0, max: 1, step: 1,
+    doc: 'Swing foot horizontal path. 0: min-jerk from lift-off to the (moving) foothold. 1: replanned every frame as a quintic from the current reference state (position, velocity, acceleration) to the foothold with the terminal velocity swingEndVel: retargeting bends the path instead of jumping it, and the foot arrives at ground speed by construction.',
+  },
+  swingEndVel: {
+    default: 0, min: -1, max: 1, unit: 'm/s',
+    doc: 'swingPlan 1: horizontal foot velocity along the heading at the end of the horizontal swing (0 = at ground speed; negative = swing-leg retraction).',
+  },
+  // ---- assists: bounded external help on the pelvis (off by default: 0 = pure physics). Fractions of body weight. ----
+  assistForward: {
+    default: 0, min: 0, max: 0.3,
+    doc: 'Assist: horizontal force on the pelvis along the heading that drives the capture point to its reference (fraction of m·g at 0.1 m error, saturating).',
+  },
+  assistLateral: {
+    default: 0, min: 0, max: 0.3,
+    doc: 'Assist: as assistForward, sideways.',
+  },
+  assistUpright: {
+    default: 0, min: 0, max: 0.3,
+    doc: 'Assist: torque on the pelvis against trunk tilt beyond the gait lean (fraction of m·g·h at 0.2 rad error, saturating).',
+  },
+  assistLift: {
+    default: 0, min: 0, max: 0.3,
+    doc: 'Assist: upward force on the pelvis in single support (fraction of m·g).',
+  },
+  assistMax: {
+    default: 0.1, min: 0, max: 0.3,
+    doc: 'Assist: bound on the total force (fraction of m·g; the torque is bounded by assistMax·m·g·h).',
+  },
+  assistCutoff: {
+    default: 0.25, min: 0.05, max: 1, unit: 'm',
+    doc: 'Assist fades out (0.2 s) while the capture point is this far from its reference or the trunk tilts 25° beyond the lean: a disturbance stays real.',
+  },
 } as const;

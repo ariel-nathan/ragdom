@@ -13,6 +13,8 @@
  *                      + at the trigger frame: comX/Y/Z, velX/Y/Z (COM, m, m/s), xiX/xiZ (capture point),
  *                        stanceL/R, contactL/R (booleans), swing ('l' | 'r' | '' when no swing was in progress),
  *                        targetX/Y/Z (that swing's target, 0 without a swing). One reused object: copy what you keep.
+ *                      reasons include pelvisLow, tooMuchLean, maxSteps, staggerTimeout, footRoll, notCapturable,
+ *                      stepBudget (maxRecoverySteps / maxRecoveryTime spent), hipsLow (knees buckled, pelvis low and dropping).
  *   'balanceRecovered' {}                                    stable again after a disturbance
  * `step` / `footDown` are generated from the feet's supporting-contact flags
  * (lift-off = 3 frames without support), so they always match foot reality; the
@@ -79,6 +81,6 @@ export const bodyBalanceB = defineBehaviour({
 
 export { BALANCE_B_PARAMS } from './params.js';
 export {
-  BALANCE_B_TUNING, createBalanceBController, MODE_FAIL, MODE_SHIFT, MODE_STAND, MODE_SWING,
+  BALANCE_B_TUNING, createBalanceBController, SINK_RATE, MODE_FAIL, MODE_SHIFT, MODE_STAND, MODE_SWING,
   type BalanceBController, type BalanceBDebug, type BalanceBParams, type StepRequest,
 } from './controller.js';

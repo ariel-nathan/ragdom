@@ -100,6 +100,18 @@ export const BALANCE_B_PARAMS = {
     default: 8, min: 1, max: 40,
     doc: 'Give up after this many recovery steps without recovering (stagger limit).',
   },
+  maxRecoverySteps: {
+    default: 0, min: 0, max: 40,
+    doc: 'Step budget (0 = unlimited): give up (balanceLost reason stepBudget) when a stagger needs more recovery steps than this. A host knob: high = sturdy, low = quick to drop.',
+  },
+  maxRecoveryTime: {
+    default: 0, min: 0, max: 30, unit: 's',
+    doc: 'Time budget (0 = unlimited): give up (balanceLost reason stepBudget) when a stagger has lasted longer than this without recovering.',
+  },
+  hipsLow: {
+    default: 0, min: 0, max: 0.95, unit: 'x',
+    doc: 'Hips-too-low give-up (0 = off): when the stance knees have buckled and the pelvis is below this fraction of its standing height above the feet while dropping, stop stepping (balanceLost reason hipsLow) instead of stepping on from a squat. A commanded sink lowers the threshold by the depth it asks for.',
+  },
   maxStaggerTime: {
     default: 5, min: 0.5, max: 30, unit: 's',
     doc: 'Give up after staggering this long without recovering.',
@@ -107,6 +119,10 @@ export const BALANCE_B_PARAMS = {
   staggerDecay: {
     default: 0.08, min: 0, max: 0.5, unit: '1/step',
     doc: 'Fraction of leg strength lost per desperate step while staggering.',
+  },
+  staggerFatigue: {
+    default: 0, min: 0, max: 1, unit: '1/step',
+    doc: 'Stagger fatigue: leg strength lost per recovery step of a stagger (0 = none). The stance legs grow weaker on every recovery step, so a long stagger ends: the character steadies early or its legs give and it goes down. Recovers once standing still. Composes with strength, favourLeft/Right and sink.',
   },
   staggerLean: {
     default: 0.18, min: 0, max: 0.5, unit: 'rad',
@@ -147,6 +163,26 @@ export const BALANCE_B_PARAMS = {
   heading: {
     default: 0, min: -180, max: 180, unit: 'deg',
     doc: 'Facing used while headingLive is on (same convention as the sensor heading: 0 = +z, positive toward +x).',
+  },
+  splitFoot: {
+    default: 0, min: 0, max: 2,
+    doc: 'Commanded step into a split stance (0 = none, 1 = left foot, 2 = right foot): when set (or when any split value changes while set) and the body is standing, that foot steps by splitForward / splitLateral from where it is, in the heading frame, lands on its toes (splitToes) and the split is held: no closing step, the balance holds the body between the feet. Set 0 to release (the heel comes down and the stance is recentred). A recovery step forced by a disturbance drops the split until the host sets it again.',
+  },
+  splitForward: {
+    default: 0, min: -0.8, max: 0.8, unit: 'm',
+    doc: 'splitFoot: forward (+) / backward (-) offset of the commanded step from where the foot is, along the heading.',
+  },
+  splitLateral: {
+    default: 0, min: -0.3, max: 0.3, unit: 'm',
+    doc: 'splitFoot: sideways offset of the commanded step, outward (+, away from the other foot) or inward (-).',
+  },
+  splitToes: {
+    default: 0.5, min: 0, max: 0.9, unit: 'rad',
+    doc: 'splitFoot: heel-up pitch of the stepping foot about its toe edge at touchdown and while the split is held (0 = flat). The foot then stands on its toe strip.',
+  },
+  splitDuration: {
+    default: 0.5, min: 0.25, max: 1.5, unit: 's',
+    doc: 'splitFoot: duration of the commanded step.',
   },
   recentre: {
     default: true,

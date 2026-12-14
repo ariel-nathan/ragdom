@@ -15,6 +15,7 @@ import { bodyBalance } from '../../../behaviours/library/balance/index.js';
 import { armsCounterbalance } from '../../../behaviours/library/armsCounterbalance.js';
 import { PRIORITY } from '../../../behaviours/index.js';
 import { InjuryDirector, type InjuryConfig, type InjuryEvent } from '../../../behaviours/library/injury/index.js';
+import { CharacterController } from '../../../behaviours/library/locomotion/index.js';
 import type { HitKind } from '../../../behaviours/library/injury/zones.js';
 import type { RigInfo } from '../../../rig/types.js';
 import type { Character, World } from '../../../world/types.js';
@@ -23,7 +24,7 @@ import type { Recording, ScenarioContext } from '../../types.js';
 import { metaAt0, setMeta } from '../kit.js';
 import { flatTerrain } from '../terrain.js';
 import { holdSpawnPose, spawnOnTerrain } from '../terrainSpawn.js';
-import { ARTERIAL, BLEED, CLUTCH, LEG_GONE, TWO_HAND, FLESH, FROM, HIT_TIME, HOLD_LONG, HOLD_STEP, INSTANT, KNOCKOUT, REACT, REACT_IMPULSES, REACT_PARTS, TORSO_OFFSET, travelOf, ZONE_CASES, ZONE_IMPULSE, type From } from './targets.js';
+import { ARTERIAL, BLEED, CLUTCH, LEG_GONE, WALK_BLEED, TWO_HAND, FLESH, FROM, HIT_TIME, HOLD_LONG, HOLD_STEP, INSTANT, KNOCKOUT, REACT, REACT_IMPULSES, REACT_PARTS, TORSO_OFFSET, travelOf, ZONE_CASES, ZONE_IMPULSE, type From } from './targets.js';
 import { judge } from './judge.js';
 
 export interface HitSpec {
@@ -43,7 +44,7 @@ export interface HitSpec {
   readonly push?: boolean;
 }
 
-export type Phase4Kind = 'react' | 'zone' | 'bleed' | 'knockout' | 'instant' | 'flesh' | 'repeat' | 'holdStep' | 'holdLong' | 'clutch' | 'arterial' | 'twoHand' | 'legGone';
+export type Phase4Kind = 'react' | 'zone' | 'bleed' | 'knockout' | 'instant' | 'flesh' | 'repeat' | 'holdStep' | 'holdLong' | 'clutch' | 'arterial' | 'twoHand' | 'legGone' | 'walkBleed';
 
 export interface Phase4Spec {
   readonly name: string;
@@ -54,7 +55,9 @@ export interface Phase4Spec {
   readonly config?: Partial<InjuryConfig>;
   readonly label?: string;
   /** 'viewer': the playground's default character (bodyBalance A, armsCounterbalance 'natural') instead of bodyBalanceB alone. */
-  readonly setup?: 'viewer' | 'viewerB';
+  readonly setup?: 'viewer' | 'viewerB' | 'walk';
+  /** setup 'walk': walking velocity (m/s, +Z) the host commands throughout. */
+  readonly walk?: number;
   /** kind 'twoHand': what is expected (see TWO_HAND). */
   readonly expect?: 'both' | 'single' | 'split' | 'gut' | 'busy' | 'fall';
   /** Host hands busy from t (s): [left, right]. */
@@ -71,6 +74,7 @@ export const JOINT_TRACKS = [
 ] as const;
 
 const directors = new WeakMap<World, InjuryDirector>();
+const walkers = new WeakMap<World, CharacterController>();
 /** The director of a world built by a phase 4 scenario (tests, viewers). */
 export function directorOf(world: World): InjuryDirector | undefined { return directors.get(world); }
 
@@ -171,11 +175,18 @@ export function makePhase4(spec: Phase4Spec): AfterStepScenario {
         c.behaviours.start(armsCounterbalance, { style: 'natural' } as never, { priority: PRIORITY.upperBody });
       } else c.behaviours.start(bodyBalanceB);
       holdSpawnPose(c);
-      directors.set(world, new InjuryDirector(c, { config: spec.config ?? {} }));
+      if (spec.setup === 'walk') {
+        // the host walks the character; the director drives the controller's condition (strength, favour)
+        const cc = new CharacterController(c);
+        walkers.set(world, cc);
+        directors.set(world, new InjuryDirector(c, { config: spec.config ?? {}, locomotion: cc }));
+      } else directors.set(world, new InjuryDirector(c, { config: spec.config ?? {} }));
     },
     onStep(ctx) {
       if (ctx.step === 0) metaAt0(meta)(ctx);
       const dir = directors.get(ctx.world)!;
+      const cc = walkers.get(ctx.world);
+      if (cc) cc.setVelocity(0, ctx.step >= Math.round(0.5 / FIXED_DT) ? spec.walk ?? 0 : 0);
       for (let i = 0; i < spec.hits.length; i++) {
         if (ctx.step !== hitSteps[i]) continue;
         const h = spec.hits[i]!, c = ctx.character, part = c.rig.partIndex(h.part);
@@ -194,6 +205,13 @@ export function makePhase4(spec: Phase4Spec): AfterStepScenario {
     },
     onAfterStep(ctx) {
       const dir = directors.get(ctx.world)!;
+      const cc = walkers.get(ctx.world);
+      if (cc) {
+        cc.update();
+        ctx.track('locoSpeed', cc.state.speed);
+        ctx.track('locoMoving', cc.state.mode === 'moving' || cc.state.mode === 'stopping' || cc.state.mode === 'turning' ? 1 : 0);
+        ctx.track('balRun', ctx.character.behaviours.layers.some((l) => l.behaviour === 'bodyBalanceB' && l.status === 'running') ? 1 : 0);
+      }
       dir.update(FIXED_DT);
       for (const e of dir.events) ctx.mark(`inj:${e.type}`, flat(e));
       const c = ctx.character, rig = c.rig, st = c.sensors.states;
@@ -372,6 +390,13 @@ export function buildPhase4Specs(): Phase4Spec[] {
     duration: HIT_TIME + BLEED.after,
     config: { timeScale: BLEED.timeScale, pressureFactor: 0 },
     hits: [{ t: HIT_TIME, part: BLEED.part, from: 'front', impulse: BLEED.impulse, kind: 'bullet', damage: BLEED.damage }],
+  });
+  out.push({
+    name: 'p4-walk-bleed-thigh', kind: 'walkBleed', label: 'thigh', setup: 'walk', walk: WALK_BLEED.speed,
+    description: `Walking at ${WALK_BLEED.speed} m/s; a femoral bullet (inner left thigh, damage ${WALK_BLEED.damage}, timeScale ${WALK_BLEED.timeScale}, pressure off): the director's strength slows the walk, stops it (bodyBalanceB takes over), the sink and the descent follow.`,
+    duration: WALK_BLEED.hitAt + WALK_BLEED.after,
+    config: { timeScale: WALK_BLEED.timeScale, pressureFactor: 0, pressureFactor2: 0 },
+    hits: [{ t: WALK_BLEED.hitAt, part: 'thigh_l', from: 'front', impulse: WALK_BLEED.impulse, kind: 'bullet', damage: WALK_BLEED.damage, local: [-0.05, 0.03, 0.03], zone: 'thigh' }],
   });
   for (const side of ['l', 'r'] as const) {
     out.push({

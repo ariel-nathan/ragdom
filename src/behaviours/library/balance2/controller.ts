@@ -69,6 +69,13 @@ const MAX_WIDTH = 0.7;
 const FAVOUR_RATE = 0.5;
 /** headingLive: rate limit of the facing, rad/s. */
 const HEADING_RATE = Math.PI / 2;
+/** staggerFatigue: largest fatigue, and its recovery rate (1/s) while standing undisturbed. */
+const FATIGUE_MAX = 0.9;
+/** hipsLow: pelvis drop speed (m/s) and stance knee flexion (rad) that mark buckled knees; sink depth at sink 1 (m, measured 0.98 -> 0.815). */
+const HIPS_VY = 0.2;
+const HIPS_KNEE = 0.7;
+const SINK_DEPTH = 0.17;
+const FATIGUE_RECOVER = 0.25;
 /** headingLive: largest angle between the facing used and the stance feet, rad. */
 const HEADING_SPAN = Math.PI / 4;
 /**
@@ -77,7 +84,12 @@ const HEADING_SPAN = Math.PI / 4;
  * down the 25 deg ankle dorsiflexion range bounds the squat at about 0.8 m pelvis height with the hips over the ankles; deeper needs
  * the hips behind the ankles and a large trunk lean, which the standing law did not hold (the COM fell backward and the body stepped).
  */
-const SINK_RATE = 0.5, SINK_KNEE = 72 * Math.PI / 180, SINK_LEAN = 0.3, SINK_DROP = 0.6, SINK_GIVE = 0.6, SINK_STEP = 2;
+// (SINK_RATE 0.5 -> 1/3 and the reference moved forward by sinkFwd: at 0.5/s the knees fold late and fast, the hips go back
+// 0.1 m in 0.5 s and the sunk stance stepped backward, about 0.25 m/s, strength 0.5 to maxSteps; measured 0 steps over 10 seeds at
+// strength 1 and 0.5 with both changes)
+/** Largest rate at which the applied sink follows the `sink` param (1/s): sink 0 -> 1 takes 1 / SINK_RATE s. */
+export const SINK_RATE = 1 / 3;
+const SINK_KNEE = 72 * Math.PI / 180, SINK_LEAN = 0.3, SINK_DROP = 0.6, SINK_GIVE = 0.6, SINK_STEP = 2;
 /** favourLeft / favourRight: load share moved off a fully spared leg in double stance (0.5 → 0.25 at favour 1). */
 const FAVOUR_SHIFT = 0.25;
 /** favourLeft / favourRight in recovery steps: score penalty (m) for lifting the good leg, and the share of the way to the shortest swing time its swing is shortened, per unit of favour. */
@@ -125,6 +137,16 @@ export const BALANCE_B_TUNING = {
   copSplit: 1,
   // copSplitMin: with copSplit, each foot keeps at least this share of the load (a fully unloaded planted foot lifts)
   copSplitMin: 0,
+  // devSym 1: mirror-symmetric copSplit pass (both update orders, averaged); dev knob, off
+  devSym: 0,
+  // splitMode: how the splitFoot step is taken: 0 a voluntary step (full weight shift first), 1 voluntary without the shift, 2 as a recovery step to the fixed target
+  splitMode: 0,
+  // splitInset: shiftInset for the splitFoot step (m)
+  splitInset: 0.05,
+  // splitSettle 1: the commanded landing settles where the body is like any landing (0: glide to the split's middle)
+  splitSettle: 0,
+  // splitToeShare: share of the weight the reference puts on a commanded foot standing on its toes
+  splitToeShare: 0.15,
   // slideLoad > 0: in double support a planted foot sliding faster than slideV m/s keeps at least slideLoad of the load (an unloaded
   // foot has no friction: on a slope it slides downhill and the reference chases it)
   slideLoad: 0.15, slideV: 0.15,
@@ -247,6 +269,16 @@ export const BALANCE_B_TUNING = {
   // annMove 1: a planned swing is announced only once its foot actually moves as the judge sees it (off the ground or sliding):
   // a swing the falling body pins to the ground is never announced (push 100: step events without foot motion)
   annMove: 0,
+  // staggerFatigue acts on (bitmask): 1 stance leg tone and feed-forward torque limit, 2 weakness (reach, trigger, give-up limits),
+  // 4 stance leg torqueScale
+  // (measured, 14 stagger scenarios x 10 seeds at 0.1-0.25/step: 1 makes the legs give (pelvisLow), 2 ends staggers by maxSteps /
+  // notCapturable, 4 alone barely acts; fatPow 2 (strength lost = fatigue^2) keeps short staggers as they were)
+  fatMode: 1, fatPow: 2, fatTime: 0,
+  // sinkFwd: the capture-point reference moves this far forward (m) at sink 1 (the sunk stance holds the COM over the mid-foot)
+  sinkFwd: 0.1,
+  // dev knobs (decide --tune, or a host such as the injury director run with B2TUNE): used in place of the params staggerFatigue,
+  // hipsLow, maxRecoverySteps, maxRecoveryTime while those are 0
+  devFatigue: 0, devHipsLow: 0, devBudgetSteps: 0, devBudgetTime: 0,
   // edgeFail: give up (reason footRoll) when the capture point is more than edgeM m outside the support and a supporting foot
   // already rolls about its edge (tilt above edgeTilt rad): the body pitches over the foot, the lift that follows is the fall
   edgeFail: 1, edgeM: 0.3, edgeTilt: 0.2,
@@ -501,6 +533,11 @@ export interface BalanceBDebug {
   totalSteps: number;
   desperation: number;
   legDecay: number;
+  fatigue: number;
+  /** Capture-point reference source: 0 neutral, 1 held on the new foot (step-and-close), 2 settle hold, 3 gliding after a landing. */
+  refState: number;
+  /** favourLeft − favourRight as applied (gliding). */
+  favour: number;
   disturbed: boolean;
   closing: boolean;
   failReason: string;
@@ -533,6 +570,14 @@ export interface BalanceBController extends Behaviour {
   readonly debug: BalanceBDebug;
   /** Test hook: request a voluntary step (or a single-leg lift with `hold`). Ignored unless standing. */
   requestStep(r: StepRequest): boolean;
+  /**
+   * Commanded step into a split stance (the splitFoot params do the same through setParams): foot 0 left / 1 right steps by
+   * `forward` (m, + ahead) and `lateral` (m, + outward) from where it is, in the heading frame, over `duration` s, lands on its toes
+   * (`toes`: heel-up pitch, rad; 0 flat) and the split is held until releaseSplit() or a recovery step. Ignored unless standing.
+   */
+  commandStep(r: { foot: number; forward: number; lateral?: number; toes?: number; duration?: number }): boolean;
+  /** End a held split: the heel comes down and the stance is recentred (a closing step). */
+  releaseSplit(): void;
 }
 
 export function createBalanceBController(params: BalanceBParams, rig: RigInfo): BalanceBController {
@@ -677,7 +722,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   let reqPending = false;
 
   const debug: BalanceBDebug = {
-    mode: 0, swingSide: -1, swingPhase: 0, swingDur: 0, shortfall: 0, notCapturable: 0, capSteps: 0, capResidual: 0, ncConfirmed: 0, recoverySteps: 0, totalSteps: 0, desperation: 0, legDecay: 1, disturbed: false, closing: false,
+    mode: 0, swingSide: -1, swingPhase: 0, swingDur: 0, shortfall: 0, notCapturable: 0, capSteps: 0, capResidual: 0, ncConfirmed: 0, recoverySteps: 0, totalSteps: 0, desperation: 0, legDecay: 1, fatigue: 0, refState: 0, favour: 0, disturbed: false, closing: false,
     failReason: '', weakness: 1, ffClamp: 1, ffTorque: 0, marginNow: 0, marginPred: 0,
     xi, xiP, xiRef, copDes, swingRef, swingTarget, pelvisCmd, copEst, copI, ffJoint: tq.joint, swingIk: new Float64Array(4),
     extForce, extConf: 0, ffHoriz, descGoal: new Float64Array(2), descState: new Float64Array(2), heel: new Float64Array(4), xiDbg: new Float64Array(5),
@@ -846,6 +891,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       acc += Math.sqrt(Math.max(0, b.toneScale[j]!) * Math.max(0, b.torqueScale[j]!));
     }
     v.weakness = Math.min(Math.max(params.strength * Math.min(1, acc / 6), 0), 1);
+    if (fatig > 0 && (BALANCE_B_TUNING.fatMode & 2) !== 0) v.weakness *= fatK;
   }
 
   /** Support polygon from the stance feet in contact (or all feet in contact). */
@@ -879,29 +925,54 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
 
   // ---- planning ----------------------------------------------------------------------
   let warmA = false; // warmStart as read at the start
+  const kfHip = new Float64Array(3);
+  let fatK = 1; // staggerFatigue: the strength factor left (1 fresh)
+  let fatig = 0; // staggerFatigue: accumulated leg fatigue (0 fresh .. FATIGUE_MAX)
   let hdT = NaN; // headingLive: the rate-limited facing (NaN while headingLive is off)
   let warmFirst = false; // warmStart: a foot was in the air at the start and its first step has not ended yet
   let sinkA = 0; // sink as applied (rate-limited)
   let favL = 0, favR = 0; // favourLeft / favourRight as applied (gliding)
+  // splitFoot / commandStep: the commanded foot (-1 none; kept while its heel comes down after the release), its heel-up pitch (rad),
+  // whether the split is held, the command waiting for its step (cmdArm) and the step being begun by it (cmdGo); the split params
+  // as last acted on
+  let cmdFoot = -1, cmdToe = 0, splitHold = false, cmdArm = false, cmdGo = false, cmdLanded = false;
+  let spSeen = 0, spF = 0, spL = 0, spT = 0;
+  /** splitFoot: queue the commanded step of foot k (see BalanceBController.commandStep). */
+  function commandSplit(k: number, fwd: number, lat: number, toes: number, dur: number): boolean {
+    if (v.mode !== MODE_STAND || (k !== 0 && k !== 1)) return false;
+    const fx = hfx(), fz = hfz(), o = k === 0 ? lat : -lat;
+    req.foot = k; req.x = planted[3 * k]! + fx * fwd + fz * o; req.z = planted[3 * k + 2]! + fz * fwd - fx * o;
+    const sm = BALANCE_B_TUNING.splitMode;
+    req.duration = dur; req.height = 0.06; req.hold = 0; req.noShift = sm === 1; req.air = false; req.y = 0; req.recovery = sm === 2;
+    reqPending = true; cmdArm = true;
+    if (cmdFoot >= 0 && cmdFoot !== k) { hrTh[cmdFoot] = 0; hrW[cmdFoot] = 0; }
+    cmdFoot = k; cmdToe = Math.min(Math.max(toes, 0), 0.9); splitHold = true; cmdLanded = false;
+    return true;
+  }
+
   function neutralRef(): void {
     // between the planted ankles, comForward ahead
-    let x = 0, z = 0, n = 0;
+    let x = 0, z = 0, n = 0, tx = 0, tz = 0, tn = 0;
     for (let k = 0; k < 2; k++) {
       if (stance[k] !== 1) continue;
+      // (splitFoot: a foot standing on its toes counts at its toe strip)
+      if (k === cmdFoot && hrTh[k]! > BALANCE_B_TUNING.hrOn) { tx = rect[k]!.cx; tz = rect[k]!.cz; tn = 1; continue; }
       x += planted[3 * k]! - footFwd[2 * k]! * ankleBack; z += planted[3 * k + 2]! - footFwd[2 * k + 1]! * ankleBack; n++;
     }
+    // (the toe strip carries splitToeShare of the weight, the flat foot the rest)
+    if (tn > 0) { if (n > 0) { const w = BALANCE_B_TUNING.splitToeShare; x = x * (1 - w) + tx * w; z = z * (1 - w) + tz * w; } else { x = tx; z = tz; } n = 1; }
     if (n === 0) { xiRef[0] = com[0]!; xiRef[1] = com[2]!; return; }
-    xiRef[0] = x / n + hfx() * params.comForward;
-    xiRef[1] = z / n + hfz() * params.comForward;
+    xiRef[0] = x / n + hfx() * (params.comForward + BALANCE_B_TUNING.sinkFwd * sinkA);
+    xiRef[1] = z / n + hfz() * (params.comForward + BALANCE_B_TUNING.sinkFwd * sinkA);
     // favourLeft / favourRight: in double stance the reference sits at the load share 0.5 − FAVOUR_SHIFT·(f_k − f_other) of each ankle
     if (n === 2 && (favL > 0 || favR > 0)) {
       const wl = 0.5 - FAVOUR_SHIFT * (favL - favR), wr = 1 - wl;
-      xiRef[0] = wl * (planted[0]! - footFwd[0]! * ankleBack) + wr * (planted[3]! - footFwd[2]! * ankleBack) + hfx() * params.comForward;
-      xiRef[1] = wl * (planted[2]! - footFwd[1]! * ankleBack) + wr * (planted[5]! - footFwd[3]! * ankleBack) + hfz() * params.comForward;
+      xiRef[0] = wl * (planted[0]! - footFwd[0]! * ankleBack) + wr * (planted[3]! - footFwd[2]! * ankleBack) + hfx() * (params.comForward + BALANCE_B_TUNING.sinkFwd * sinkA);
+      xiRef[1] = wl * (planted[2]! - footFwd[1]! * ankleBack) + wr * (planted[5]! - footFwd[3]! * ankleBack) + hfz() * (params.comForward + BALANCE_B_TUNING.sinkFwd * sinkA);
     }
     // after a recovery landing the reference stays on the new foot until the closing step (step-and-close)
     if (v.refHold) {
-      if (v.time - v.lastLand < BALANCE_B_TUNING.refHoldMax) { xiRef[0] = refStart[0]!; xiRef[1] = refStart[1]!; return; }
+      if (v.time - v.lastLand < BALANCE_B_TUNING.refHoldMax) { xiRef[0] = refStart[0]!; xiRef[1] = refStart[1]!; debug.refState = 1; return; }
       v.refHold = false;
       refStart[0] = xi[0]!; refStart[1] = xi[1]!;
       v.lastLand = v.time; v.refGlide = 0.7;
@@ -918,9 +989,11 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         else { refStart[0] = refStart[0]! + ex * st / el; refStart[1] = refStart[1]! + ez * st / el; }
       }
       xiRef[0] = refStart[0]!; xiRef[1] = refStart[1]!;
+      debug.refState = 2;
       return;
     }
     // after a landing the reference glides from where the capture point was to the new neutral point
+    debug.refState = v.time - v.lastLand < v.refGlide ? 3 : 0;
     if (v.time - v.lastLand < v.refGlide) {
       const a = smooth01((v.time - v.lastLand) / v.refGlide);
       xiRef[0] = refStart[0]! + (xiRef[0]! - refStart[0]!) * a;
@@ -1405,6 +1478,11 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   }
 
   function beginStep(ctx: BehaviourContext, sw: number, T: number, closing: boolean, voluntary: boolean): void {
+    // splitFoot: any step but the commanded one drops the split (a disturbance needed a recovery step)
+    if (cmdFoot >= 0 && !cmdGo) {
+      splitHold = false;
+      if (sw === cmdFoot) { hrTh[sw] = 0; hrW[sw] = 0; debug.heel[sw] = 0; cmdFoot = -1; }
+    }
     v.refHold = false;
     v.swingSide = sw;
     v.swingDur = T;
@@ -1517,10 +1595,22 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     const fy = footPos[3 * sw + 1]!;
     planted[3 * sw + 1] = !v.air && fy > swingTarget[1]! && fy - swingTarget[1]! < 0.05 ? swingTarget[1]! : fy;
     plantedYaw[sw] = Math.atan2(footFwd[2 * sw]!, footFwd[2 * sw + 1]!);
+    if (sw === cmdFoot && splitHold) cmdLanded = true;
+    if (sw === cmdFoot && splitHold && cmdToe > 0) {
+      // splitFoot: landed on the toes; planted is where the flat sole would be (its toe edge where the toe is), the heel stays up
+      const th = Math.min(Math.max(ftilt[sw]!, 0), 1.2), c1 = Math.cos(th) - 1;
+      planted[3 * sw] = planted[3 * sw]! + footFwd[2 * sw]! * footHZ * c1; planted[3 * sw + 2] = planted[3 * sw + 2]! + footFwd[2 * sw + 1]! * footHZ * c1;
+      planted[3 * sw + 1] = footPos[3 * sw + 1]! - footHZ * Math.sin(th);
+      hrTh[sw] = th; hrW[sw] = 0;
+    }
     v.lastLand = v.time;
     v.mode = MODE_STAND;
     v.swingSide = -1;
     const wasClosing = v.closing || v.voluntary;
+    // staggerFatigue: every recovery step that lands takes a little more out of the legs
+    const fpStep = params.staggerFatigue > 0 ? params.staggerFatigue : BALANCE_B_TUNING.devFatigue;
+    // (not the steps of a commanded sink: the host is already taking the character down; the increment fades with sink)
+    if (fpStep > 0 && !wasClosing && sinkA < 1) { fatig = Math.min(FATIGUE_MAX, fatig + fpStep * (1 - sinkA)); fatK = 1 - (BALANCE_B_TUNING.fatPow === 2 ? fatig * fatig : fatig); }
     v.closing = false;
     v.voluntary = false;
     v.noShift = false;
@@ -1533,7 +1623,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     v.refHold = !wasClosing && params.recentre && abnormalStance() >= 0;
     v.settleHold = false;
     if (v.refHold) { (ga[0] = xi[0]!, ga[1] = xi[1]!, ga[2] = 0.03, clampToRectA(rect[sw]!, ga, refStart)); }
-    else if (BALANCE_B_TUNING.settle > 0 && v.disturbed) {
+    // (splitFoot: after the commanded landing the reference glides to the middle of the split: the weight goes onto both feet)
+    else if (BALANCE_B_TUNING.settle > 0 && v.disturbed && !(cmdLanded && splitHold && sw === cmdFoot && BALANCE_B_TUNING.splitSettle === 0)) {
       buildSupport();
       if (polyN >= 3) { (ga[0] = xi[0]!, ga[1] = xi[1]!, ga[2] = BALANCE_B_TUNING.settleMargin, polygonClampA(poly, polyN, ga, refStart)); v.settleHold = true; }
     }
@@ -1558,7 +1649,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   /** heelRise: with the heel commanded up, the foot's support rectangle is the strip at its toe edge. */
   function toeStrip(k: number): void {
     const r = rect[k]!;
-    if (BALANCE_B_TUNING.heelRise > 0 && hrTh[k]! > BALANCE_B_TUNING.hrOn) {
+    if ((BALANCE_B_TUNING.heelRise > 0 || k === cmdFoot) && hrTh[k]! > BALANCE_B_TUNING.hrOn) {
       const hs = BALANCE_B_TUNING.hrStrip * 0.5, off = footHZ * Math.cos(hrTh[k]!) - hs;
       r.cx = r.cx + r.fx * off; r.cz = r.cz + r.fz * off; r.hz = hs;
     } else r.hz = footHZ;
@@ -1573,7 +1664,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   function stanceAnchor(st: number, back: number): void {
     const r = rect[st]!;
     const sg = st === 0 ? -1 : 1; // inboard along the foot's left axis (fz, -fx)
-    const ins = BALANCE_B_TUNING.shiftInset * sg;
+    // (splitFoot: the commanded step shifts the weight only part of the way: a full shift carries the body out over the stance foot)
+    const ins = (splitHold && !cmdLanded ? BALANCE_B_TUNING.splitInset : BALANCE_B_TUNING.shiftInset) * sg;
     anc[0] = r.cx - r.fx * back + r.fz * ins;
     anc[1] = r.cz - r.fz * back - r.fx * ins;
   }
@@ -1727,6 +1819,15 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     ctx.emit('balanceLost', lost);
   }
 
+  /** Knee flexion now (rad) from the actual hip centre and the ankle above the sole (foot taken flat). */
+  function kneeFlexNow(k: number): number {
+    const g = ik[k]!;
+    g.hipWorld(P, 0, Q, 0, kfHip, 0);
+    const dx = kfHip[0]! - footPos[3 * k]!, dy = kfHip[1]! - footPos[3 * k + 1]! - ankleUp, dz = kfHip[2]! - footPos[3 * k + 2]!;
+    const a = g.thighLength, b = g.shinLength, d2 = dx * dx + dy * dy + dz * dz;
+    return Math.PI - Math.acos(Math.min(1, Math.max(-1, (a * a + b * b - d2) / (2 * a * b))));
+  }
+
   function checkGiveUp(ctx: BehaviourContext): void {
     const s = ctx.sensors;
     if (!Number.isFinite(com[0]!) || !Number.isFinite(vel[0]!)) { startFail(ctx, 'invalidState'); return; }
@@ -1741,6 +1842,19 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     if (s.tilt > (params.giveUpTilt * Math.PI / 180) * (0.75 + 0.25 * w) + (sinkA > 0 ? SINK_LEAN * sinkA : 0)) { startFail(ctx, 'tooMuchLean'); return; }
     if (v.disturbed && v.recoverySteps > Math.max(1, Math.round(params.maxSteps * (0.5 + 0.5 * w)))) { startFail(ctx, 'maxSteps'); return; }
     if (v.disturbed && v.staggerT > params.maxStaggerTime) { startFail(ctx, 'staggerTimeout'); return; }
+    // step budget (host knobs, 0 = unlimited)
+    const bS = params.maxRecoverySteps > 0 ? params.maxRecoverySteps : BALANCE_B_TUNING.devBudgetSteps;
+    const bT = params.maxRecoveryTime > 0 ? params.maxRecoveryTime : BALANCE_B_TUNING.devBudgetTime;
+    if (bS > 0 && v.disturbed && v.recoverySteps > bS) { startFail(ctx, 'stepBudget'); return; }
+    if (bT > 0 && v.disturbed && v.staggerT > bT) { startFail(ctx, 'stepBudget'); return; }
+    // hipsLow: knees buckled, pelvis low and dropping: no more steps from a squat (a commanded sink lowers the threshold by
+    // the depth it asks for: SINK_DEPTH at sink 1)
+    const hl = params.hipsLow > 0 ? params.hipsLow : BALANCE_B_TUNING.devHipsLow;
+    if (hl > 0 && pelvisH < hl * standPelvisH - SINK_DEPTH * sinkA && pelvisVy[0]! < -HIPS_VY) {
+      let kf = 0, n = 0;
+      for (let k = 0; k < 2; k++) if (stance[k] === 1 && contact[k] === 1) { kf += kneeFlexNow(k); n++; }
+      if (n > 0 && kf / n > HIPS_KNEE) { startFail(ctx, 'hipsLow'); return; }
+    }
     if (BALANCE_B_TUNING.edgeFail > 0 && v.disturbed && v.marginNow < -BALANCE_B_TUNING.edgeM) {
       for (let k = 0; k < 2; k++) {
         if (contact[k] === 1 && stance[k] === 1 && ftilt[k]! - hrTh[k]! > BALANCE_B_TUNING.edgeTilt) { startFail(ctx, 'footRoll'); return; }
@@ -1832,6 +1946,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
 
   /** Which foot to move to restore a normal stance, or −1. */
   function abnormalStance(): number {
+    if (splitHold) return -1; // (splitFoot: the split is the commanded stance)
     const fx = hfx(), fz = hfz();
     const dx = footPos[0]! - footPos[3]!, dz = footPos[2]! - footPos[5]!;
     const lat = dx * fz - dz * fx, lon = dx * fx + dz * fz;
@@ -1927,7 +2042,9 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       v.air = !!req.air; v.airY = req.y ?? 0;
       if (!v.disturbed) { v.disturbed = true; v.recoverySteps = 0; v.closeSteps = 0; v.staggerT = 0; }
       v.fixed = !!req.recovery;
+      cmdGo = cmdArm; cmdArm = false;
       beginStep(ctx, req.foot, req.duration, false, !req.recovery);
+      cmdGo = false;
       if (v.air) { swingTarget[1] = v.airY; swingNormal[0] = 0; swingNormal[1] = 1; swingNormal[2] = 0; }
       return;
     }
@@ -1967,7 +2084,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     const setGo = (BALANCE_B_TUNING.closeSet > 0 && v.setT >= BALANCE_B_TUNING.closeSetT)
       || (BALANCE_B_TUNING.closeDeg > 0 && sinceLand >= BALANCE_B_TUNING.closeDegT && v.speed < BALANCE_B_TUNING.closeDegV
         && v.marginNow < BALANCE_B_TUNING.closeDegM && v.marginNow > -0.1 && staggered());
-    if (params.recentre && (v.refHold || offGo || setGo || trDrag) && v.lastFoot >= 0 && sinceLand > closeAfter && v.speed < 0.8 && stance[0] === 1 && stance[1] === 1) {
+    if (params.recentre && !splitHold && (v.refHold || offGo || setGo || trDrag) && v.lastFoot >= 0 && sinceLand > closeAfter && v.speed < 0.8 && stance[0] === 1 && stance[1] === 1) {
       const tr = 1 - v.lastFoot, ld = v.lastFoot;
       (ga[0] = xi[0]!, ga[1] = xi[1]!, ga[2] = 0, clampToRectA(rect[ld]!, ga, v2));
       const dIn = Math.sqrt((xi[0]! - v2[0]!) ** 2 + (xi[1]! - v2[1]!) ** 2);
@@ -1999,7 +2116,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     // creeping at the edge of the real support (a sole resting on a bump or half over an edge): re-place the worse-supported foot
     {
       const T = BALANCE_B_TUNING;
-      if (T.realStep > 0 && realN >= 3 && v.marginReal < T.realStep && v.marginNow > T.realStep + 0.02 && v.speed < 0.15 && sinceLand > 0.3
+      if (T.realStep > 0 && !splitHold && realN >= 3 && v.marginReal < T.realStep && v.marginNow > T.realStep + 0.02 && v.speed < 0.15 && sinceLand > 0.3
         && stance[0] === 1 && stance[1] === 1 && contact[0] === 1 && contact[1] === 1) v.realT += dt;
       else v.realT = 0;
       if (v.realT > T.realT) {
@@ -2045,8 +2162,13 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     }
     if (!v.disturbed) {
       v.legDecay += (1 - v.legDecay) * Math.min(1, dt * 1.5);
+      if (fatig > 0) { fatig = Math.max(0, fatig - FATIGUE_RECOVER * dt); fatK = 1 - (BALANCE_B_TUNING.fatPow === 2 ? fatig * fatig : fatig); }
       const fx = footFwd[0]! + footFwd[2]!, fz = footFwd[1]! + footFwd[3]!;
       if (fx * fx + fz * fz > 0.25 && !params.headingLive) v.heading += wrapPi(Math.atan2(fx, fz) - v.heading) * Math.min(1, dt * 0.8);
+    } else if (BALANCE_B_TUNING.fatTime > 0 && sinkA < 1) {
+      // staggerFatigue also grows with the time spent staggering (fatTime x the per-step amount, per second)
+      const fpStep = params.staggerFatigue > 0 ? params.staggerFatigue : BALANCE_B_TUNING.devFatigue;
+      if (fpStep > 0) { fatig = Math.min(FATIGUE_MAX, fatig + fpStep * BALANCE_B_TUNING.fatTime * (1 - sinkA) * dt); fatK = 1 - (BALANCE_B_TUNING.fatPow === 2 ? fatig * fatig : fatig); }
     }
   }
 
@@ -2298,6 +2420,17 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     return true;
   }
 
+  /** copSplit Gauss-Seidel passes with `a` updated first (points in pa / pb, split wb toward b); returns the split. */
+  function splitPass(a: number, b: number, wb: number, pa: Float64Array, pb: Float64Array): number {
+    for (let it = 0; it < BALANCE_B_TUNING.copSplit; it++) {
+      if (wb < 1 - 1e-3) (ga[0] = (copDes[0]! - wb * pb[0]!) / (1 - wb), ga[1] = (copDes[1]! - wb * pb[1]!) / (1 - wb), ga[2] = COP_MARGIN, clampToRectA(rect[a]!, ga, pa));
+      if (wb > 1e-3) (ga[0] = (copDes[0]! - (1 - wb) * pa[0]!) / wb, ga[1] = (copDes[1]! - (1 - wb) * pa[1]!) / wb, ga[2] = COP_MARGIN, clampToRectA(rect[b]!, ga, pb));
+      const mx = pb[0]! - pa[0]!, mz = pb[1]! - pa[1]!, m2 = mx * mx + mz * mz;
+      if (m2 > 1e-6) wb = Math.min(Math.max(((copDes[0]! - pa[0]!) * mx + (copDes[1]! - pa[1]!) * mz) / m2, 0), 1);
+    }
+    return wb;
+  }
+
   function feedForward(ctx: BehaviourContext): void {
     tq.clear();
     splitOn = false; debug.split[0] = NaN; debug.split[1] = NaN;
@@ -2328,6 +2461,16 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         const lx = v2b[0]! - v2[0]!, lz = v2b[1]! - v2[1]!;
         const l2 = lx * lx + lz * lz;
         wb = l2 > 1e-6 ? Math.min(Math.max(((copDes[0]! - v2[0]!) * lx + (copDes[1]! - v2[1]!) * lz) / l2, 0), 1) : 0.5;
+        if (BALANCE_B_TUNING.devSym > 0 && BALANCE_B_TUNING.copSplit > 0) {
+          // (mirror-symmetric: the Gauss-Seidel pass below updates the left foot's point first; here both orders are run and averaged)
+          const w0 = wb, ax = v2[0]!, az = v2[1]!, bx = v2b[0]!, bz = v2b[1]!;
+          wb = splitPass(a, b, w0, v2, v2b);
+          const p0 = v2[0]!, p1 = v2[1]!, q0 = v2b[0]!, q1 = v2b[1]!;
+          v2[0] = bx; v2[1] = bz; v2b[0] = ax; v2b[1] = az;
+          const wr = 1 - splitPass(b, a, 1 - w0, v2, v2b);
+          const r0 = v2[0]!, r1 = v2[1]!; v2[0] = 0.5 * (p0 + v2b[0]!); v2[1] = 0.5 * (p1 + v2b[1]!); v2b[0] = 0.5 * (q0 + r0); v2b[1] = 0.5 * (q1 + r1);
+          wb = 0.5 * (wb + wr);
+        } else
         for (let it = 0; it < BALANCE_B_TUNING.copSplit; it++) {
           // each foot's point given the other's and the split, then the split given both points
           if (wb < 1 - 1e-3) (ga[0] = (copDes[0]! - wb * v2b[0]!) / (1 - wb), ga[1] = (copDes[1]! - wb * v2b[1]!) / (1 - wb), ga[2] = COP_MARGIN, clampToRectA(rect[a]!, ga, v2));
@@ -2416,7 +2559,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       if (m > 0) (tq.arg[0] = footPos[3 * k]!, tq.arg[1] = footPos[3 * k + 1]!, tq.arg[2] = footPos[3 * k + 2]!, tq.arg[3] = m * swingAcc[0]!, tq.arg[4] = m * swingAcc[1]!, tq.arg[5] = m * swingAcc[2]!, tq.addForceArg(kin, swingChain[k]!, 1));
     }
     // limits: a fraction of each joint's peak torque (strength and the layers below included)
-    const torque = params.legStrength * (0.4 + 0.6 * v.weakness) * v.legDecay;
+    const torque = params.legStrength * (0.4 + 0.6 * v.weakness) * v.legDecay * (fatig > 0 && (BALANCE_B_TUNING.fatMode & 1) !== 0 ? fatK : 1);
     let sum = 0;
     for (let j = 0; j < J; j++) {
       const ts = Math.max(0, ctx.below.torqueScale[j]!);
@@ -2780,7 +2923,9 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     const L = ik[k]!;
     L.solve(pel, 0, Qx, 0, solePt, 0, footQ, 0, kneeDir, 0, pose);
     const T = BALANCE_B_TUNING;
-    if (!(T.heelRise > 0) || stance[k] !== 1 || contact[k] !== 1) return;
+    // (splitFoot: the commanded foot's heel is held up at cmdToe while the split is held, then comes down at hrRate)
+    const cmdK = k === cmdFoot;
+    if (!(T.heelRise > 0 || cmdK) || stance[k] !== 1 || contact[k] !== 1) return;
     // foot forward axis in the sole plane
     const dn = fwd[0]! * nrm[0]! + fwd[1]! * nrm[1]! + fwd[2]! * nrm[2]!;
     let fx = fwd[0]! - nrm[0]! * dn, fy = fwd[1]! - nrm[1]! * dn, fz = fwd[2]! - nrm[2]! * dn;
@@ -2788,12 +2933,12 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     fx /= fl; fy /= fl; fz /= fl;
     const sx = L.knee[0]! - L.ankle[0]!, sy = L.knee[1]! - L.ankle[1]!, sz = L.knee[2]! - L.ankle[2]!;
     const dorsi = Math.atan2(sx * fx + sy * fy + sz * fz, sx * nrm[0]! + sy * nrm[1]! + sz * nrm[2]!);
-    const want = (T.hrModes & (1 << v.mode)) !== 0 ? Math.max(0, dorsi - (T.hrStop - T.hrMargin) * Math.PI / 180) : 0;
+    const want = cmdK && splitHold && cmdLanded ? cmdToe : T.heelRise > 0 && (T.hrModes & (1 << v.mode)) !== 0 ? Math.max(0, dorsi - (T.hrStop - T.hrMargin) * Math.PI / 180) : 0;
     debug.heel[2 + k] = dorsi;
     const prev = hrTh[k]!, lim = T.hrRate * dt;
     const th = Math.min(Math.max(want, prev - lim), prev + lim);
     hrTh[k] = th; hrW[k] = dt > 0 ? (th - prev) / dt : 0; debug.heel[k] = th;
-    if (th < 1e-4) return;
+    if (th < 1e-4) { if (cmdK && !splitHold) cmdFoot = -1; return; }
     const c = Math.cos(th), sn = Math.sin(th), h = footHZ;
     // pivot at the toe edge; heel up: normal tilts forward, forward axis tilts down
     const px = solePt[0]! + fx * h, py = solePt[1]! + fy * h, pz = solePt[2]! + fz * h;
@@ -2933,6 +3078,17 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         fwd[0] = fx; fwd[1] = pitch; fwd[2] = fz;
         footRotation(nrm, 0, fwd, 0, mat, footQ, 0);
         kneeDir[0] = fx; kneeDir[1] = 0; kneeDir[2] = fz;
+        if (splitHold && k === cmdFoot && cmdToe > 0 && v.voluntary) {
+          // splitFoot: toe-down into the landing about the toe edge (the toe lands where the flat sole's toe would)
+          const e = cmdToe * smooth01((sb - 0.3) / 0.5);
+          if (e > 1e-4) {
+            const hs = Math.sin(e / 2), hc = Math.cos(e / 2), ax = Math.cos(yaw) * hs, az = -Math.sin(yaw) * hs;
+            const qx = footQ[0]!, qy = footQ[1]!, qz = footQ[2]!, qw = footQ[3]!;
+            footQ[0] = hc * qx + ax * qw - az * qy; footQ[1] = hc * qy + az * qx - ax * qz; footQ[2] = hc * qz + az * qw + ax * qy; footQ[3] = hc * qw - (ax * qx + az * qz);
+            const c1 = 1 - Math.cos(e);
+            swingCmd[0] = swingCmd[0]! + fx * footHZ * c1; swingCmd[1] = swingCmd[1]! + footHZ * Math.sin(e); swingCmd[2] = swingCmd[2]! + fz * footHZ * c1;
+          }
+        }
         // The swing height is meant for the LOWEST point of the sole. When the knee is bent more than the ankle can
         // dorsiflex (25 deg: lifting the foot, the pelvis lowered for reach, backward steps) the foot cannot stay flat
         // and pitches toe-down about its limit: the toe then hangs below the sole centre and strikes the ground early.
@@ -3062,7 +3218,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         out.tone[hip] = hipT; out.tone[knee] = tone * T.swingKnee * (1 + (T.liftKnee - 1) * lift); out.tone[ankle] = tone * T.swingAnkle;
         out.dampingRatio[hip] = z; out.dampingRatio[knee] = z; out.dampingRatio[ankle] = 1;
       } else {
-        const tone = Math.min(Math.max(params.legStiffness * sc * v.legDecay, 0), TONE_MAX);
+        const tone = Math.min(Math.max(params.legStiffness * sc * v.legDecay * (fatig > 0 && (T.fatMode & 1) !== 0 ? fatK : 1), 0), TONE_MAX);
         let at = tone * T.ankleTone;
         if (T.lowAnkle < 1 && contact[k] === 1 && stance[k] === 1 && quietStand()) at *= T.lowAnkle + (1 - T.lowAnkle) * smooth01(load[k]! / T.lowLoad);
         if (T.ankleSoft < 1 && contact[k] === 1 && fitLocal[k] === 1 && load[k]! > 0.3 && footArea[k]! > 0 && footArea[k]! < T.softArea) at *= T.ankleSoft;
@@ -3073,7 +3229,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         out.dampingRatio[ankle] = 1 + (T.stanceZetaAnkle - 1) * pl;
       }
       out.toneWeight[hip] = 1; out.toneWeight[knee] = 1; out.toneWeight[ankle] = 1;
-      out.torqueScale[hip] = torque; out.torqueScale[knee] = torque; out.torqueScale[ankle] = torque;
+      const tf = fatig > 0 && (T.fatMode & 4) !== 0 && !swingNow ? torque * fatK : torque;
+      out.torqueScale[hip] = tf; out.torqueScale[knee] = tf; out.torqueScale[ankle] = tf;
     }
     const tt = Math.min(Math.max(params.trunkStiffness * (0.4 + 0.6 * v.weakness) * (0.7 + 0.3 * v.legDecay), 0), TONE_MAX);
     out.tone[lumbar] = tt; out.tone[thoracic] = tt;
@@ -3130,7 +3287,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     debug.recoverySteps = v.recoverySteps;
     debug.totalSteps = v.totalSteps;
     debug.desperation = v.desperation;
-    debug.legDecay = v.legDecay;
+    debug.legDecay = v.legDecay; debug.fatigue = fatig; debug.favour = favL - favR;
     debug.disturbed = v.disturbed;
     debug.closing = v.closing;
     debug.failReason = failReason;
@@ -3145,8 +3302,14 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     requestStep(r) {
       if (v.mode !== MODE_STAND || v.mode as number === MODE_FAIL) return false;
       req.foot = r.foot; req.x = r.x; req.z = r.z; req.duration = r.duration; req.height = r.height; req.hold = r.hold; req.noShift = r.noShift; req.air = !!r.air; req.y = r.y ?? 0; req.recovery = !!r.recovery;
-      reqPending = true;
+      reqPending = true; cmdArm = false;
       return true;
+    },
+    commandStep(r) {
+      return commandSplit(r.foot, r.forward, r.lateral ?? 0, typeof r.toes === 'number' ? r.toes : 0.5, r.duration ?? 0.5);
+    },
+    releaseSplit() {
+      splitHold = false;
     },
     onStart(ctx) {
       readState(ctx);
@@ -3159,7 +3322,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       v.mode = MODE_STAND;
       // warmStart: a foot in the air at the start counts as knocked off (replanted on the first frame)
       warmA = params.warmStart;
-      warmFirst = false; hdT = NaN;
+      warmFirst = false; hdT = NaN; fatig = 0; fatK = 1;
       if (warmA) for (let k = 0; k < 2; k++) if (touching[k] === 0) { touchOff[k] = 2; warmFirst = true; }
       noiseX = new SmoothNoise(ctx.rng.fork(1), 0.25, params.swayAmplitude);
       noiseZ = new SmoothNoise(ctx.rng.fork(2), 0.2, params.swayAmplitude * 1.3);
@@ -3200,6 +3363,13 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       if (favL !== params.favourLeft || favR !== params.favourRight) {
         const st = FAVOUR_RATE * ctx.dt;
         favL += Math.max(-st, Math.min(st, params.favourLeft - favL)); favR += Math.max(-st, Math.min(st, params.favourRight - favR));
+      }
+      // splitFoot params: a new split command (or a changed one) is stepped when standing; 0 releases
+      if (params.splitFoot !== spSeen || (spSeen > 0 && (params.splitForward !== spF || params.splitLateral !== spL || params.splitToes !== spT))) {
+        if (params.splitFoot === 0) { splitHold = false; spSeen = 0; }
+        else if (commandSplit(params.splitFoot - 1, params.splitForward, params.splitLateral, params.splitToes, params.splitDuration)) {
+          spSeen = params.splitFoot; spF = params.splitForward; spL = params.splitLateral; spT = params.splitToes;
+        }
       }
       countAir();
       for (let k = 0; k < 2; k++) if (contact[k] === 1) stRamp[k] = Math.min(1, stRamp[k]! + ctx.dt / BALANCE_B_TUNING.stanceRamp);

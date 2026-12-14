@@ -253,6 +253,22 @@ describe('lifecycle', () => {
     expect(stack.layers.length).toBe(0);
   });
 
+  it('ctx.layerBelow: true only for a running layer of that id blended below this one', () => {
+    const stack = createBehaviourStack(rig, createRng(1));
+    const seen: Record<string, boolean[]> = { low: [], high: [] };
+    const asker = (id: string) => defineBehaviour({ id, doc: '', params: {}, create: () => ({ update(ctx) { seen[id]!.push(!!ctx.layerBelow?.('loco')); return 'running'; } }) });
+    const loco = probe('loco');
+    stack.start(asker('low'), {}, { priority: 0 });
+    const h = stack.start(loco.def, {}, { priority: 5 });
+    stack.start(asker('high'), {}, { priority: 10 });
+    run(stack, 1);
+    expect(seen.low!.at(-1)).toBe(false);
+    expect(seen.high!.at(-1)).toBe(true);
+    h.stop(0.5);
+    run(stack, 1);
+    expect(seen.high!.at(-1)).toBe(false); // fading out: no longer counts
+  });
+
   it('reset removes everything immediately, calls onStop once for started layers only', () => {
     const stack = createBehaviourStack(rig, createRng(1));
     const a = probe('a'), b = probe('b');

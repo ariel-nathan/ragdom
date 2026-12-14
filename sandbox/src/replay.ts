@@ -12,6 +12,7 @@ import type { FootEvent } from './footMarkers';
 import { Timeline, TrackChart, describeEvent } from './timeline';
 import type { View, ViewBody } from './view';
 import { WoundMarkers } from './woundMarkers';
+import { skinLayerOf } from './skin/index';
 import { hasWoundMarks, recConditions, woundEventsOf, woundStateAt } from './recordedWounds';
 import { bindWoundsCheckbox, setWoundsShown, woundsShown } from './woundsPref';
 
@@ -177,7 +178,7 @@ class Session {
     sel.value = preferred ?? '';
     this.markers = new FootMarkers(view.scene);
     this.footEvents = footEventsOf(rec);
-    this.wounds = new WoundMarkers(view.scene);
+    this.wounds = new WoundMarkers(view.scene, skinLayerOf(view));
     this.hasWounds = hasWoundMarks(rec);
     this.woundEvents = this.hasWounds ? woundEventsOf(rec) : [];
     el('rp-cond-row').hidden = !this.hasWounds;

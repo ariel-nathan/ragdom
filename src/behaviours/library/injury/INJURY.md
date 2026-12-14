@@ -89,6 +89,71 @@ knee, shin, foot. Kinds: bullet, blunt, blade, blast (`KIND_SPECS`: reference im
 stun factor, penetrating, reaction scale). Per-zone bleed, clotting, pain, stun, lethal and knockout thresholds and
 limb impairment: `ZONE_SPECS` in `zones.ts`.
 
+## Per-joint capability and damage type
+
+Every wound has a `damageType`: `muscle`, `nerve` (nerve / tendon), `bone` or `pain` (a blunt bruise). Seeded by
+default (`InjuryModel.damageTypeOf`, config `seed`):
+- blunt: `pain`; at severity ≥ 0.8 on a long bone, `bone` with chance 0.5;
+- a penetrating hit into the knee joint: `bone` (the joint itself);
+- a penetrating hit on a long bone (upper arm, forearm, thigh, shin) at severity ≥ 0.9: `bone` with chance 0.5;
+- a blade on the forearm, hand or foot at severity ≥ 0.5: `nerve` with chance 0.5;
+- otherwise `muscle`.
+Force it with `applyHit({ ..., damageType })`.
+
+Per joint (`injury.jointCapabilities`, `model.joint`, `JOINT_SLOTS`: shoulder, elbow, wrist left then right; hip,
+knee, ankle left then right). Each zone names the joint its muscles move, the next one, and its bone's ends
+(`ZONE_JOINTS`). A forearm wound moves the wrist only, a shin wound the ankle, a knee wound the knee, a thigh wound
+the knee (and a little the hip):
+- muscle / pain: that joint loses the wound's impairment (zone impair × severity), the next joint 0.4 of it;
+- nerve: that joint is lost (2 × impairment) and loose;
+- bone: the joints at both ends of the bone lose 2.5 × severity and are loose.
+`model.jointLoose` is the structural part (nerve / bone). Events: `jointImpaired {joint, capability, loose, woundId,
+damageType}` per joint that dropped, after `limbImpaired`.
+
+The per-limb capability (`state.limb`, `limbImpaired`) stays as the standing summary: the original rule (1 − Σ zone
+impair × severity), lowered further only by a broken long bone (no load through it: a broken shin → leg 0 → legGone).
+Hand choice, leg favour, legGone and the walking controller read it.
+
+Who reads the joints:
+- the condition layer: a joint with a structural loss is loose (tone and torque × (1 − loose)): a forearm slash
+  hangs the wrist, shoulder and elbow keep working. In a leg only the ankle, and only while standing (option
+  `looseLegs`, default true): a broken shin's foot flops and the leg gives under load (the knee follows passively).
+  Measured (seeds 1-4, 1 N·s poke on the foot during legGone's stagger, largest excursion in 1/3 s): ankle 1.0° →
+  20-26°, knee 1.6° → 52°; a thigh muscle wound unchanged. A loose knee or hip while standing folds under the body
+  and is then extended by the fall (phase 3 woundedDir 56 → 40/60: head impacts, knee extension past the hand-over
+  angle), so they keep the limb-wide scale. Once any bodyFall layer runs (the director's or a host's) the gate closes,
+  eased over 0.1 s: scales multiply, and a zero here would take away bodyFall's hold on the joint;
+- the fall: the fall layer's handle offers `setJointCapability(joint, cap)` (falls 8474164): the director passes the
+  limb its standing summary in `capLegL/R`, `capArmL/R` and each joint its own value (hip partly intact, knee 0; the
+  fall takes min(limb, joint)), live in steps of 0.02. A fall layer without it gets the limb's weakest joint instead
+  (min of the standing summary and its three joints), so a knee shot through is never driven by the fall.
+
+Host example (display: per-joint markers, the damage type on a wound label):
+
+```ts
+import { InjuryDirector, JOINT_SLOTS, JOINT_SLOT_RIG } from './src/behaviours/library/injury/index.js';
+
+const injury = new InjuryDirector(character, { onEvent: (e) => {
+  if (e.type === 'jointImpaired') log(`${e.joint} ${Math.round(100 * e.capability)}% (${e.damageType}${e.loose > 0 ? ', loose' : ''})`);
+} });
+// every frame, after injury.update():
+const caps = injury.jointCapabilities;             // Float64Array(12), JOINT_SLOTS order, 0 (lost) .. 1 (full)
+const loose = injury.model.jointLoose;             // structural part 0..1 (nerve / bone)
+for (let s = 0; s < JOINT_SLOTS.length; s++) {
+  if (caps[s] === 1) continue;
+  for (const name of JOINT_SLOT_RIG[s]) drawJointMarker(character.rig.jointIndex(name), caps[s], loose[s] > 0);
+}
+for (const w of injury.wounds) label(w, `${w.zone} · ${w.damageType} · ${w.bleedClass}`);
+```
+
+## Walking (locomotion)
+
+`new InjuryDirector(character, { locomotion: controller })` or `injury.setLocomotion(controller)`: any object with
+`setCondition({ strength, favourLeft, favourRight })` (locomotion's CharacterController). Called once per step with
+the model's strength and the same leg favour the director gives the balance (one reused object, no allocation). The
+controller slows with strength, stops below its stopStrength and hands to bodyBalanceB, where the sink and the
+descent follow; the favour gives a limp.
+
 ## Events
 
 Each has `type` and `time` (model seconds). The model clock starts at `timeOrigin` (default 0) when the director is
@@ -209,6 +274,18 @@ Limp: director options `legFavour` (true), `favourMax` 0.6, `favourGain` 1.5 →
 at 0.5 / s, so it comes in over ~1 s). Condition (`conditionParams`, layer `injuryCondition`):
 `buckleTau` 0.3 s, `buckleDepth` 0.95, `trunkTau` 0.15 s, `neckTau` 0.4 s.
 
+Balance give-ups for a wounded character (bodyBalanceB, director option `woundedBalance` true): while any wound is
+open the director sets `staggerFatigue` (`woundedStaggerFatigue` 0.15: leg strength lost per recovery step, so a long
+stagger ends: it steadies or the legs give) and `hipsLow` (`woundedHipsLow` 0.8: once the knees buckle and the pelvis
+drops below 0.8 of its standing height it stops stepping on from a squat: balanceLost reason hipsLow, then the fall).
+`woundedFatigue` 'scaled' (default: fatigue × min(2, 0.5 + pain + 2 × blood loss): gentler for a light wound, up to 0.3
+per step when badly hurt) or 'fixed'. Measured on the full phase 4 report: off 840/960, fixed 841, scaled 842 (both
+raise the thigh-25 load-share cases by 5 runs and cost 3 on the reach precision of thigh-back / thigh-right-25). A healthy character's
+values are the host's: nothing is set before the first wound, and once healed (no wounds) the director sets
+`healthyStaggerFatigue` / `healthyHipsLow` (default 0 / 0, the balance's defaults) and stops touching them. A
+restarted balance layer (e.g. the walking controller handing back) gets them again. The step budget
+(`maxRecoverySteps`, `maxRecoveryTime`) stays the host's.
+
 ## Layers
 
 | layer | priority | does |
@@ -223,7 +300,8 @@ at 0.5 / s, so it comes in over ~1 s). Condition (`conditionParams`, layer `inju
 
 - weakening: bodyBalanceB `sink` ramps with blood loss to 0.5 at the sinking threshold (a half-squat with balance still
   active). A balance without `sink` gets `kneeBend` instead.
-- sinking: `sink` → 1; 0.5 s after it has had time to get there (the balance applies it at ≤ 0.5 / s) the director
+- sinking: `sink` → 1; 0.5 s after it has had time to get there (the balance applies it at ≤ 1/3 per s since balance
+  5c2ad60, so sink 1 takes 3 s from 0; the director keeps a copy of the rate until the balance exports it) the director
   calls `startDescent(character, { strength, consciousness, capArmL, capArmR, capLegL, capLegR })`.
 - `balanceLost` at any stage: `startFall(character, { strength, consciousness, capArmL, capArmR, capLegL, capLegR })`.
 - unconscious or dead while still up: `startFall` with consciousness 0 (fully passive: a knocked-out neck stays loose).
@@ -238,6 +316,9 @@ at 0.5 / s, so it comes in over ~1 s). Condition (`conditionParams`, layer `inju
   leg weakening, `staggerFatigue`, when the host turns it on); the director only times it, so the two compose: if the
   balance gives out first, `balanceLost` → `startFall` as always and the legGone event is `cancelled`. It is also
   cancelled if the leg comes back above the cap (a bruise fading), or the body goes down another way first.
+- Descents go down over the good leg: `startDescent(..., { descendSide })` with the other leg's side for a legGone
+  descent, and for a bleed-out descent the clearly stronger leg's side (capability difference ≥ 0.1), else 'none'.
+  `injury.descentSide` reads the last one.
 - From then on strength, consciousness and the four caps are passed on live, in steps of 0.02, by calling `startFall`
   again with the full set (idempotent on a running fall layer: it passes them on and cuts any remaining fade-in);
   `injury.fall` is the handle. The hand leaves the wound (a `hand` released event).
