@@ -23,6 +23,11 @@ export interface FallAnalysis {
   readonly headImpulse: number;
   readonly headPeakForce: number;
   readonly headContact: boolean;
+  /** Information: max over 0.5 s windows of the minimum head contact force (N): a stall on the head. */
+  readonly headSustainedN: number;
+  /** Information: peak pelvis / head speed after the hand-over (m/s, from the recorded poses). */
+  readonly pelvisPeakSpeed: number;
+  readonly headPeakSpeed: number;
   /** Max trunk (spine) contact approach speed (m/s). */
   readonly trunkImpactSpeed: number;
   /** First time (s, from t0) each group took >= FALL.loadN, or touched (head/trunk: any contact). Infinity = never. */
@@ -131,6 +136,29 @@ export function analyseFall(rec: Recording, heightAt: (x: number, z: number) => 
       if (sum * dt > imp) imp = sum * dt;
     }
   }
+  // information: the head carrying load for long (a stall on the head and shoulders): max over 0.5 s windows of the
+  // window's minimum head force
+  let headSustained = 0;
+  if (headF) {
+    const W5 = Math.max(1, Math.round(0.5 / dt));
+    for (let i = i0; i + W5 <= N; i++) {
+      let m = Infinity;
+      for (let k = i; k < i + W5; k++) if (headF[k]! < m) m = headF[k]!;
+      if (m > headSustained) headSustained = m;
+    }
+  }
+  // information: peak pelvis and head speeds after the hand-over (the injury director's descent limits: 1.2 / 1.8 m/s)
+  const peakSpeed = (name: string): number => {
+    const B = rec.bodies.length, k = rec.bodies.findIndex((b) => b.role === 'character' && b.name.endsWith('.' + name));
+    if (k < 0) return Number.NaN;
+    let m = 0;
+    for (let i = Math.max(1, i0); i < N; i++) {
+      const o = (i * B + k) * 7, q = ((i - 1) * B + k) * 7;
+      const v = Math.hypot(rec.poses[o]! - rec.poses[q]!, rec.poses[o + 1]! - rec.poses[q + 1]!, rec.poses[o + 2]! - rec.poses[q + 2]!) / dt;
+      if (v > m) m = v;
+    }
+    return m;
+  };
   let spdAt = Number.NaN;
   if (iHead >= 0 && headSpd) spdAt = maxIn(headSpd, Math.max(i0, iHead - 3), iHead + 1);
   const firstProt = Math.min(rel(iHand), rel(iKnee), rel(iPelvis));
@@ -167,6 +195,9 @@ export function analyseFall(rec: Recording, heightAt: (x: number, z: number) => 
     headImpulse: fell ? imp : Number.NaN,
     headPeakForce: fell ? Math.max(0, maxIn(headF, i0, N)) : Number.NaN,
     headContact: iHead >= 0,
+    headSustainedN: fell ? headSustained : Number.NaN,
+    pelvisPeakSpeed: fell ? peakSpeed('pelvis') : Number.NaN,
+    headPeakSpeed: fell ? peakSpeed('head') : Number.NaN,
     trunkImpactSpeed: fell ? Math.max(0, maxIn(extra(rec, 'trunkImpact'), i0, N)) : Number.NaN,
     firstHand: rel(iHand), firstKnee: rel(iKnee), firstPelvis: rel(iPelvis), firstHead: rel(iHead), firstTrunk: rel(iTrunk),
     protectedFirst: firstProt < firstBad,
