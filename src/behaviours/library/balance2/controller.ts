@@ -302,7 +302,8 @@ export const BALANCE_B_TUNING = {
   edgeFail: 1, edgeM: 0.3, edgeTilt: 0.2,
   // rollLand > 0: the foot that has just landed (within rollLand s) and is settling flat (tilt falling) is not a rolling edge: a foot set down
   // tilted (deep sink: the swing foot hangs pitched) would otherwise end the stance at its touchdown; 0 = off
-  rollLand: 0,
+  // (default 0.15: phase 4 930 -> 931 (p4-walk-bleed-thigh seed 5), decide passes / recovered unchanged)
+  rollLand: 0.15,
   // rollFail: in single support, give up (reason footRoll) when the capture point is more than rollM m outside the support and the only
   // supporting foot is starting to roll (tilt above rollTilt rad and rising faster than rollRate rad/s): a hard backward push pitches
   // the body over the heel and kicks that foot up before the edge test (edgeTilt) sees it; 0 = off (on: push 100 68 -> 78/80, recoveries identical)
