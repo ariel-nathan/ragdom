@@ -57,11 +57,18 @@ function freezeDef(pose: Float32Array, tone: number): BehaviourDef {
   };
 }
 
+/** Fall params from the P3_FALL environment variable (JSON), for tuning sweeps under Node; {} elsewhere. */
+function tuningOverrides(): object {
+  const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.P3_FALL;
+  return env ? JSON.parse(env) as object : {};
+}
+
 /** Take over in `mode` now (the balance layer, if any, is stopped first). Exported for the sandbox and tests. */
 export function takeOver(c: Character, mode: FallMode, direct: boolean): void {
   if (mode === 'today') return;
   if (mode === 'protective') {
-    startFall(c, direct ? { start: 'direct' } : {});
+    // P3_FALL='{"yieldTone":1}' overrides fall params for tuning sweeps (workers inherit the environment)
+    startFall(c, { ...(direct ? { start: 'direct' as const } : {}), ...tuningOverrides() });
     return;
   }
   const pose = new Float32Array(c.control.pose);
@@ -153,8 +160,9 @@ export function fallSpecs(): Spec[] {
   // trips: the feet are swept, the trunk keeps going
   out.push({ family: 'trip', variant: 'forward', description: 'Trip: both feet swept backward (30 N·s each) while the chest gets 60 N·s forward.', pushes: [
     { part: 'foot_l', impulse: [0, 0, -30] }, { part: 'foot_r', impulse: [0, 0, -30] }, { part: 'spine_upper', impulse: [0, 0, 60] }] });
-  out.push({ family: 'trip', variant: 'slip', description: 'Slip: both feet shoot forward (35 N·s each) with 30 N·s backward on the chest.', pushes: [
-    { part: 'foot_l', impulse: [0, 0, 35] }, { part: 'foot_r', impulse: [0, 0, 35] }, { part: 'spine_upper', impulse: [0, 0, -30] }] });
+  out.push({ family: 'trip', variant: 'slip', direct: true, description: 'Slip (footing lost, fall started directly): both legs shoot forward (shin 20 N·s + foot 8 N·s each) with 50 N·s backward on the chest.', pushes: [
+    { part: 'shin_l', impulse: [0, 0, 20] }, { part: 'shin_r', impulse: [0, 0, 20] }, { part: 'foot_l', impulse: [0, 0, 8] }, { part: 'foot_r', impulse: [0, 0, 8] },
+    { part: 'spine_upper', impulse: [0, 0, -50] }] });
   out.push({ family: 'trip', variant: 'sweep', description: 'Side sweep: both feet swept toward the left (30 N·s each), 40 N·s toward the right on the chest.', pushes: [
     { part: 'foot_l', impulse: [30, 0, 0] }, { part: 'foot_r', impulse: [30, 0, 0] }, { part: 'spine_upper', impulse: [-40, 0, 0] }] });
   // terrain

@@ -16,9 +16,14 @@ export const FALL = {
   /** Contact load (N) that counts as "took load" for hands/forearms, knees/thighs and pelvis. About 2/3 of a hand-arm's weight
    * (≈ 0.6 kg + 1.2 kg forearm, × g ≈ 18 N) is noise from a limb merely resting; 50 N is a real brace. */
   loadN: 50,
+  /** COM height (m above the ground under it) the body must drop below after the hand-over to count as a fall: standing is
+   * ≈ 0.97, crouched ≈ 0.75, every lying or all-fours end posture in the recordings is below 0.47. */
+  fellComHeight: 0.55,
   /** Window (s) over which the head impact impulse is integrated after any instant: the contact phase of a head strike in the
    * recordings lasts 1-3 frames; 0.1 s also captures a second bounce. A resting head adds ≈ 30 N × 0.1 s = 3 N·s. */
   impulseWindow: 0.1,
+  /** A head contact that starts after this long without one is a new impact (s). */
+  impulseGap: 0.1,
   /** Head contact force (N) not counted in the impulse: about twice the head+neck weight (5.2 kg × g ≈ 51 N), so a head that
    * merely rests on the ground, or carries part of the neck's load while lying, adds nothing. */
   headRestN: 100,

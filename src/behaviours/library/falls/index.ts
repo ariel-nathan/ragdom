@@ -54,6 +54,6 @@ export function startFall(character: Character, params: Partial<FallParams> = {}
 }
 
 export { FALL_PARAMS } from './params.js';
-export { BodyFall, createBodyFall, FALL_CLASSES, PHASE_IMPACT, PHASE_PROTECT, PHASE_REST, PHASE_ROLL, PHASE_SETTLE, type FallClass, type FallDebug, type FallParams } from './fall.js';
+export { BodyFall, createBodyFall, measurePose, FALL_CLASSES, PHASE_IMPACT, PHASE_PROTECT, PHASE_REST, PHASE_ROLL, PHASE_SETTLE, type FallClass, type FallDebug, type FallParams } from './fall.js';
 export { describeRest, type RestDescription } from './rest.js';
 export * as fallPoses from './poses.js';

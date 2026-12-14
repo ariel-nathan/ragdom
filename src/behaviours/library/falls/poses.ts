@@ -29,21 +29,21 @@ const SYM = (spec: Record<string, Dofs3>): FallPoseSpec => {
 /** Falling forward: brace on the hands ahead, elbows bent, wrists extended, head back, knees down. */
 export const FORWARD: FallPoseSpec = SYM({
   lumbar: [10], thoracic: [5], neck: [-25], head: [-20],
-  clavicle_: [0, 10], shoulder_: [75, 15, 0], elbow_: [25], wrist_: [-45],
+  clavicle_: [0, 10], shoulder_: [75, 15, 0], elbow_: [25], wrist_: [0],
   hip_: [35], knee_: [55], ankle_: [-10],
 });
 
 /** Falling backward: chin tucked, back rounded, sit down into it, arms back and out with bent elbows. */
 export const BACKWARD: FallPoseSpec = SYM({
   lumbar: [25], thoracic: [25], neck: [35], head: [25],
-  shoulder_: [-35, 45, 0], elbow_: [30], wrist_: [-30],
+  shoulder_: [-35, 45, 0], elbow_: [30], wrist_: [0],
   hip_: [80], knee_: [90], ankle_: [10],
 });
 
 /** Falling toward the character's LEFT: left (lower) arm braces out, right (upper) arm guards the head, head bent away. */
 export const SIDE_LEFT: FallPoseSpec = {
   lumbar: [15, -10], thoracic: [10, -10], neck: [15, -20], head: [10, -15],
-  clavicle_l: [0, 0], shoulder_l: [25, 70, 0], elbow_l: [25], wrist_l: [-30],
+  clavicle_l: [0, 0], shoulder_l: [25, 70, 0], elbow_l: [25], wrist_l: [0],
   clavicle_r: [10, 15], shoulder_r: [100, -5, 40], elbow_r: [110], wrist_r: [0],
   hip_l: [45, 10], knee_l: [60], hip_r: [50], knee_r: [70],
 };

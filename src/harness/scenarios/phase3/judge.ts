@@ -94,7 +94,14 @@ export function analyseFall(rec: Recording, heightAt: (x: number, z: number) => 
   const dt = rec.dt;
   const ev = rec.events.find((e) => e.type === 'fallStart');
   const s0 = ev ? ev.step : -1;
-  const fell = s0 >= 0;
+  // a fall: the hand-over marker, and the COM then drops below FALL.fellComHeight above the ground under it (a direct start
+  // whose body stays standing, e.g. a collapse in rigid or today mode, is not a fall)
+  let minCom = Infinity;
+  if (s0 >= 0) {
+    const ch = rec.tracks.comHeight;
+    for (let i = s0; i < N; i++) if (ch[i]! < minCom) minCom = ch[i]!;
+  }
+  const fell = s0 >= 0 && minCom < FALL.fellComHeight;
   const i0 = fell ? s0 : N;
   const headF = extra(rec, 'headForce');
   const headImp = extra(rec, 'headImpact');
@@ -106,14 +113,22 @@ export function analyseFall(rec: Recording, heightAt: (x: number, z: number) => 
   const iKnee = firstAt(extra(rec, 'kneeForce'), i0, N, FALL.loadN);
   const iPelvis = firstAt(extra(rec, 'pelvisForce'), i0, N, FALL.loadN);
   const rel = (i: number): number => (i < 0 ? Infinity : (i - i0) * dt);
-  // head impulse: max over windows of sum(F) dt
+  // head impact impulse: for every head-contact onset (contact after >= impulseGap without one), the impulse of the force above
+  // headRestN in the impulseWindow that starts there; the max over onsets. A head that stays loaded (lying head-down on
+  // stairs) is not an impact: only the first impulseWindow after landing counts.
   const W = Math.max(1, Math.round(FALL.impulseWindow / dt));
-  let imp = 0, run = 0;
+  const G = Math.max(1, Math.round(FALL.impulseGap / dt));
+  let imp = 0;
   if (headF) {
+    let last = -Infinity;
     for (let i = i0; i < N; i++) {
-      run += Math.max(0, headF[i]! - FALL.headRestN);
-      if (i - W >= i0) run -= Math.max(0, headF[i - W]! - FALL.headRestN);
-      if (run * dt > imp) imp = run * dt;
+      if (headF[i]! <= 0) continue;
+      const onset = i - last > G;
+      last = i;
+      if (!onset) continue;
+      let sum = 0;
+      for (let k = i; k < Math.min(N, i + W); k++) sum += Math.max(0, headF[k]! - FALL.headRestN);
+      if (sum * dt > imp) imp = sum * dt;
     }
   }
   let spdAt = Number.NaN;

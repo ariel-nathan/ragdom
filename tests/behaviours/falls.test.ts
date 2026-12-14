@@ -1,0 +1,74 @@
+import { describe, expect, it } from 'vitest';
+import { createBehaviourStack, createRng, describeBehaviour, type ControlFrame } from '../../src/behaviours/index.js';
+import { LIBRARY, bodyFall, measurePose, FALL_PARAMS } from '../../src/behaviours/library/index.js';
+import type { SensorFrame } from '../../src/sensors/types.js';
+import { buildRig, DT, neutralSensors, noWorld } from './fixtures.js';
+
+const rig = buildRig();
+const J = (n: string): number => rig.jointNames.indexOf(n);
+
+interface Run { frame: ControlFrame; events: { type: string; data?: Readonly<Record<string, unknown>> }[] }
+
+function run(n: number, params: Record<string, unknown> = {}, edit?: (s: SensorFrame, k: number) => void): Run {
+  const stack = createBehaviourStack(rig, createRng(3));
+  stack.start(bodyFall, params as never);
+  const s = neutralSensors(rig) as SensorFrame & { partForce: Float32Array };
+  (s as { partForce?: Float32Array }).partForce = new Float32Array(rig.partCount);
+  let frame!: ControlFrame;
+  const events: Run['events'] = [];
+  for (let k = 0; k < n; k++) {
+    edit?.(s, k);
+    frame = stack.update(s, noWorld, k * DT, DT);
+    for (const e of stack.events) events.push({ type: e.type, data: e.data as Readonly<Record<string, unknown>> | undefined });
+  }
+  return { frame, events };
+}
+
+describe('bodyFall', () => {
+  it("is in LIBRARY as 'bodyFall' with documented params", () => {
+    expect(LIBRARY.map((d) => d.id)).toContain('bodyFall');
+    const desc = describeBehaviour(bodyFall);
+    for (const p of desc.params) expect(p.doc.length).toBeGreaterThan(10);
+    const names = desc.params.map((p) => p.name);
+    for (const n of ['consciousness', 'braceTone', 'yieldTone', 'restTone', 'injuredArmL', 'fallSubsteps', 'holdSpeed', 'lowerTime']) expect(names).toContain(n);
+    expect(Object.keys(FALL_PARAMS).length).toBe(desc.params.length);
+  });
+
+  it('emits fallStart, braces the arms and holds the head', () => {
+    const r = run(20);
+    expect(r.events.map((e) => e.type)).toContain('fallStart');
+    expect(r.frame.tone[J('elbow_l')]).toBeCloseTo(FALL_PARAMS.braceTone.default, 6);
+    expect(r.frame.tone[J('neck')]).toBeCloseTo(FALL_PARAMS.headTone.default, 6);
+  });
+
+  it('consciousness 0 leaves every joint at the passive tone', () => {
+    const r = run(20, { consciousness: 0 });
+    for (let j = 0; j < rig.jointCount; j++) expect(r.frame.tone[j]).toBeCloseTo(0, 9);
+  });
+
+  it('an injured arm is passive while the other arm braces', () => {
+    const r = run(20, { injuredArmL: true });
+    expect(r.frame.tone[J('elbow_l')]).toBeCloseTo(0, 9);
+    expect(r.frame.tone[J('shoulder_l')]).toBeCloseTo(0, 9);
+    expect(r.frame.tone[J('elbow_r')]).toBeCloseTo(FALL_PARAMS.braceTone.default, 6);
+  });
+
+  it('a non-foot contact with load is the impact: the arms yield', () => {
+    const hand = rig.partNames.indexOf('hand_l');
+    const r = run(30, {}, (s, k) => {
+      if (k === 10) { (s.partContact as Uint8Array)[hand] = 1; (s.partForce as Float32Array)[hand] = 300; }
+    });
+    const impact = r.events.find((e) => e.type === 'impact');
+    expect(impact?.data?.part).toBe('hand_l');
+    expect(r.frame.tone[J('elbow_l')]).toBeCloseTo(FALL_PARAMS.yieldTone.default, 6);
+  });
+});
+
+describe('measurePose', () => {
+  it('gives identity joint deltas for the rest pose', () => {
+    const s = neutralSensors(rig);
+    const out = new Float32Array(rig.jointCount * 4);
+    measurePose(rig, s.states, out);
+    for (let j = 0; j < rig.jointCount; j++) expect(Math.abs(out[4 * j + 3]!)).toBeCloseTo(1, 5);
+  });
+});

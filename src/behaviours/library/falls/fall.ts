@@ -49,7 +49,7 @@ export interface FallParams {
   braceTone: number; headTone: number; trunkTone: number; legTone: number;
   yieldTone: number; yieldDamping: number; trunkYieldTone: number; yieldTime: number;
   settleDelay: number; settleSpeed: number; settleTimeout: number; relaxTime: number;
-  restTone: number; restNeckTone: number; restDamping: number; restDwell: number;
+  restTone: number; restNeckTone: number; restDamping: number; restDwell: number; lowerTime: number; holdSpeed: number; fallSubsteps: number;
   injuredArmL: boolean; injuredArmR: boolean; injuredLegL: boolean; injuredLegR: boolean;
 }
 
@@ -99,14 +99,19 @@ export class BodyFall {
   private readonly tmp = new Float64Array(3);
   private readonly wt = new Float64Array(NCLS);
   private readonly w = new Float64Array(NCLS);
-  /** 0 t since start, 1 impact time, 2 phase start time, 3 settle blend 0..1, 4 started flag, 5 announced rest, 6 restClass, 7 restCandTime, 8 restCand, 9 headRotSign */
-  private readonly S = new Float64Array(10);
+  /** 10 hold-candidate time; 0 t since start, 1 impact time, 2 phase start time, 3 settle blend 0..1, 4 started flag, 5 announced rest, 6 restClass, 7 restCandTime, 8 restCand, 9 headRotSign */
+  private readonly S = new Float64Array(14);
+  private readonly spL: number;
+  private readonly spU: number;
+  /** Measured pose captured at the REST hold (4 floats per joint). */
+  private readonly hold: Float32Array;
   private readonly feet: Int32Array;
   private readonly chest: number;
 
   constructor(private readonly params: FallParams, private readonly rig: RigInfo) {
     const J = rig.jointCount;
     this.J = J;
+    this.hold = new Float32Array(J * 4);
     this.cls = [FORWARD, BACKWARD, SIDE_LEFT, SIDE_RIGHT, COLLAPSE, SPIN].map((s) => buildTable(rig, s));
     this.rest = [REST_PRONE, REST_SUPINE, REST_SIDE_LEFT, REST_SIDE_RIGHT].map((s) => buildTable(rig, s));
     this.region = new Int8Array(J);
@@ -125,6 +130,8 @@ export class BodyFall {
     this.isFoot[rig.footR] = 1;
     this.feet = Int32Array.of(rig.footL, rig.footR);
     this.chest = rig.chest;
+    this.spL = rig.partNames.indexOf('spine_lower');
+    this.spU = rig.partNames.indexOf('spine_upper');
     this.debug = { phase: PHASE_PROTECT, weights: this.w, dominant: 4, magnitude: 0, timeToImpact: Infinity, impactAt: Number.NaN, restClass: -1 };
   }
 
@@ -150,7 +157,13 @@ export class BodyFall {
     const px = st[c]! - 0.5 * (st[fl]! + st[fr]!), pz = st[c + 2]! - 0.5 * (st[fl + 2]! + st[fr + 2]!);
     const vx = st[c + 7]! - 0.5 * (st[fl + 7]! + st[fr + 7]!), vz = st[c + 9]! - 0.5 * (st[fl + 9]! + st[fr + 9]!);
     const dx = px + vx / OMEGA, dz = pz + vz / OMEGA;
-    const fx = s.facing[0]!, fz = s.facing[2]!;
+    // heading: the sensor's facing while the trunk is within ~30 deg of upright, then held. The facing of a trunk tipped past
+    // horizontal flips (its forward axis points back), which would turn a backward fall into a "forward" one mid-air.
+    const S = this.S;
+    if ((S[12] === 0 && S[13] === 0) || (Math.abs(s.chestForward[1]!) < 0.5 && Math.abs(s.chestLeft[1]!) < 0.5)) {
+      S[12] = s.facing[0]!; S[13] = s.facing[2]!;
+    }
+    const fx = S[12]!, fz = S[13]!;
     const a = dx * fx + dz * fz; // forward component
     const b = dx * fz - dz * fx; // toward the character's left (left = (fz, -fx))
     const mag = Math.sqrt(dx * dx + dz * dz);
@@ -225,30 +238,43 @@ export class BodyFall {
         phase = PHASE_SETTLE;
         S[2] = t;
         S[3] = 0;
+        S[11] = 0;
         S[6] = this.restClassNow(ctx);
         this.debug.restClass = S[6]!;
         ctx.emit('settling', { posture: REST_CLASSES[S[6]!]! });
       }
     }
     if (phase === PHASE_SETTLE || phase === PHASE_REST) {
-      S[3] = Math.min(1, (t - S[2]!) / p.relaxTime);
+      // the relax blend runs at 1/relaxTime once the trunk lies on the ground; while the body is still propped up (on hands,
+      // knees, elbows) it runs at 1/lowerTime, so the arms let it down slowly instead of dropping the face onto the ground.
+      // The neck's own blend (S[11]) waits for the trunk: the head stays held until the chest is down.
+      const trunkDown = s.partContact[this.spL] === 1 || s.partContact[this.spU] === 1;
+      S[3] = Math.min(1, S[3]! + dt / (trunkDown ? p.relaxTime : p.lowerTime));
+      if (trunkDown) S[11] = Math.min(1, S[11]! + dt / p.relaxTime);
       // follow a change of lying class once it has held 0.3 s
       const rc = this.restClassNow(ctx);
       if (rc !== S[6]) {
         if (rc === S[8]) S[7] = S[7]! + dt; else { S[8] = rc; S[7] = dt; }
         if (S[7]! >= 0.3) { S[6] = rc; this.debug.restClass = rc; S[7] = 0; }
       } else S[7] = 0;
-      if (phase === PHASE_SETTLE && S[3]! >= 1 && s.restTime >= p.restDwell) {
-        phase = PHASE_REST;
-        if (S[5] !== 1) {
-          S[5] = 1;
-          ctx.emit('atRest', describeRest(this.rig, s) as unknown as Readonly<Record<string, number | string | boolean>>);
+      // hold what you have: once the blend is done and the body is nearly still, the measured pose becomes the target
+      // (no PD error left to make the limbs creep or chatter against the ground)
+      if (phase === PHASE_SETTLE && S[3]! >= 1 && (S[11]! >= 1 || t - S[2]! > p.lowerTime + p.relaxTime)) {
+        if (s.maxPartSpeed < p.holdSpeed) S[10] = S[10]! + dt; else S[10] = 0;
+        if (S[10]! >= 0.2) {
+          phase = PHASE_REST;
+          measurePose(this.rig, s.states, this.hold);
         }
+      }
+      if (phase === PHASE_REST && S[5] !== 1 && s.restTime >= p.restDwell) {
+        S[5] = 1;
+        ctx.emit('atRest', describeRest(this.rig, s) as unknown as Readonly<Record<string, number | string | boolean>>);
       }
     }
     this.debug.phase = phase;
     this.debug.dominant = this.dominant();
     this.write(ctx, phase);
+    ctx.out.minSubsteps = phase < PHASE_SETTLE ? p.fallSubsteps : 0;
     return 'running';
   }
 
@@ -256,13 +282,15 @@ export class BodyFall {
     const p = this.params, out = ctx.out, J = this.J, w = this.w, tmp = this.tmp;
     const c = Math.min(1, Math.max(0, p.consciousness));
     const ramp = p.reactTime > 0 ? minJerk(ctx.elapsed / p.reactTime) : 1;
-    const r = phase >= PHASE_SETTLE ? minJerk(this.S[3]!) : 0;
+    const rBody = phase >= PHASE_SETTLE ? minJerk(this.S[3]!) : 0;
+    const rNeck = phase >= PHASE_SETTLE ? minJerk(this.S[11]!) : 0;
     const rest = phase >= PHASE_SETTLE ? this.rest[this.S[6]!]! : this.rest[0]!;
     const impact = phase >= PHASE_IMPACT;
     const headRot = this.S[9]!;
     for (let j = 0; j < J; j++) {
       const n = this.dofCount[j]!;
       if (n === 0) continue;
+      const r = this.region[j] === R_NECK ? rNeck : rBody;
       for (let d = 0; d < 3; d++) {
         let v = 0;
         if (d < n) {
@@ -273,7 +301,10 @@ export class BodyFall {
       }
       // forward: the head is also turned to one side (face away from the ground)
       if (this.region[j] === R_NECK && n === 3) tmp[2] = tmp[2]! + (1 - r) * w[0]! * headRot * 20 * DEG;
-      writeJointDofs(this.rig, out.pose, j, tmp, true);
+      if (phase === PHASE_REST) {
+        const o = 4 * j;
+        out.pose[o] = this.hold[o]!; out.pose[o + 1] = this.hold[o + 1]!; out.pose[o + 2] = this.hold[o + 2]!; out.pose[o + 3] = this.hold[o + 3]!;
+      } else writeJointDofs(this.rig, out.pose, j, tmp, true);
       const reg = this.region[j]!;
       const sd = this.side[j]!;
       const injured = (reg === R_ARM && ((sd === 0 && p.injuredArmL) || (sd === 1 && p.injuredArmR)))
@@ -294,6 +325,31 @@ export class BodyFall {
       out.dampingRatio[j] = zeta;
       out.poseWeight[j] = injured ? 0 : ramp * c;
     }
+  }
+}
+
+/**
+ * Measured joint deltas (the pose convention of ControlFrame.pose) from part states: D = Rp0 · qp⁻¹ · qc · Rc0⁻¹, with qp / qc
+ * the parent's / child's world orientations and Rp0 / Rc0 their rest orientations. Allocation-free.
+ */
+export function measurePose(rig: RigInfo, st: ArrayLike<number>, out: Float32Array): void {
+  const R = rig.partRestRotation;
+  for (let j = 0; j < rig.jointCount; j++) {
+    const c = rig.jointChild[j]!, pp = rig.partParent[c]!;
+    const op = pp * STRIDE + 3, oc = c * STRIDE + 3;
+    const px = -st[op]!, py = -st[op + 1]!, pz = -st[op + 2]!, pw = st[op + 3]!;
+    const cx = st[oc]!, cy = st[oc + 1]!, cz = st[oc + 2]!, cw = st[oc + 3]!;
+    const ax = pw * cx + px * cw + py * cz - pz * cy, ay = pw * cy - px * cz + py * cw + pz * cx;
+    const az = pw * cz + px * cy - py * cx + pz * cw, aw = pw * cw - px * cx - py * cy - pz * cz;
+    const rx = R[pp * 4]!, ry = R[pp * 4 + 1]!, rz = R[pp * 4 + 2]!, rw = R[pp * 4 + 3]!;
+    const bx = rw * ax + rx * aw + ry * az - rz * ay, by = rw * ay - rx * az + ry * aw + rz * ax;
+    const bz = rw * az + rx * ay - ry * ax + rz * aw, bw = rw * aw - rx * ax - ry * ay - rz * az;
+    const sx = -R[c * 4]!, sy = -R[c * 4 + 1]!, sz = -R[c * 4 + 2]!, sw = R[c * 4 + 3]!;
+    let dx = bw * sx + bx * sw + by * sz - bz * sy, dy = bw * sy - bx * sz + by * sw + bz * sx;
+    let dz = bw * sz + bx * sy - by * sx + bz * sw, dw = bw * sw - bx * sx - by * sy - bz * sz;
+    if (dw < 0) { dx = -dx; dy = -dy; dz = -dz; dw = -dw; }
+    const o = 4 * j;
+    out[o] = dx; out[o + 1] = dy; out[o + 2] = dz; out[o + 3] = dw;
   }
 }
 
