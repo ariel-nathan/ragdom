@@ -999,6 +999,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   // movingStart: run-out active (msA); msS = [COM x, z at its start, its time (s), time slow enough to end (s), assist impulse
   // given (N s), steps at its start]; msF the assist force
   let msA = false;
+  let msRep = false; // the runOutAssist event of this start was emitted
   const msS = new Float64Array(7); // [6]: arm blend toward the run-out pose (0..1)
   const msF: [number, number, number] = [0, 0, 0];
   // movingStart swing: [1 when this swing is a run-out swing, foot horizontal velocity at lift-off x, z]
@@ -1954,6 +1955,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     const sw = v.mode === MODE_SWING ? v.swingSide : -1;
     lost.swing = sw === 0 ? 'l' : sw === 1 ? 'r' : '';
     lost.targetX = sw >= 0 ? swingTarget[0]! : 0; lost.targetY = sw >= 0 ? swingTarget[1]! : 0; lost.targetZ = sw >= 0 ? swingTarget[2]! : 0;
+    if (msA) msReport(ctx);
     v.mode = MODE_FAIL;
     v.failT = 0;
     failReason = reason;
@@ -2081,13 +2083,20 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
    *  window closes. */
   function msAssist(ctx: BehaviourContext): void {
     const t0 = msS[2]!, tw = params.runOutAssistTime;
-    if (t0 > tw) return;
-    if (t0 + ctx.dt > tw) ctx.emit('runOutAssist', { impulse: msS[4]!, cap: params.runOutAssist, time: tw });
+    if (t0 > tw || msRep || v.mode === MODE_FAIL) return;
+    if (t0 + ctx.dt > tw) msReport(ctx);
     if (v.speed < 1e-3) return;
     const f = Math.min(params.runOutAssist, M * v.speed / ctx.dt);
     msF[0] = -f * vel[0]! / v.speed; msF[1] = 0; msF[2] = -f * vel[2]! / v.speed;
     ctx.out.assists.addForce(pelvis, msF);
     msS[4] = msS[4]! + f * ctx.dt;
+  }
+
+  /** movingStart: the runOutAssist event, once per start: when its window closes, the run-out ends or balance is lost. */
+  function msReport(ctx: BehaviourContext): void {
+    if (msRep || params.runOutAssist <= 0) return;
+    msRep = true;
+    ctx.emit('runOutAssist', { impulse: msS[4]!, cap: params.runOutAssist, time: Math.min(msS[2]!, params.runOutAssistTime) });
   }
 
   /** movingStart: run-out bookkeeping each frame (before the give-up tests): its end, and the re-arming of the ordinary tests
@@ -2098,6 +2107,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     msS[3] = v.speed < BALANCE_B_TUNING.msVOff && down ? msS[3]! + ctx.dt : 0;
     if (msS[3]! < BALANCE_B_TUNING.msEndT) return;
     msA = false;
+    msReport(ctx);
     v.recoverySteps = 0; v.staggerT = 0; v.resRun = 0; v.mgRun = 0; v.resPrev = 0; v.mgPrev = v.marginNow; v.ncLanded = false;
     ctx.emit('runOutEnd', { steps: v.totalSteps - msS[5]!, distance: hypot2(com[0]! - msS[0]!, com[2]! - msS[1]!), time: msS[2]!, assistImpulse: msS[4]! });
   }
@@ -3628,7 +3638,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       warmA = params.warmStart || params.movingStart;
       warmFirst = false; hdT = NaN; fatig = 0; fatK = 1;
       msA = params.movingStart && v.speed > BALANCE_B_TUNING.msVOn;
-      msS[0] = com[0]!; msS[1] = com[2]!; msS[2] = 0; msS[3] = 0; msS[4] = 0; msS[5] = 0; msS[6] = 0;
+      msS[0] = com[0]!; msS[1] = com[2]!; msS[2] = 0; msS[3] = 0; msS[4] = 0; msS[5] = 0; msS[6] = 0; msRep = false;
       if (warmA) for (let k = 0; k < 2; k++) if (touching[k] === 0) { touchOff[k] = 2; warmFirst = true; }
       noiseX = new SmoothNoise(ctx.rng.fork(1), 0.25, params.swayAmplitude);
       noiseZ = new SmoothNoise(ctx.rng.fork(2), 0.2, params.swayAmplitude * 1.3);

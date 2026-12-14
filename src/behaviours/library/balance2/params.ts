@@ -158,7 +158,7 @@ export const BALANCE_B_PARAMS = {
   },
   movingStart: {
     default: false,
-    doc: 'Run-out from a moving start (read at the start; implies warmStart): a body handed over at speed (walking or running, any direction, mid-stride) is brought to a stop by a sequence of long, quick steps in the direction of travel, alternating feet, the first by the leg that is in the air, with the trunk leaning back against the motion and the arms out. While the run-out lasts the give-up tests that assume a planted flat foot (foot roll, capture point out of reach, not capturable, step count) are replaced by the run-out budgets below; once the body is slower than about 0.9 m/s with a foot down they are re-armed from the measured state, the ordinary recovery takes over and a runOutEnd event reports the run-out (steps, distance, time, assistImpulse). Only acts when the body moves faster than about 1.3 m/s at the start.',
+    doc: 'Run-out from a moving start (read at the start; implies warmStart): a body handed over at speed (walking or running, any direction, mid-stride) is brought to a stop by a sequence of long, quick steps in the direction of travel, alternating feet, the first by the leg that is in the air, with the trunk leaning back against the motion and the arms out. While the run-out lasts the give-up tests that assume a planted flat foot (foot roll, capture point out of reach, not capturable, step count) are replaced by the run-out budgets below; once the body is slower than about 0.9 m/s with a foot down they are re-armed from the measured state, the ordinary recovery takes over and a runOutEnd event reports the run-out (steps, distance, time, assistImpulse). Only acts when the body moves faster than about 1.6 m/s at the start.',
   },
   runOutSteps: {
     default: 7, min: 1, max: 20,
@@ -174,7 +174,7 @@ export const BALANCE_B_PARAMS = {
   },
   runOutAssist: {
     default: 0, min: 0, max: 400, unit: 'N',
-    doc: 'movingStart: cap of an explicit EXTERNAL braking force on the pelvis during the first runOutAssistTime seconds of a run-out (0 = none, the default: the run-out is then made by the legs alone). Horizontal, against the centre-of-mass velocity, at most this magnitude, never more than would stop the body; it goes through the assist buffer (recorded like every assist), its impulse (N s) is reported by a runOutAssist event when its window closes and in the runOutEnd event. Not a muscle force: an aid for hosts that accept it.',
+    doc: 'movingStart: cap of an explicit EXTERNAL braking force on the pelvis during the first runOutAssistTime seconds of a run-out (0 = none, the default: the run-out is then made by the legs alone). Horizontal, against the centre-of-mass velocity, at most this magnitude, never more than would stop the body; it goes through the assist buffer (recorded like every assist), its impulse (N s) is reported once by a runOutAssist event (when its window closes, the run-out ends or balance is lost; it stops when balance is lost) and in the runOutEnd event. Not a muscle force: an aid for hosts that accept it.',
   },
   runOutAssistTime: {
     default: 0.5, min: 0, max: 2, unit: 's',
