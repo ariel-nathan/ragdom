@@ -190,7 +190,7 @@ describe('armReach', () => {
       const other = side === 'l' ? 'r' : 'l';
       const moved = (n: string) => { const a = ang(frame, n); return Math.abs(a.flexion) + Math.abs(a.abduction) + Math.abs(a.rotation); };
       expect(moved(`shoulder_${side}`)).toBeGreaterThan(0.05);
-      if (onArm) expect(ang(frame, `shoulder_${other}`).flexion / DEG).toBeCloseTo(30, 0); // presented, not reaching
+      if (onArm) expect(ang(frame, `shoulder_${other}`).flexion / DEG).toBeCloseTo(35, 0); // presented (a point on the upper arm: 35 deg flexion, in against the ribs), not reaching
       else expect(moved(`shoulder_${other}`)).toBeLessThan(1e-6);
     }
   });
