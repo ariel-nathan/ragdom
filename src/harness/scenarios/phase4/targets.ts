@@ -41,23 +41,43 @@ export const REACT = {
   /** Initial motion: the struck part's displacement along the travel over the first `initialWindow` s (m): positive (the reaction never pulls the part into the shot). */
   // 0.05 s: a 25 N·s thigh hit moves the thigh 3 cm back in 3 frames, then the buckling knee carries it forward (measured trace).
   initialWindow: 0.05,
-  initialMin: 0.002,
+  // 1 mm: along, never against. A 15 N·s side hit on the shin moves it only 1.9 mm in 0.05 s (the knee hinge and the
+  // planted foot resist sideways; measured), a 25 N·s frontal thigh hit 31 mm; the impulse scaling is a cross-run check.
+  initialMin: 0.001,
   /** Chest / upper-back hits with a lever ≥ 3 cm about the vertical through the COM: trunk rotation (lumbar + thoracic) with that moment, at least (deg). Abdomen hits are judged on the fold: their lever about the lumbar joint is ~5 cm. */
   trunkTurnMin: 2,
   /** Trunk flexion sign: a frontal chest hit extends (leans back) at least this much (deg). */
   chestExtendMin: 2,
   /** Abdomen hit from the front: forward fold of lumbar + thoracic, at least (deg). */
   abdomenFoldMin: 4,
-  /** Leg hit: struck knee flexes more than the other one by at least (deg). */
-  kneeDiffMin: 3,
+  /** Leg hit: the struck knee's own flexion gain over `kneeWindow` (deg), and the struck foot's load share must drop to
+   *  `unloadMax` within `unloadWindow` s. Not "more than the other knee": a frontal 10 N·s thigh hit pushes the struck knee
+   *  straight for ~3 frames (7.99 -> 6.86 deg, measured) and balance answers the backward push by flexing BOTH knees (the
+   *  other one +12.8 deg by 0.27 s), so the bilateral difference measures the balance response, not the wound. The
+   *  wound's signature is the struck knee flexing (+11 deg by 0.35 s) and its foot unloading (share 0.60 -> 0.01). */
+  kneeGainMin: 6,
+  unloadMax: 0.25,
+  unloadWindow: 0.6,
   /** Arm hit: struck shoulder excursion exceeds the other shoulder's by at least (deg). */
   shoulderDiffMin: 5,
   /** Head hit: neck excursion (sagittal or lateral) at least this many degrees per N·s (measured: 7.7° at 10 N·s blunt, 25–45° at 25 N·s with a knockout, 25–45° at 60 N·s, Phase 2). */
   neckPerNs: 0.5,
-  /** Leg hit: the knee comparison window (s): before any recovery step bends both knees (steps start ≥ 0.25 s after a hit). */
-  kneeWindow: 0.25,
-  /** Hand reaches the wound within this time after the hit (s): reachDelay 0.35 + a ~1 s reach + margin. */
+  /** Leg hit: window for the struck knee's flexion gain (s): legLatency 0.12 + rise 0.15 + margin. */
+  kneeWindow: 0.45,
+  /** Back hits: COM displacement along the hit at 0.6 s (m): the stagger (measured in p4-zone-*-back runs, see the report). */
+  staggerMin: 0.03,
+  /** Buttock hit: struck hip extension within the window (deg). */
+  hipExtendMin: 3,
+  /** Pelvis hit: trunk fold within 1.2 s and both knees flexing (deg). */
+  pelvisFoldMin: 4,
+  pelvisKneeMin: 4,
+  /** Neck hit: neck flexion (chin tuck), at least (deg). */
+  neckTuckMin: 6,
+  /** Hand reaches the wound within this time after the hit (s): reachDelay 0.3 + a ~1 s reach + margin. */
   reachWithin: 1.8,
+  /** ... below the knee (knee, shin, foot): the hand needs the trunk bent and the legs flexed (armReach leg assist):
+   *  measured 2.5-2.75 s in the zone runs; bound 3 s. */
+  reachWithinLowerLeg: 3.0,
   /** Hand to wound surface point (m) counted as "on the wound" (hand radius 3.5 cm + press slack). */
   holdDist: 0.07,
   /** Share of frames after reaching (while standing) with the hand on the wound. */
@@ -70,6 +90,27 @@ export const REACT = {
 } as const;
 
 /** Bleed-out runs: a femoral-type thigh wound with a fast, analytic timeline (constant rate: no clotting, pressure off). */
+/** Zone matrix: the remaining locations, 25 N·s bullet, 10 seeds. `local`: the aim point in the part's rest axes (m from
+ *  its centre; projected onto the surface) when the default (the surface point facing the hit) is not in the zone. */
+export interface ZoneCase { readonly label: string; readonly part: string; readonly from: readonly From[]; readonly local?: readonly [number, number, number]; readonly offset?: number; readonly impulse?: number }
+export const ZONE_CASES: readonly ZoneCase[] = [
+  { label: 'shoulder', part: 'upperarm_l', from: ['front', 'back'], local: [0, 0.12, 0] },
+  { label: 'upperBack', part: 'spine_upper', from: ['back'], offset: 0.08 },
+  { label: 'lowerBack', part: 'spine_lower', from: ['back'], offset: 0.06 },
+  { label: 'buttock', part: 'pelvis', from: ['back'], local: [0.07, -0.03, -0.12] },
+  { label: 'pelvis', part: 'pelvis', from: ['front'], local: [0.06, 0, 0.12] },
+  // lower leg: lighter impulses. The part takes the whole impulse (no pass-through in this model): 25 N·s on the ~1 kg foot
+  // gave it 24 m/s, slammed the knee to 89 deg and felled the body (measured); 10 / 15 N·s are still heavy hits there.
+  { label: 'knee', part: 'shin_l', from: ['front', 'left'], local: [0, 0.18, 0.05], impulse: 15 },
+  { label: 'shin', part: 'shin_l', from: ['front', 'left'], impulse: 15 },
+  { label: 'foot', part: 'foot_l', from: ['front', 'left'], impulse: 10 },
+  { label: 'neck', part: 'neck', from: ['front', 'left'] },
+];
+export const ZONE_IMPULSE = 25;
+
+/** Hold while stepping: abdomen wound, then a pelvis shove (no wound) that makes the body step; the hand stays on. */
+export const HOLD_STEP = { woundImpulse: 10, pushAt: 2.6, push: 45, after: 4.5, pressureShareMin: 0.7 } as const;
+
 export const BLEED = {
   // damage 0.5 leaves the leg half capable (capability 0.5): at 0.8 (capability 0.2) the leg cannot hold and it topples in the
   // 'wounded' stage, before the bleed-out could bring it down (measured: balanceLost footRoll ~3 s after the hit)

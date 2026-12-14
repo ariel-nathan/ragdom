@@ -25,11 +25,13 @@ import { projectToSurface } from '../../bodySurface.js';
 import { rigCache } from '../../rigCache.js';
 import { armReach } from '../armReach.js';
 import { limp } from '../limp.js';
-import { createHitReactionDef, createInjuryConditionDef, InjuryBodyState, S_CONSC, S_NECK, S_STRENGTH, S_STUN, S_TRUNK, S_BUCKLE_L } from './layers.js';
+import { createHitReactionDef, createInjuryConditionDef, InjuryBodyState, S_ARM_IN_L, S_CONSC, S_GUARD_F, S_GUARD_L, S_NECK, S_STRENGTH, S_STUN, S_TRUNK, S_BUCKLE_L } from './layers.js';
 import { InjuryModel, STAGE_DEAD, STAGE_SINKING, STAGE_UNCONSCIOUS, type InjuryConfig, type InjuryEvent, type InjuryStage, type Wound } from './model.js';
 import { KIND_SPECS, LIMB_ARM_L, LIMB_ARM_R, zoneOf, ZONE_SPECS, type HitKind, type Zone } from './zones.js';
 
 const FIXED = 1 / 60;
+/** A held hand reported 'unreachable' within this residual (m) of the wound keeps holding. */
+const HELD_OFF_MAX = 0.08;
 
 export interface HitInput {
   /** Part name or index. */
@@ -57,7 +59,12 @@ export interface InjuryDirectorOptions {
   readonly reachDelay?: number;
   /** Lowest severity that draws a hand. */
   readonly reachMinSeverity?: number;
-  /** armReach params for the hold (defaults: press 0.6, speed 1.2). */
+  /** Seconds a reach may run without 'reached' or 'unreachable' before it is treated as lost (a 'hand' timeout event; the
+   *  other hand tries if it can). Default 3. */
+  readonly reachTimeout?: number;
+  /** Sustained guarding (hunch over a torso wound, an unusable arm held in): default true. */
+  readonly guard?: boolean;
+  /** armReach params for the hold (defaults: press 0.6, speed 1.6). */
   readonly reachParams?: Readonly<Record<string, number | boolean | string>>;
   /** Placeholder until the falls behaviour exists: go limp when unconscious / dead (default true). */
   readonly limpWhenUnconscious?: boolean;
@@ -86,6 +93,10 @@ export class InjuryDirector {
   private reachWound = -1;
   private reachHand = '';
   private readonly unreachable = new Set<number>();
+  /** Hands that failed per wound id: bit 1 left, bit 2 right. */
+  private readonly failedHands = new Map<number, number>();
+  private reachStart = 0;
+  private reachReached = false;
   private limpLayer: LayerHandle | null = null;
   private limpDead = false;
   private kneeCmd = Number.NaN;
@@ -96,6 +107,7 @@ export class InjuryDirector {
     this.model = new InjuryModel(options.config);
     this.opts = {
       reach: options.reach ?? true, reachDelay: options.reachDelay ?? 0.3, reachMinSeverity: options.reachMinSeverity ?? 0.1,
+      reachTimeout: options.reachTimeout ?? 3, guard: options.guard ?? true,
       limpWhenUnconscious: options.limpWhenUnconscious ?? true, sinkCrouch: options.sinkCrouch ?? true,
       baseKneeBend: options.baseKneeBend ?? 8, sinkKneeBend: options.sinkKneeBend ?? 30, balanceId: options.balanceId ?? 'bodyBalanceB',
     };
@@ -174,7 +186,11 @@ export class InjuryDirector {
   /** Host: bandage (all wounds, or one). */
   bandage(woundId?: number): void { this.model.bandage(woundId); }
   /** Host: heal (see InjuryModel.heal). */
-  heal(options: Parameters<InjuryModel['heal']>[0] = {}): void { this.model.heal(options); this.writeState(); }
+  heal(options: Parameters<InjuryModel['heal']>[0] = {}): void {
+    this.model.heal(options);
+    this.unreachable.clear(); this.failedHands.clear(); // the arms may be usable again
+    this.writeState();
+  }
   /** Host: freeze / unfreeze the physiology (no bleeding, no recovery). */
   setFrozen(on: boolean): void { this.model.frozen = on; }
   snapshot(): ReturnType<InjuryModel['snapshot']> { return this.model.snapshot(); }
@@ -205,11 +221,12 @@ export class InjuryDirector {
     this.state.trigger(I, zone, side, V.subarray(3, 6), V.subarray(6, 9));
     const S = this.state.S;
     const z = ZONE_SPECS[zone];
-    if (z.limb === 'leg' && zone !== 'lowerBack') {
+    if (zone === 'thigh' || zone === 'knee' || zone === 'shin' || zone === 'foot') {
+      // (not the buttock, pelvis or lower back: their reactions are active hip / trunk moves a buckle would cancel)
       // pain inhibition: the leg gives under the load for a moment, more for a worse wound
       const buck = clamp01(0.5 + severity);
-      if (side >= 0) S[S_BUCKLE_L] = Math.max(S[S_BUCKLE_L]!, side === 0 ? 0.5 * buck : buck);
-      if (side <= 0) S[S_BUCKLE_L + 1] = Math.max(S[S_BUCKLE_L + 1]!, side === 0 ? 0.5 * buck : buck);
+      if (side >= 0) S[S_BUCKLE_L] = Math.max(S[S_BUCKLE_L]!, buck);
+      if (side <= 0) S[S_BUCKLE_L + 1] = Math.max(S[S_BUCKLE_L + 1]!, buck);
     }
     if (zone === 'head' || zone === 'neck') S[S_NECK] = 1;
     else if (z.limb !== 'arm') S[S_TRUNK] = Math.max(S[S_TRUNK]!, I);
@@ -221,28 +238,77 @@ export class InjuryDirector {
     S[S_CONSC] = m.consciousness;
     S[S_STUN] = m.stun;
     this.state.limb.set(m.limb);
+    // sustained guarding targets from the open wounds (no allocation): hunch over the trunk wounds, lean toward their side,
+    // an arm too weak to use held in against the body. Gone when unconscious (the collapse owns the body).
+    let gf = 0, gl = 0;
+    const on = this.opts.guard && m.stage < STAGE_UNCONSCIOUS;
+    if (on) {
+      const ws = m.wounds;
+      for (let i = 0; i < ws.length; i++) {
+        const w = ws[i]!, sv = w.severity, z = w.zone;
+        const f = z === 'abdomen' || z === 'pelvis' ? 9 : z === 'chest' ? 5 : z === 'upperBack' || z === 'lowerBack' || z === 'buttock' ? 3 : 0;
+        if (f === 0) continue;
+        gf += f * sv;
+        gl += 4 * sv * w.side;
+      }
+    }
+    const DEGR = Math.PI / 180, cg = Math.min(1, m.strength + 0.3);
+    S[S_GUARD_F] = Math.min(12, gf) * DEGR * cg;
+    S[S_GUARD_L] = Math.max(-6, Math.min(6, gl)) * DEGR * cg;
+    for (let k = 0; k < 2; k++) {
+      const cap = m.limb[k]!;
+      S[S_ARM_IN_L + k] = on && cap < 0.3 ? (1 - cap / 0.3) * cg : 0;
+    }
+  }
+
+  private handEvent(woundId: number, hand: string, state: 'start' | 'reached' | 'lost' | 'unreachable' | 'timeout' | 'released'): void {
+    this.events.push({ type: 'hand', time: this.model.time, woundId, hand, state });
   }
 
   private handleStackEvents(): void {
     const rl = this.reachLayer;
     if (!rl) return;
     const evs = this.character.behaviours.events;
+    const wid = this.reachWound;
     for (let i = 0; i < evs.length; i++) {
       const e = evs[i]!;
       if (e.layer !== rl.id) continue;
-      if (e.type === 'reached') this.model.setPressure(this.reachWound, true);
-      else if (e.type === 'lost') this.model.setPressure(this.reachWound, false);
-      else if (e.type === 'unreachable' || e.type === 'assistNeeded') {
-        this.model.setPressure(this.reachWound, false);
-        this.unreachable.add(this.reachWound);
-        this.stopReach();
+      const hand = String((e.data as { hand?: string } | undefined)?.hand ?? this.reachHand);
+      if (e.type === 'reached') {
+        this.model.setPressure(wid, true);
+        this.reachReached = true;
+        this.handEvent(wid, hand, 'reached');
+      } else if (e.type === 'lost') {
+        // knocked off (a step, a jolt): pressure off; the reach keeps going and reports 'reached' again
+        this.model.setPressure(wid, false);
+        this.handEvent(wid, hand, 'lost');
+      } else if (e.type === 'unreachable' || e.type === 'assistNeeded') {
+        // after it got there, 'unreachable' with a small residual means the held hand sits a little off the exact point
+        // (armReach's held-off timer; measured residual 2.6 cm on a back-of-thigh hold): keep the hold, do not switch
+        const res = Number((e.data as { residual?: number } | undefined)?.residual ?? 1);
+        if (this.reachReached && res < HELD_OFF_MAX) continue;
+        this.failHand(wid, hand, 'unreachable');
+        return;
       }
     }
-    if (rl.status === 'failed' || rl.status === 'stopped') { this.model.setPressure(this.reachWound, false); this.reachLayer = null; }
+    if (rl.status === 'failed' || rl.status === 'stopped') { this.model.setPressure(wid, false); this.reachLayer = null; this.handEvent(wid, this.reachHand, 'released'); return; }
+    // no terminal event in time: treated as lost (the reach may be stuck without saying so)
+    if (!this.reachReached && this.model.time - this.reachStart >= this.opts.reachTimeout) this.failHand(wid, this.reachHand, 'timeout');
+  }
+
+  /** The hand on `woundId` failed: mark it; the other hand gets the wound next (manageReach), or the wound is given up. */
+  private failHand(woundId: number, hand: string, why: 'unreachable' | 'timeout'): void {
+    this.model.setPressure(woundId, false);
+    this.handEvent(woundId, hand, why);
+    const bits = hand === 'left' ? 1 : hand === 'right' ? 2 : 3;
+    const f = (this.failedHands.get(woundId) ?? 0) | bits;
+    this.failedHands.set(woundId, f);
+    if (f === 3) this.unreachable.add(woundId);
+    this.stopReach();
   }
 
   private stopReach(): void {
-    if (this.reachLayer) this.reachLayer.stop(0.4);
+    if (this.reachLayer) { this.reachLayer.stop(0.4); this.model.setPressure(this.reachWound, false); }
     this.reachLayer = null;
     this.reachWound = -1;
   }
@@ -251,7 +317,7 @@ export class InjuryDirector {
   private manageReach(): void {
     const m = this.model;
     if (!this.opts.reach) return;
-    if (m.stage >= STAGE_UNCONSCIOUS) { if (this.reachLayer) { this.model.setPressure(this.reachWound, false); this.stopReach(); } return; }
+    if (m.stage >= STAGE_UNCONSCIOUS) { if (this.reachLayer) { const w = this.reachWound; this.stopReach(); this.handEvent(w, this.reachHand, 'released'); } return; }
     let best: Wound | null = null, bestScore = 0;
     for (const w of m.wounds) {
       if (this.unreachable.has(w.id) || w.severity < this.opts.reachMinSeverity || m.time < w.time + this.opts.reachDelay) continue;
@@ -259,15 +325,17 @@ export class InjuryDirector {
       if (score > bestScore) { bestScore = score; best = w; }
     }
     if (!best) return;
-    const L = m.limb;
-    const okL = L[LIMB_ARM_L]! >= 0.3, okR = L[LIMB_ARM_R]! >= 0.3;
-    let hand = 'auto';
-    if (best.limb === LIMB_ARM_L) hand = okR ? 'right' : '';
-    else if (best.limb === LIMB_ARM_R) hand = okL ? 'left' : '';
-    else if (!okL && !okR) hand = '';
-    else if (!okL) hand = 'right';
-    else if (!okR) hand = 'left';
-    if (hand === '') { if (this.reachLayer && this.reachWound === best.id) this.stopReach(); return; }
+    // the hand: not the arm the wound is on, not an arm too weak to use (capability < 0.3), not a hand that already failed on
+    // this wound; both free and untried: 'auto' (armReach picks the nearer one and switches itself if that one is blocked)
+    const L = m.limb, failed = this.failedHands.get(best.id) ?? 0;
+    const okL = L[LIMB_ARM_L]! >= 0.3 && best.limb !== LIMB_ARM_L && (failed & 1) === 0;
+    const okR = L[LIMB_ARM_R]! >= 0.3 && best.limb !== LIMB_ARM_R && (failed & 2) === 0;
+    const hand = okL && okR ? 'auto' : okL ? 'left' : okR ? 'right' : '';
+    if (hand === '') {
+      if (this.reachLayer && this.reachWound === best.id) { this.stopReach(); this.handEvent(best.id, this.reachHand, 'released'); }
+      if (failed !== 0 || best.limb === LIMB_ARM_L || best.limb === LIMB_ARM_R || L[LIMB_ARM_L]! < 0.3 || L[LIMB_ARM_R]! < 0.3) this.unreachable.add(best.id);
+      return;
+    }
     if (this.reachLayer && this.reachWound === best.id && this.reachHand === hand) return;
     const p = { target: 'part', part: best.part, x: best.local[0], y: best.local[1], z: best.local[2], hand };
     if (this.reachLayer && this.reachLayer.status === 'running' && this.reachLayer.setParams) {
@@ -278,6 +346,9 @@ export class InjuryDirector {
     }
     this.reachWound = best.id;
     this.reachHand = hand;
+    this.reachStart = m.time;
+    this.reachReached = false;
+    this.handEvent(best.id, hand, 'start');
   }
 
   /** Unconscious / dead: limp (placeholder for the falls behaviour); knockout recovered: tone back. */

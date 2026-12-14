@@ -133,7 +133,13 @@ export type InjuryEvent =
   | { type: 'stageChanged'; time: number; from: InjuryStage; to: InjuryStage; bloodLoss: number }
   | { type: 'unconscious'; time: number; cause: 'knockout' | 'bloodLoss' }
   | { type: 'conscious'; time: number }
-  | { type: 'dead'; time: number; cause: 'instant' | 'bloodLoss'; woundId: number };
+  | { type: 'dead'; time: number; cause: 'instant' | 'bloodLoss'; woundId: number }
+  /** From the director (not the model): the hand going to / on / leaving a wound. state: 'start' (a hand sets off, or
+   *  another hand takes over), 'reached' (on the wound, pressing), 'lost' (knocked off; it goes back), 'unreachable'
+   *  (this hand cannot get there), 'timeout' (no reached / unreachable from the reach within reachTimeout: treated as
+   *  lost), 'released' (stopped: unconscious, wound closed, or no hand left). hand: 'left' | 'right' | 'auto' (the
+   *  reach picks the nearer free hand; reached / lost / unreachable name the hand that did). */
+  | { type: 'hand'; time: number; woundId: number; hand: string; state: 'start' | 'reached' | 'lost' | 'unreachable' | 'timeout' | 'released' };
 
 export const LIMB_NAMES = ['armL', 'armR', 'legL', 'legR'] as const;
 
