@@ -306,6 +306,8 @@ export function chestPoint(c: Character): Vec3 {
  * (t + tti − actual). Returns per part {actual, n, meanAbs, maxAbs, coverage}.
  */
 export const LOW_TOUCH = 0.03;
+/** Steps over which a descent losing more than 60 % of its speed counts as an impact through another part. */
+export const ARREST_STEPS = 4;
 export interface TtiStat { actual: number; n: number; meanAbs: number; maxAbs: number; coverage: number }
 export function ttiStats(r: TerrainRec[], from: number): TtiStat[] {
   const out: TtiStat[] = [];
@@ -313,8 +315,15 @@ export function ttiStats(r: TerrainRec[], from: number): TtiStat[] {
     const idx = r.findIndex((s, i) => {
       if (i < from) return false;
       if (s.trunkContact[j] || s.trunkLow[j]! < LOW_TOUCH) return true;
-      const pv = i > 0 ? r[i - 1]!.trunkVy[j]! : 0;
-      return pv < -0.8 && s.trunkVy[j]! > 0.4 * pv;
+      // Arrest through another part can take a few steps (a head stopped on the arm and shoulder decelerates over ~4 frames and comes to
+      // rest a few cm above the ground, outside LOW_TOUCH): compare with the descent speed up to ARREST_STEPS steps back.
+      for (let k = 1; k <= ARREST_STEPS && i - k >= 0; k++) {
+        const pv = r[i - k]!.trunkVy[j]!;
+        // one step: more than 60 % of the speed lost (as before); over several steps the part must be all but stopped (more than 85 % lost),
+        // so a body that is only slowed while it folds or rolls is not taken for an impact
+        if (pv < -0.8 && s.trunkVy[j]! > (k === 1 ? 0.4 : 0.15) * pv) return true;
+      }
+      return false;
     });
     if (idx < 0) {
       out.push({ actual: NaN, n: 0, meanAbs: NaN, maxAbs: NaN, coverage: 0 });

@@ -79,6 +79,12 @@ export interface StepPlanInput {
   /** Scale on the reach model, and which table: 0 REACH_TABLE (toe-strike swing), 1 REACH_TABLE_ACC (accurate swing). */
   reachScale: number;
   reachTable: number;
+  /** Scale on the reach model for the backward part of a step (1 + (reachBack - 1) * backward fraction; 1 = off). */
+  reachBack: number;
+  /** Backward limit applied by place() (set by the capturability simulation from capBack; 0 = none). */
+  backLim: number;
+  /** Longest backward step (m behind the stance foot along the heading) in the capturability simulation's later steps (0 = 0.7 maxStepLength). */
+  capBack: number;
   /**
    * Crossover: when the capture point needs the foot at least crossNeed beyond the stance foot's line on the
    * stance side (lateral offset below −crossNeed), the swing foot may cross in front of the stance foot, landing up
@@ -144,7 +150,7 @@ export function createStepPlanInput(hx: number, hz: number): StepPlanInput {
     stance: makeRect(hx, hz), sx: 0.5, sz: 0.5, xix: 0.5, xiz: 0.5, omega: 3.2, T: 0.36, hfx: 0.5, hfz: 0.5, side: 1,
     speed: 0.5, weakness: 1.5, copMargin: 0.02, predMargin: 0.035, tdFrac: 0.88, delay: 1 / 60, overshoot: 0.02, overLat: 0.07,
     wx: 0.5, wz: 0.5, Tswing: 0, reachScale: 1, reachTable: 0, crossMax: 0, crossNeed: 0.05, crossLon: 0.2, minWidth: 0.14, maxWidth: 0.7, maxStepLength: 0.75,
-    capSteps: 0, capT: 0.27, capMargin: 0, exAx: 0, exAz: 0, exHold: 1,
+    capSteps: 0, capT: 0.27, capMargin: 0, exAx: 0, exAz: 0, exHold: 1, reachBack: 1, capBack: 0, backLim: 0,
   };
 }
 
@@ -227,7 +233,7 @@ function capturability(p: StepPlanInput, out: StepPlan): void {
   q.stance.hx = hx; q.stance.hz = hz; q.stance.fx = fx; q.stance.fz = fz;
   q.omega = p.omega; q.hfx = fx; q.hfz = fz; q.speed = p.speed; q.weakness = p.weakness;
   q.copMargin = p.copMargin; q.predMargin = p.predMargin; q.tdFrac = 1; q.delay = 0;
-  q.overshoot = p.overshoot; q.overLat = p.overLat; q.reachScale = p.reachScale; q.reachTable = p.reachTable;
+  q.overshoot = p.overshoot; q.overLat = p.overLat; q.reachScale = p.reachScale; q.reachBack = p.reachBack; q.backLim = p.capBack; q.capBack = 0; q.reachTable = p.reachTable;
   q.crossMax = p.crossMax; q.exAx = p.exAx; q.exAz = p.exAz; q.exHold = p.exHold; q.crossNeed = p.crossNeed; q.crossLon = p.crossLon;
   q.minWidth = p.minWidth; q.maxWidth = p.maxWidth; q.maxStepLength = p.maxStepLength;
   q.T = p.capT; q.Tswing = p.Tswing > 0 ? p.capT + 0.05 : 0; q.capSteps = 0;
@@ -260,6 +266,7 @@ function place(p: StepPlanInput, out: StepPlan, dx: number, dz: number, cross: b
   const maxL = p.maxStepLength * (0.6 + 0.4 * p.weakness);
   if (lon > maxL) lon = maxL;
   if (lon < -0.7 * maxL) lon = -0.7 * maxL;
+  if (p.backLim > 0 && lon < -p.backLim) lon = -p.backLim;
   const len = Math.sqrt(lat * lat + lon * lon);
   if (len > maxL) { const k = maxL / len; lat *= k; lon *= k; if (out.cross === 0 && lat < p.minWidth) lat = p.minWidth; }
   out.x = p.sx + sg * lx * lat + fx * lon;
@@ -268,7 +275,8 @@ function place(p: StepPlanInput, out: StepPlan, dx: number, dz: number, cross: b
   if (p.Tswing > 0) {
     const wx = out.x - p.wx, wz = out.z - p.wz, wl = Math.sqrt(wx * wx + wz * wz);
     if (wl > 1e-6) {
-      const rl = p.reachScale * reachLimit((wx * lx + wz * lz) * sg, wx * fx + wz * fz, p.Tswing, p.weakness, p.reachTable);
+      const bk = p.reachBack !== 1 && wl > 1e-6 ? Math.max(0, -(wx * fx + wz * fz) / wl) : 0;
+      const rl = p.reachScale * (1 + (p.reachBack - 1) * bk) * reachLimit((wx * lx + wz * lz) * sg, wx * fx + wz * fz, p.Tswing, p.weakness, p.reachTable);
       if (wl > rl) {
         out.x = p.wx + wx * rl / wl; out.z = p.wz + wz * rl / wl;
         // never cross: keep the minimum width beside the stance foot
@@ -304,6 +312,24 @@ export const REACH_TABLE = Float64Array.of(
 );
 
 /**
+ * Reach model with the pelvis pitch reach assist (reachPitch 1, reachTable 2): REACH_TABLE with the backward row re-measured.
+ * Measure: the distance travelled toward the target on recovery swings commanded at least 0.6 m (reach cap off,
+ * reachModel 0; pushes 30-75 in 8 directions, hits 60, shoves, double pushes, seeds 1-5, the round-14 candidate) -- the
+ * level where the travel saturates; a percentile over all swings is diluted by the short commands. Backward at <= 0.29 s:
+ * median 0.66 m, mean 0.65 (38 swings) with the assist against 0.57 / 0.55 (56) without it, a ratio of 1.16 (reachBack
+ * 1.15 on REACH_TABLE was that ratio); 0.69 = 1.15 x 0.6 is used. At about 0.31 s the travel is 0.74-0.77 (9 swings), but
+ * a time-dependent row (0.66 / 0.75 / 0.75) cost push 100 backward pass 30 -> 20 of 30, so the row is flat. Backward-outward
+ * long commands are too few (5, median 0.38) to re-measure: kept at 0.5. Other rows as REACH_TABLE.
+ */
+export const REACH_TABLE_PITCH = Float64Array.of(
+  0.63, 0.63, 0.63, // forward
+  0.57, 0.57, 0.57, // forward-outward
+  0.54, 0.54, 0.54, // outward
+  0.5, 0.5, 0.51, // backward-outward
+  0.69, 0.69, 0.69, // backward
+);
+
+/**
  * Reach model for the accurate swing (toeRef, swingPelvisLead, swingOuter 1.2, swingPeak 0.55): the longest commanded
  * step that lands within 5 cm and 40 ms of the plan in every state of the landing map (landmap.ts, push45 and push60,
  * seed 1), by direction (rows as REACH_TABLE) and duration REACH_T_ACC.
@@ -318,7 +344,7 @@ export const REACH_TABLE_ACC = Float64Array.of(
 );
 
 export function reachLimit(latOut: number, lon: number, T: number, weakness: number, table = 0): number {
-  const tab = table === 1 ? REACH_TABLE_ACC : REACH_TABLE, ts = table === 1 ? REACH_T_ACC : REACH_T;
+  const tab = table === 1 ? REACH_TABLE_ACC : table === 2 ? REACH_TABLE_PITCH : REACH_TABLE, ts = table === 1 ? REACH_T_ACC : REACH_T;
   // direction: inward steps (latOut < 0) use the forward/backward rows
   const ang = Math.atan2(Math.max(0, latOut), lon) * 180 / Math.PI;
   let i = 0;

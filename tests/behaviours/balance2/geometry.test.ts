@@ -3,7 +3,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  capturePointAt, clampToRect, hullOfRects, makeRect, minJerk, minJerkAcc, minJerkVel, polygonClamp, polygonDistance, wrapPi,
+  capturePointAt, clampToRect, descentStepV, descentTime, hullOfRects, makeRect, minJerk, minJerkAcc, minJerkVel, polygonClamp, polygonDistance, wrapPi,
 } from '../../../src/behaviours/library/balance2/geometry.js';
 
 describe('bodyBalanceB geometry', () => {
@@ -57,5 +57,26 @@ describe('bodyBalanceB geometry', () => {
     expect(minJerkAcc(0)).toBeCloseTo(0); expect(minJerkAcc(1)).toBeCloseTo(0);
     expect(wrapPi(3 * Math.PI / 2)).toBeCloseTo(-Math.PI / 2);
     expect(wrapPi(-3 * Math.PI / 2)).toBeCloseTo(Math.PI / 2);
+  });
+});
+
+describe('bodyBalanceB descent time', () => {
+  const dt = 1 / 60;
+  it('from rest is within 4 frames of the continuous bang-bang time 2 sqrt(dh / a) (the per-frame profile runs slightly ahead)', () => {
+    for (const [dh, a] of [[0.15, 5], [0.05, 5], [0.3, 8]] as const) {
+      const t = descentTime(0.9, NaN, 0, dh, a, 0.01, dt);
+      expect(Math.abs(t - 2 * Math.sqrt(dh / a))).toBeLessThan(4 * dt);
+    }
+  });
+  it('replays the controller integration exactly, mid-profile', () => {
+    let y = 0.88, v = 0.3; const goal = 0.75, a = 5;
+    let frames = 0;
+    while (y - goal > 0.002 && frames < 600) { v = descentStepV(y - goal, v, a, dt); y -= v * dt; frames++; }
+    expect(descentTime(0.86, 0.88, 0.3, 0.86 - goal, a, 0.01, dt)).toBeCloseTo(frames * dt, 12);
+  });
+  it('0 when already there, Infinity when descA is off; faster with more acceleration', () => {
+    expect(descentTime(0.9, NaN, 0, 0, 5, 0.01, dt)).toBe(0);
+    expect(descentTime(0.9, NaN, 0, 0.1, 0, 0.01, dt)).toBe(Infinity);
+    expect(descentTime(0.9, NaN, 0, 0.15, 10, 0.01, dt)).toBeLessThan(descentTime(0.9, NaN, 0, 0.15, 5, 0.01, dt));
   });
 });
