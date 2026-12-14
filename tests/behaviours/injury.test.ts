@@ -99,6 +99,61 @@ describe('InjuryModel', () => {
     expect(drainTypes(m2)).not.toContain('dead');
   });
 
+  it('bleed class from the rate: thresholds, and it drops when pressed', () => {
+    const m = new InjuryModel({ timeScale: 2 });
+    // ml/s at timeScale 1: < 1.5 trickle, < 6 steady, < 15 heavy, else arterial (the rate passed includes timeScale)
+    expect([0, 0.001 * 2 * 1.4, 0.001 * 2 * 1.5, 0.001 * 2 * 5.9, 0.001 * 2 * 6, 0.001 * 2 * 14.9, 0.001 * 2 * 15].map((r) => m.classOf(r)))
+      .toEqual(['none', 'trickle', 'steady', 'steady', 'heavy', 'heavy', 'arterial']);
+    const w = m.applyHit(hit('thigh_l', 30, 'bullet', { damage: 1, local: [0.07, 0.05, 0] }), 'thigh', 1); // outer thigh: 12 ml/s
+    expect(w.arterial).toBeNull();
+    expect(w.bleedClass).toBe('heavy');
+    m.setPressure(w.id, true);
+    const ev = runFor(m, 0.1);
+    expect(w.bleedClass).toBe('steady'); // 12 × 0.4 = 4.8 ml/s
+    expect(ev.some((e) => e.type === 'bleedClass' && e.woundId === w.id && e.from === 'heavy' && e.to === 'steady')).toBe(true);
+  });
+
+  it('arteries by hit point: inner thigh opens the femoral, outer does not; never clots; a host can force or forbid it', () => {
+    const m = new InjuryModel();
+    const inner = m.applyHit(hit('thigh_l', 20, 'bullet', { local: [-0.06, 0.05, 0.02] }), 'thigh', 1);
+    const outer = m.applyHit(hit('thigh_l', 20, 'bullet', { local: [0.07, 0.05, 0] }), 'thigh', 1);
+    const back = m.applyHit(hit('neck', 20, 'bullet', { local: [0, 0, -0.045] }), 'neck', 0);
+    const side = m.applyHit(hit('neck', 20, 'bullet', { local: [0.035, 0, 0.01] }), 'neck', 1);
+    const blunt = m.applyHit(hit('thigh_l', 70, 'blunt', { local: [-0.06, 0.05, 0.02] }), 'thigh', 1);
+    expect([inner.arterial, outer.arterial, back.arterial, side.arterial, blunt.arterial]).toEqual(['femoral', null, null, 'carotid', null]);
+    expect(inner.bleedClass).toBe('arterial');
+    const forced = m.applyHit(hit('thigh_l', 20, 'bullet', { local: [0.07, 0.05, 0], arterial: true }), 'thigh', 1);
+    const forbidden = m.applyHit(hit('thigh_l', 20, 'bullet', { local: [-0.06, 0.05, 0.02], arterial: false }), 'thigh', 1);
+    expect([forced.arterial, forbidden.arterial]).toEqual(['femoral', null]);
+    const m2 = new InjuryModel();
+    const fem = m2.applyHit(hit('thigh_l', 20, 'bullet', { local: [-0.06, 0.05, 0.02] }), 'thigh', 1);
+    runFor(m2, 30);
+    expect(fem.bleeding).toBe(true);
+    expect(fem.bleedRate).toBeCloseTo(fem.bleedRate0, 12); // non-clotting
+  });
+
+  it('a hit in the edge band of a vessel region is a seeded draw: same seed same answer, the chance is about arterialEdgeChance', () => {
+    const decide = (seed: number, i: number): boolean => {
+      const m = new InjuryModel({ seed });
+      for (let k = 0; k < i; k++) m.applyHit(hit('hand_l', 1, 'bullet'), 'hand', 1); // advance the wound id
+      return m.applyHit(hit('thigh_l', 20, 'bullet', { local: [-0.015, 0.05, 0.02] }), 'thigh', 1).arterial !== null; // in the 1 cm band
+    };
+    let yes = 0;
+    for (let i = 0; i < 200; i++) { const a = decide(7, i % 20) && true; expect(decide(7, i % 20)).toBe(a); if (decide(i, 0)) yes++; }
+    expect(yes / 200).toBeGreaterThan(0.2);
+    expect(yes / 200).toBeLessThan(0.5);
+  });
+
+  it('setTimeScale changes existing wounds live; writing config.timeScale only affects later wounds', () => {
+    const a = new InjuryModel({ timeScale: 1 }), b = new InjuryModel({ timeScale: 1 });
+    for (const m of [a, b]) m.applyHit(hit('thigh_l', 12, 'bullet', { damage: 0.5 }), 'thigh', 1);
+    b.setTimeScale(10);
+    expect(b.wounds[0]!.bleedRate0 / a.wounds[0]!.bleedRate0).toBeCloseTo(10, 9);
+    for (let i = 0; i < 60; i++) { a.advance(DT); b.advance(DT); }
+    expect(b.bloodLost / a.bloodLost).toBeCloseTo(10, 6);
+    expect(b.config.timeScale).toBe(10);
+  });
+
   it('a hand flesh wound clots and never gets past wounded', () => {
     const m = new InjuryModel({ timeScale: 10 });
     m.applyHit(hit('hand_l', 8, 'bullet'), 'hand' as Zone, 1);
@@ -237,9 +292,10 @@ describe('injury layers', () => {
     const make = (): { s: ReturnType<Lib['createBehaviourStack']>; st: InstanceType<Inj['InjuryBodyState']> } => {
       const st = new I.InjuryBodyState();
       st.limb[0] = 0.5; st.limb[3] = 0.6; st.S[1] = 0.9; st.S[0] = 0.8;
+      st.S[7] = 0.1; st.S[8] = -0.05; st.S[10] = 0.7; // sustained guard: hunch, lean, right arm held in
       const s = B.createBehaviourStack(rig, B.createRng(5));
       s.start(I.createInjuryConditionDef(st), {}, { priority: B.PRIORITY.condition, fadeIn: 0 });
-      s.start(I.createHitReactionDef(st), { favour: 1 }, { priority: B.PRIORITY.reactionHigh, fadeIn: 0 });
+      s.start(I.createHitReactionDef(st), {}, { priority: B.PRIORITY.reactionHigh, fadeIn: 0 });
       return { s, st };
     };
     const T = 12.5;
@@ -250,33 +306,42 @@ describe('injury layers', () => {
         x.s.update(sensors, noWorld, T, DT);
       }
     };
+    // Under parallel load (the full suite) a single window once read > 16 B: V8 tier-up / deopt allocations land in
+    // the sampled frames. As in tests/behaviours/balance2/alloc.test.ts: warm up well past tier-up, then take the
+    // median of several measurement windows. The bound stays 16 B.
     const pre = make(); step(pre, 3000);
-    const x = make(); step(x, 20000);
+    const x = make(); step(x, 60000);
     // the model too: advance + drain with no events pending
     const m = new I.InjuryModel({ timeScale: 0.01 }); // slow: stays 'wounded' (no events) through warm-up and measurement
     m.applyHit(hit('thigh_l', 12, 'bullet', { damage: 0.3 }), 'thigh', 1);
     const sink: InjuryEvent[] = [];
     m.drain(sink);
-    for (let i = 0; i < 200000; i++) { m.advance(DT); sink.length = 0; m.drain(sink); }
+    for (let i = 0; i < 300000; i++) { m.advance(DT); sink.length = 0; m.drain(sink); }
+    const N = 20000, WINDOWS = 5;
     const ses = new Session();
     ses.connect();
-    await ses.post('HeapProfiler.startSampling', { samplingInterval: 16, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
-    const N = 20000;
-    step(x, N);
-    for (let i = 0; i < N; i++) { m.advance(DT); sink.length = 0; m.drain(sink); }
-    const { profile } = (await ses.post('HeapProfiler.stopSampling')) as unknown as { profile: { head: PNode } };
+    const wins: { per: number; sites: [string, number][] }[] = [];
+    for (let w = 0; w < WINDOWS; w++) {
+      await ses.post('HeapProfiler.startSampling', { samplingInterval: 16, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
+      step(x, N);
+      for (let i = 0; i < N; i++) { m.advance(DT); sink.length = 0; m.drain(sink); }
+      const { profile } = (await ses.post('HeapProfiler.stopSampling')) as unknown as { profile: { head: PNode } };
+      let bytes = 0;
+      const sites: [string, number][] = [];
+      const walk = (n: PNode, inside: boolean): void => {
+        const ins = inside || n.callFrame.url.includes('/src/behaviours/');
+        if (ins && n.selfSize > 0) { bytes += n.selfSize; sites.push([`${n.callFrame.functionName}@${n.callFrame.url.split('/').pop()}:${n.callFrame.lineNumber + 1}`, n.selfSize]); }
+        for (const c of n.children) walk(c, ins);
+      };
+      walk(profile.head, false);
+      sites.sort((p, q) => q[1] - p[1]);
+      wins.push({ per: bytes / N, sites });
+    }
     ses.disconnect();
-    let bytes = 0;
-    const sites: [string, number][] = [];
-    const walk = (n: PNode, inside: boolean): void => {
-      const ins = inside || n.callFrame.url.includes('/src/behaviours/');
-      if (ins && n.selfSize > 0) { bytes += n.selfSize; sites.push([`${n.callFrame.functionName}@${n.callFrame.url.split('/').pop()}:${n.callFrame.lineNumber + 1}`, n.selfSize]); }
-      for (const c of n.children) walk(c, ins);
-    };
-    walk(profile.head, false);
-    sites.sort((p, q) => q[1] - p[1]);
-    const per = bytes / N;
-    process.stderr.write(`\ninjury layers + model: ${per.toFixed(1)} B/update; top: ${sites.slice(0, 5).map(([k, v]) => `${k} ${(v / N).toFixed(1)}`).join(', ')}\n`);
+    wins.sort((p, q) => p.per - q.per);
+    const med = wins[WINDOWS >> 1]!;
+    const per = med.per, sites = med.sites;
+    process.stderr.write(`\ninjury layers + model: median ${per.toFixed(1)} B/update (windows ${wins.map((w) => w.per.toFixed(1)).join(' ')}); top: ${sites.slice(0, 5).map(([k, v]) => `${k} ${(v / N).toFixed(1)}`).join(', ')}\n`);
     expect(per, sites.slice(0, 4).map(([k, v]) => `${k} ${v}`).join(', ')).toBeLessThan(16);
-  }, 60_000);
+  }, 120_000);
 });

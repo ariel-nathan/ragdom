@@ -67,6 +67,10 @@ function travelAt(lut: Float64Array, u: number): number {
 const MAX_WIDTH = 0.7;
 /** favourLeft / favourRight: glide rate of the applied values, 1/s. */
 const FAVOUR_RATE = 0.5;
+/** headingLive: rate limit of the facing, rad/s. */
+const HEADING_RATE = Math.PI / 2;
+/** headingLive: largest angle between the facing used and the stance feet, rad. */
+const HEADING_SPAN = Math.PI / 4;
 /**
  * sink: rate limit of the applied value (1/s); stance knee flexion at 1 (rad); forward trunk lean at 1 (rad, added to the lean and to
  * the tilt give-up); pelvis-height floor drop at 1 (m); pelvisLow threshold reduction at 1; stepTrigger growth at 1. With the heels
@@ -874,6 +878,9 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   }
 
   // ---- planning ----------------------------------------------------------------------
+  let warmA = false; // warmStart as read at the start
+  let hdT = NaN; // headingLive: the rate-limited facing (NaN while headingLive is off)
+  let warmFirst = false; // warmStart: a foot was in the air at the start and its first step has not ended yet
   let sinkA = 0; // sink as applied (rate-limited)
   let favL = 0, favR = 0; // favourLeft / favourRight as applied (gliding)
   function neutralRef(): void {
@@ -1751,7 +1758,9 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       v.mgPrev = v.marginNow;
       if (v.disturbed && v.recoverySteps >= 1 && v.notCapturable === 1 && v.marginNow < -BALANCE_B_TUNING.ncGrow && v.mgRun >= BALANCE_B_TUNING.resK) { startFail(ctx, 'notCapturable'); return; }
     }
-    if (BALANCE_B_TUNING.rollFail > 0 && v.disturbed && v.mode === MODE_SWING && v.marginNow < -BALANCE_B_TUNING.rollM) {
+    // (warmStart: not in the swing of a foot that was in the air at the start: the stance foot of a body handed over mid-stride
+    // is rolling onto its toes in push-off, not over its heel)
+    if (BALANCE_B_TUNING.rollFail > 0 && !warmFirst && v.disturbed && v.mode === MODE_SWING && v.marginNow < -BALANCE_B_TUNING.rollM) {
       const k = 1 - v.swingSide;
       if (contact[k] === 1 && ftilt[k]! - hrTh[k]! > BALANCE_B_TUNING.rollTilt && ftiltRate[k]! - hrW[k]! > BALANCE_B_TUNING.rollRate) { startFail(ctx, 'footRoll'); return; }
     }
@@ -1886,8 +1895,9 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     let replant = -1;
     for (let k = 0; k < 2; k++) if (stance[k] === 1 && touchOff[k]! >= 2 && clearance[k]! > BALANCE_B_TUNING.reachDown) replant = k;
     // the first moments after the start are settling onto the ground (spawn), not a disturbance
-    const settling = ctx.elapsed < 0.9 && v.totalSteps === 0;
-    if (ctx.elapsed < 0.3) { need = false; replant = -1; }
+    // (warmStart: a body handed over while moving has no settling window)
+    const settling = !warmA && ctx.elapsed < 0.9 && v.totalSteps === 0;
+    if (!warmA && ctx.elapsed < 0.3) { need = false; replant = -1; }
     else if (settling) { need = v.marginNow < -0.03; replant = -1; }
     const sinceLand = v.time - v.lastLand;
     // trailGo: after a recovery landing the trailing foot that is unloaded and moving (dragged or lifting) is no
@@ -2036,7 +2046,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     if (!v.disturbed) {
       v.legDecay += (1 - v.legDecay) * Math.min(1, dt * 1.5);
       const fx = footFwd[0]! + footFwd[2]!, fz = footFwd[1]! + footFwd[3]!;
-      if (fx * fx + fz * fz > 0.25) v.heading += wrapPi(Math.atan2(fx, fz) - v.heading) * Math.min(1, dt * 0.8);
+      if (fx * fx + fz * fz > 0.25 && !params.headingLive) v.heading += wrapPi(Math.atan2(fx, fz) - v.heading) * Math.min(1, dt * 0.8);
     }
   }
 
@@ -3147,6 +3157,10 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       }
       v.heading = ctx.sensors.heading;
       v.mode = MODE_STAND;
+      // warmStart: a foot in the air at the start counts as knocked off (replanted on the first frame)
+      warmA = params.warmStart;
+      warmFirst = false; hdT = NaN;
+      if (warmA) for (let k = 0; k < 2; k++) if (touching[k] === 0) { touchOff[k] = 2; warmFirst = true; }
       noiseX = new SmoothNoise(ctx.rng.fork(1), 0.25, params.swayAmplitude);
       noiseZ = new SmoothNoise(ctx.rng.fork(2), 0.2, params.swayAmplitude * 1.3);
       lastPose.set(ctx.below.pose);
@@ -3165,6 +3179,21 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       ctx.out.minVelocityIterations = BALANCE_B_TUNING.velIters;
       readState(ctx);
       computeWeakness(ctx);
+      if (warmFirst && v.totalSteps > 0 && v.mode !== MODE_SWING) warmFirst = false;
+      // headingLive: the facing follows the heading param at HEADING_RATE
+      // (hdT, rate-limited; the facing used stays within HEADING_SPAN of the stance feet: the trunk is not twisted past
+      // the hips, a larger turn is taken a part at a time by the steps, which are planted along the facing)
+      if (params.headingLive) {
+        if (Number.isNaN(hdT)) hdT = v.heading;
+        const e = wrapPi(params.heading * Math.PI / 180 - hdT), st = HEADING_RATE * ctx.dt;
+        hdT = wrapPi(hdT + Math.max(-st, Math.min(st, e)));
+        let fx = 0, fz = 0;
+        for (let k = 0; k < 2; k++) if (stance[k] === 1) { fx += footFwd[2 * k]!; fz += footFwd[2 * k + 1]!; }
+        if (fx * fx + fz * fz > 0.25) {
+          const fy = Math.atan2(fx, fz);
+          v.heading = wrapPi(fy + Math.max(-HEADING_SPAN, Math.min(HEADING_SPAN, wrapPi(hdT - fy))));
+        } else v.heading = hdT;
+      } else hdT = NaN;
       // sink as applied: at most SINK_RATE per second
       if (sinkA !== params.sink) { const st = SINK_RATE * ctx.dt; sinkA += Math.max(-st, Math.min(st, params.sink - sinkA)); }
       // favourLeft / favourRight as applied: glide at FAVOUR_RATE per second (a step change does not unload the foot at once)

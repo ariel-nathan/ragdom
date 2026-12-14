@@ -3,7 +3,8 @@
  * distinct location signatures, determinism) computed from the per-run `info:` values and run hashes.
  */
 import type { Check } from '../../types.js';
-import { REACT_IMPULSES, REACT_PARTS, FROM } from './targets.js';
+import { REACT_IMPULSES, REACT_PARTS, FROM, ZONE_CASES } from './targets.js';
+import { SIG_TRACKS } from './judge.js';
 
 export interface Phase4Run {
   readonly scenario: string;
@@ -25,7 +26,7 @@ export const CROSS = {
   sigDistMin: 5,
 } as const;
 
-const SIG = ['lumF', 'lumR', 'thoF', 'thoR', 'thoL', 'neckF', 'neckL', 'kneeL', 'kneeR', 'hipFL', 'hipFR', 'shFL', 'shFR', 'shAL', 'shAR'];
+const SIG = SIG_TRACKS;
 
 const infoOf = (r: Phase4Run, name: string): number => r.checks.find((c) => c.name === `info: ${name}`)?.value ?? Number.NaN;
 const mean = (xs: number[]): number => { const v = xs.filter(Number.isFinite); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : Number.NaN; };
@@ -46,10 +47,10 @@ export function crossChecks(runs: readonly Phase4Run[]): CrossCheck[] {
     out.push({ name: `scaling ${p.label}-${from}: summed signature ${jHi}/${jLo} N·s`, pass: sig >= CROSS.sigScaleMin, value: sig, limit: CROSS.sigScaleMin, op: '>=' });
   }
   // mean signature per location (heavy hits, every direction and seed)
-  const sigs = REACT_PARTS.map((p) => {
-    const rs = runs.filter((r) => r.scenario.startsWith(`p4-react-${p.label}-`) && r.scenario.endsWith(`-${jHi}`));
-    return { label: p.label, v: SIG.map((s) => mean(rs.map((r) => infoOf(r, `signature ${s}`)))) };
-  }).filter((s) => s.v.every(Number.isFinite));
+  const sigs = [
+    ...REACT_PARTS.map((p) => ({ label: p.label, rs: runs.filter((r) => r.scenario.startsWith(`p4-react-${p.label}-`) && r.scenario.endsWith(`-${jHi}`)) })),
+    ...ZONE_CASES.map((z) => ({ label: z.label, rs: runs.filter((r) => r.scenario.startsWith(`p4-zone-${z.label}-`)) })),
+  ].map(({ label, rs }) => ({ label, v: SIG.map((s) => mean(rs.map((r) => infoOf(r, `signature ${s}`)))) })).filter((s) => s.v.every(Number.isFinite));
   for (let a = 0; a < sigs.length; a++) for (let b = a + 1; b < sigs.length; b++) {
     const d = Math.hypot(...sigs[a]!.v.map((x, i) => x - sigs[b]!.v[i]!));
     out.push({ name: `signature distinct: ${sigs[a]!.label} vs ${sigs[b]!.label}`, pass: d >= CROSS.sigDistMin, value: d, limit: CROSS.sigDistMin, op: '>=' });

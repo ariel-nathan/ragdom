@@ -136,6 +136,18 @@ export const BALANCE_B_PARAMS = {
     default: 0.003, min: 0, max: 0.03, unit: 'm',
     doc: 'Amplitude of the seeded postural sway of the capture-point reference while standing.',
   },
+  warmStart: {
+    default: false,
+    doc: 'Start on a body that is already moving (handed over by a walking layer mid-stride or when disturbed): no settling window after the start, and a foot that is in the air at the start is stepped down at once (a recovery step planned on the first frame). Read at the start.',
+  },
+  headingLive: {
+    default: false,
+    doc: 'Take the facing from the heading param instead of the feet (rate-limited to 90 deg/s): standing, closing and recovery steps use that facing. Off: the facing set at the start, then following the feet while undisturbed.',
+  },
+  heading: {
+    default: 0, min: -180, max: 180, unit: 'deg',
+    doc: 'Facing used while headingLive is on (same convention as the sensor heading: 0 = +z, positive toward +x).',
+  },
   recentre: {
     default: true,
     doc: 'After a recovery, take a small closing step to restore a normal stance.',

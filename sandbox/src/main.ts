@@ -9,7 +9,7 @@ import { runScenario } from '../../src/harness/runner';
 import { encodeRecording } from '../../src/harness/serialize';
 import type { Recording } from '../../src/harness/types';
 import { Loop } from './loop';
-import { LiveSession, parseArms } from './liveWorld';
+import { LiveSession, parseArms, parseFalls } from './liveWorld';
 import { BehavioursPanel } from './behavioursPanel';
 import { FootMarkers } from './footMarkers';
 import { PushTool } from './pushTool';
@@ -22,6 +22,7 @@ import { Overlays } from './overlays';
 import { SPEEDS, Ui } from './ui';
 import { KIND_WORDS, TOOLS, partWord, severityWord, strengthWord } from './words';
 import { WoundMarkers } from './woundMarkers';
+import { setWoundsShown, woundsShown } from './woundsPref';
 import { View } from './view';
 import { ReplayApp, installDropTarget, liveUrl, loadRecording } from './replay';
 import type { LoadedRecording, ReplaySource } from './replay';
@@ -131,6 +132,7 @@ async function main(): Promise<void> {
       onHeal: () => { if (!stopped) session.heal(selected); },
       onBleedTimeScale: (x) => session.setBleedTimeScale(x),
       onFreezeInjury: (on) => session.setInjuryFrozen(on),
+      onFalls: (choice) => { const f = parseFalls(choice); if (f && !stopped) { session.setFalls(f); markers.clear(); strip.clear(); } },
       onArms: (choice) => { const a = parseArms(choice); if (a && !stopped) session.setArms(a); },
       onRecordToggle: () => toggleRecording(),
       onRecordReplay: () => { if (lastRecording) showReplay(canvas, view, { recording: lastRecording, label: 'live session', approximatedBodies: [] }, stopLive); },
@@ -157,8 +159,10 @@ async function main(): Promise<void> {
   let session: LiveSession;
   try {
     const arms = parseArms(params.get('arms')) ?? parseArms(ui.storedArms) ?? 'natural';
-    session = await LiveSession.create({ characters: intParam('characters', 1), seed, tone: initialTone, pin: params.get('pin') === '1', terrain, balance, balanceImpl, arms });
+    const falls = parseFalls(params.get('falls')) ?? parseFalls(ui.storedFalls) ?? 'protective';
+    session = await LiveSession.create({ characters: intParam('characters', 1), seed, tone: initialTone, pin: params.get('pin') === '1', terrain, balance, balanceImpl, arms, falls });
     ui.setArms(arms);
+    ui.setFalls(falls);
   } catch (err) {
     console.error(err);
     ui.showBanner('Could not create the world', err instanceof Error ? err.message : String(err));
@@ -367,6 +371,7 @@ async function main(): Promise<void> {
       case '`': case '~': ui.toggleDev(); break;
       case '?': ui.toggleHelp(); break;
       case 'b': case 'B': session.bandage(selected); break;
+      case 'w': case 'W': setWoundsShown(!woundsShown()); break;
       case 'Escape': ui.toggleHelp(false); break;
       default: {
         const t = TOOLS.find((x) => x.key === e.key.toLowerCase());
@@ -422,7 +427,7 @@ async function main(): Promise<void> {
 
     ui.setState(session.stateOf(selected));
     ui.setConditions(session.conditionsOf(selected));
-    ui.setFlags({ paused: loop.paused, speed: loop.timeScale, balance: session.balanceChoice, arms: session.arms, tone: session.tone.tone, pinned: session.pinned });
+    ui.setFlags({ paused: loop.paused, speed: loop.timeScale, balance: session.balanceChoice, arms: session.arms, falls: session.fallsMode, tone: session.tone.tone, pinned: session.pinned });
 
     view.render();
 
