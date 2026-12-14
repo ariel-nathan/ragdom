@@ -312,6 +312,24 @@ export const REACH_TABLE = Float64Array.of(
 );
 
 /**
+ * Reach model with the pelvis pitch reach assist (reachPitch 1, reachTable 2): REACH_TABLE with the backward row re-measured.
+ * Measure: the distance travelled toward the target on recovery swings commanded at least 0.6 m (reach cap off,
+ * reachModel 0; pushes 30-75 in 8 directions, hits 60, shoves, double pushes, seeds 1-5, the round-14 candidate) -- the
+ * level where the travel saturates; a percentile over all swings is diluted by the short commands. Backward at <= 0.29 s:
+ * median 0.66 m, mean 0.65 (38 swings) with the assist against 0.57 / 0.55 (56) without it, a ratio of 1.16 (reachBack
+ * 1.15 on REACH_TABLE was that ratio); 0.69 = 1.15 x 0.6 is used. At about 0.31 s the travel is 0.74-0.77 (9 swings), but
+ * a time-dependent row (0.66 / 0.75 / 0.75) cost push 100 backward pass 30 -> 20 of 30, so the row is flat. Backward-outward
+ * long commands are too few (5, median 0.38) to re-measure: kept at 0.5. Other rows as REACH_TABLE.
+ */
+export const REACH_TABLE_PITCH = Float64Array.of(
+  0.63, 0.63, 0.63, // forward
+  0.57, 0.57, 0.57, // forward-outward
+  0.54, 0.54, 0.54, // outward
+  0.5, 0.5, 0.51, // backward-outward
+  0.69, 0.69, 0.69, // backward
+);
+
+/**
  * Reach model for the accurate swing (toeRef, swingPelvisLead, swingOuter 1.2, swingPeak 0.55): the longest commanded
  * step that lands within 5 cm and 40 ms of the plan in every state of the landing map (landmap.ts, push45 and push60,
  * seed 1), by direction (rows as REACH_TABLE) and duration REACH_T_ACC.
@@ -326,7 +344,7 @@ export const REACH_TABLE_ACC = Float64Array.of(
 );
 
 export function reachLimit(latOut: number, lon: number, T: number, weakness: number, table = 0): number {
-  const tab = table === 1 ? REACH_TABLE_ACC : REACH_TABLE, ts = table === 1 ? REACH_T_ACC : REACH_T;
+  const tab = table === 1 ? REACH_TABLE_ACC : table === 2 ? REACH_TABLE_PITCH : REACH_TABLE, ts = table === 1 ? REACH_T_ACC : REACH_T;
   // direction: inward steps (latOut < 0) use the forward/backward rows
   const ang = Math.atan2(Math.max(0, latOut), lon) * 180 / Math.PI;
   let i = 0;

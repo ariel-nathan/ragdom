@@ -226,6 +226,12 @@ export const BALANCE_B_TUNING = {
   // descSwOnly: with descDrive the touchdown goal is the swing reach height only (the stance legs' predicted reach drops with a long
   // swing's predicted hip travel and took the pelvis to the floor)
   descSwOnly: 0,
+  // heelRise > 0: the stance foot's pitch is commanded. When the stance leg's IK needs more dorsiflexion than hrStop - hrMargin (deg; the
+  // ankle's physical stop is 25 deg), the foot target pitches heel-up about its toe edge by the excess (at most hrRate rad/s change), so
+  // the ankle stays inside its range under the PD instead of sitting on the stop while the foot rocks on its toe (stance load chatter at
+  // ~9 Hz in long swings). While the heel is up by more than hrOn rad the foot's support rectangle is the toe strip (hrStrip m long), and
+  // the foot-roll give-up rules read the tilt beyond the commanded pitch
+  heelRise: 0, hrStop: 25, hrMargin: 5, hrRate: 4, hrOn: 0.03, hrStrip: 0.03,
   // descPred: fraction of the remaining swing time over which descA predicts the hip for the stance legs' reach (1 = to touchdown)
   descPred: 1,
   // descUp > 0: before swing phase descUp, when the touchdown height is above the profile, the profile rises toward it at pelvisRise m/s
@@ -351,6 +357,8 @@ export interface BalanceBDebug {
   readonly descGoal: Float64Array;
   /** descA: current descent profile [height (m; NaN when no descent runs), speed (m/s, down)]: the state geometry.ts descentTime takes. */
   readonly descState: Float64Array;
+  /** heelRise: commanded heel-up pitch per foot (rad) and the flat-foot dorsiflexion the stance IK asked for (rad). */
+  readonly heel: Float64Array;
   /** Capture point (x, z), its reference (x, z) and the heading (rad). */
   readonly xiDbg: Float64Array;
   recoverySteps: number;
@@ -481,6 +489,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   const planIn = createStepPlanInput(footHX, footHZ), plan = createStepPlan();
   planIn.minWidth = MIN_WIDTH; planIn.maxWidth = MAX_WIDTH;
   const tmpRect = makeRect(footHX, footHZ);
+  /** heelRise: commanded heel-up pitch of each foot (rad) and its rate (rad/s). */
+  const hrTh = new Float64Array(2), hrW = new Float64Array(2), hrF = new Float64Array(3);
   const P = new Float64Array(3), Q = new Float64Array(4);
   const com = new Float64Array(3), vel = new Float64Array(3);
   const capP = new Float64Array(2);
@@ -531,7 +541,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     mode: 0, swingSide: -1, swingPhase: 0, swingDur: 0, shortfall: 0, notCapturable: 0, capSteps: 0, capResidual: 0, ncConfirmed: 0, recoverySteps: 0, totalSteps: 0, desperation: 0, legDecay: 1, disturbed: false, closing: false,
     failReason: '', weakness: 1, ffClamp: 1, ffTorque: 0, marginNow: 0, marginPred: 0,
     xi, xiP, xiRef, copDes, swingRef, swingTarget, pelvisCmd, copEst, copI, ffJoint: tq.joint, swingIk: new Float64Array(4),
-    extForce, extConf: 0, ffHoriz, descGoal: new Float64Array(2), descState: new Float64Array(2), xiDbg: new Float64Array(5),
+    extForce, extConf: 0, ffHoriz, descGoal: new Float64Array(2), descState: new Float64Array(2), heel: new Float64Array(4), xiDbg: new Float64Array(5),
   };
 
   const hfx = (): number => Math.sin(v.heading);
@@ -595,6 +605,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       footFwd[2 * k] = fx; footFwd[2 * k + 1] = fz;
       const r = rect[k]!;
       r.cx = footPos[3 * k]!; r.cz = footPos[3 * k + 2]!; r.fx = fx; r.fz = fz;
+      toeStrip(k);
     }
     {
       // terrain plane: slow mean of the raw contact normals (snapped at the first contact)
@@ -1271,7 +1282,17 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     for (let k = 0; k < 2; k++) {
       const r = rect[k]!;
       r.cx = footPos[3 * k]!; r.cz = footPos[3 * k + 2]!; r.fx = footFwd[2 * k]!; r.fz = footFwd[2 * k + 1]!;
+      toeStrip(k);
     }
+  }
+
+  /** heelRise: with the heel commanded up, the foot's support rectangle is the strip at its toe edge. */
+  function toeStrip(k: number): void {
+    const r = rect[k]!;
+    if (BALANCE_B_TUNING.heelRise > 0 && hrTh[k]! > BALANCE_B_TUNING.hrOn) {
+      const hs = BALANCE_B_TUNING.hrStrip * 0.5, off = footHZ * Math.cos(hrTh[k]!) - hs;
+      r.cx = r.cx + r.fx * off; r.cz = r.cz + r.fz * off; r.hz = hs;
+    } else r.hz = footHZ;
   }
 
   /**
@@ -1424,7 +1445,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     if (v.disturbed && v.staggerT > params.maxStaggerTime) { startFail(ctx, 'staggerTimeout'); return; }
     if (BALANCE_B_TUNING.edgeFail > 0 && v.disturbed && v.marginNow < -BALANCE_B_TUNING.edgeM) {
       for (let k = 0; k < 2; k++) {
-        if (contact[k] === 1 && stance[k] === 1 && ftilt[k]! > BALANCE_B_TUNING.edgeTilt) { startFail(ctx, 'footRoll'); return; }
+        if (contact[k] === 1 && stance[k] === 1 && ftilt[k]! - hrTh[k]! > BALANCE_B_TUNING.edgeTilt) { startFail(ctx, 'footRoll'); return; }
       }
     }
     if (BALANCE_B_TUNING.resFail > 0) {
@@ -1432,7 +1453,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       v.resPrev = v.mode === MODE_SWING ? v.capResidual : 0;
       const wh = Math.sqrt(s.states[pelvis * 13 + 10]! ** 2 + s.states[pelvis * 13 + 12]! ** 2);
       if (v.disturbed && v.mode === MODE_SWING && v.recoverySteps <= 1 && v.capResidual > BALANCE_B_TUNING.resFail && v.resRun >= BALANCE_B_TUNING.resK
-        && wh > BALANCE_B_TUNING.resW && Math.hypot(xi[0]! - com[0]!, xi[1]! - com[2]!) > BALANCE_B_TUNING.resXi && ftilt[1 - v.swingSide]! > BALANCE_B_TUNING.resTilt) { startFail(ctx, 'notCapturable'); return; }
+        && wh > BALANCE_B_TUNING.resW && Math.hypot(xi[0]! - com[0]!, xi[1]! - com[2]!) > BALANCE_B_TUNING.resXi && ftilt[1 - v.swingSide]! - hrTh[1 - v.swingSide]! > BALANCE_B_TUNING.resTilt) { startFail(ctx, 'notCapturable'); return; }
     }
     if (BALANCE_B_TUNING.ncGrow > 0) {
       if (v.marginNow < v.mgPrev - 1e-4) v.mgRun++; else if (v.marginNow > v.mgPrev + 1e-4) v.mgRun = 0;
@@ -1441,7 +1462,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     }
     if (BALANCE_B_TUNING.rollFail > 0 && v.disturbed && v.mode === MODE_SWING && v.marginNow < -BALANCE_B_TUNING.rollM) {
       const k = 1 - v.swingSide;
-      if (contact[k] === 1 && ftilt[k]! > BALANCE_B_TUNING.rollTilt && ftiltRate[k]! > BALANCE_B_TUNING.rollRate) { startFail(ctx, 'footRoll'); return; }
+      if (contact[k] === 1 && ftilt[k]! - hrTh[k]! > BALANCE_B_TUNING.rollTilt && ftiltRate[k]! - hrW[k]! > BALANCE_B_TUNING.rollRate) { startFail(ctx, 'footRoll'); return; }
     }
     if (contact[0] === 0 && contact[1] === 0) v.bothOff += ctx.dt; else v.bothOff = 0;
     if (v.bothOff > 0.25 && ctx.elapsed > 0.5) { startFail(ctx, 'feetOffGround'); return; }
@@ -2316,6 +2337,39 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     out[0] = x; out[1] = y; out[2] = z;
   }
 
+  /**
+   * Stance leg IK to the planted sole (solePt, footQ from nrm / fwd); with heelRise the foot pitches heel-up about its toe edge by the
+   * dorsiflexion the flat-foot solution needs beyond hrStop - hrMargin, rate-limited, and the leg is solved again to that foot.
+   */
+  function stanceSolve(k: number, pel: Float64Array, Qx: Float64Array, dt: number, pose: BehaviourContext['out']['pose']): void {
+    const L = ik[k]!;
+    L.solve(pel, 0, Qx, 0, solePt, 0, footQ, 0, kneeDir, 0, pose);
+    const T = BALANCE_B_TUNING;
+    if (!(T.heelRise > 0) || stance[k] !== 1 || contact[k] !== 1) return;
+    // foot forward axis in the sole plane
+    const dn = fwd[0]! * nrm[0]! + fwd[1]! * nrm[1]! + fwd[2]! * nrm[2]!;
+    let fx = fwd[0]! - nrm[0]! * dn, fy = fwd[1]! - nrm[1]! * dn, fz = fwd[2]! - nrm[2]! * dn;
+    const fl = Math.sqrt(fx * fx + fy * fy + fz * fz) || 1;
+    fx /= fl; fy /= fl; fz /= fl;
+    const sx = L.knee[0]! - L.ankle[0]!, sy = L.knee[1]! - L.ankle[1]!, sz = L.knee[2]! - L.ankle[2]!;
+    const dorsi = Math.atan2(sx * fx + sy * fy + sz * fz, sx * nrm[0]! + sy * nrm[1]! + sz * nrm[2]!);
+    const want = Math.max(0, dorsi - (T.hrStop - T.hrMargin) * Math.PI / 180);
+    debug.heel[2 + k] = dorsi;
+    const prev = hrTh[k]!, lim = T.hrRate * dt;
+    const th = Math.min(Math.max(want, prev - lim), prev + lim);
+    hrTh[k] = th; hrW[k] = dt > 0 ? (th - prev) / dt : 0; debug.heel[k] = th;
+    if (th < 1e-4) return;
+    const c = Math.cos(th), sn = Math.sin(th), h = footHZ;
+    // pivot at the toe edge; heel up: normal tilts forward, forward axis tilts down
+    const px = solePt[0]! + fx * h, py = solePt[1]! + fy * h, pz = solePt[2]! + fz * h;
+    solePt[0] = px - h * (fx * c - nrm[0]! * sn); solePt[1] = py - h * (fy * c - nrm[1]! * sn); solePt[2] = pz - h * (fz * c - nrm[2]! * sn);
+    const n0 = nrm[0]!, n1 = nrm[1]!, n2 = nrm[2]!;
+    nrm[0] = n0 * c + fx * sn; nrm[1] = n1 * c + fy * sn; nrm[2] = n2 * c + fz * sn;
+    hrF[0] = fx * c - n0 * sn; hrF[1] = fy * c - n1 * sn; hrF[2] = fz * c - n2 * sn;
+    footRotation(nrm, 0, hrF, 0, mat, footQ, 0);
+    L.solve(pel, 0, Qx, 0, solePt, 0, footQ, 0, kneeDir, 0, pose);
+  }
+
   function writeLegs(ctx: BehaviourContext): void {
     const out = ctx.out;
     // a supporting foot that has slipped is re-anchored where it is (never dragged back across the ground)
@@ -2365,11 +2419,13 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
           // lowers during long steps), which would bend this leg and lift the foot straight off the ground again
           // (bounce after touchdown, re-plant steps). Solve it from the actual pelvis height instead.
           pVirt[0] = pelvisCmd[0]!; pVirt[1] = Math.max(pelvisCmd[1]!, P[1]!); pVirt[2] = pelvisCmd[2]!;
-          ik[k]!.solve(pVirt, 0, Qs, 0, solePt, 0, footQ, 0, kneeDir, 0, out.pose);
+          stanceSolve(k, pVirt, Qs, ctx.dt, out.pose);
         } else {
-          ik[k]!.solve(pelvisCmd, 0, Qs, 0, solePt, 0, footQ, 0, kneeDir, 0, out.pose);
+          stanceSolve(k, pelvisCmd, Qs, ctx.dt, out.pose);
         }
+        if (stance[k] !== 1 || contact[k] !== 1) { hrTh[k] = 0; hrW[k] = 0; }
       } else {
+        hrTh[k] = 0; hrW[k] = 0;
         const total = v.swingDur + v.swingHold;
         const s = v.swingT / total;
         const ds = ctx.dt * v.swRate / total;
