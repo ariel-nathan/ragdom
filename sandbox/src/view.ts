@@ -15,10 +15,10 @@ export interface ViewBody {
 }
 
 const BACKGROUND = 0x15181d;
-// A calm mannequin: light neutral body, left and right side faintly tinted (cool / warm) so gait stays readable.
-const HUE_LEFT = 0x9db4d0;
-const HUE_RIGHT = 0xd8b597;
-const HUE_CENTRE = 0xc9cdd3;
+// Left blue, right orange, centre green: the sides stay easy to tell apart in motion.
+const HUE_LEFT = 0x4aa3ff;
+const HUE_RIGHT = 0xff9a3c;
+const HUE_CENTRE = 0x5fd08a;
 const HUE_PROP = 0xc58bff;
 const HUE_STATIC = 0x6b7280;
 const MARKER_LIFETIME_MS = 1200;
