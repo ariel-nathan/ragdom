@@ -19,6 +19,23 @@ import type { ControlFrame } from '../behaviours/types.js';
  */
 export const DEFAULT_PASSIVE_FRICTION = 0.001;
 
+/**
+ * Default passive damping of motor-off joints, as the damping ratio ζ of the limb hanging from each
+ * joint: c_j = 2·ζ·sqrt(m_j·g·d_j·I_j) over the distal chain (muscles.ts, passiveDampingCoefficients).
+ * At 0.4 (N·m·s/rad): clavicle 2.6, shoulder 2.1, elbow 0.41, wrist 0.04, neck 1.2, head 0.43,
+ * hip 10.0, knee 1.8, ankle 0.08; the two spine joints 0 (they carry the trunk, which never hangs from
+ * them, and damping them slowed a limp fold by up to 0.3 s).
+ *
+ * Velocity-proportional, so it cannot hold a posture: Jolt's motor-off friction limit is set each step
+ * to DEFAULT_PASSIVE_FRICTION·τmax + c·|ω_rel|. Dry friction alone (0.1 %) leaves a limp limb swinging:
+ * an arm released forward over a pinned pelvis was still moving after 10 s (hand path 8.4 m). With
+ * 0.4 it is at rest (< 5 cm/s) within 2.0–2.75 s standing and 0.4–1.25 s lying on the back, in about
+ * two swings. Limp folds keep their speed (head down 0.3 m: crouch 0.55 s, lean 0.55, kneel 0.45,
+ * chair 0.62, ground sit 1.75 -> 1.50, rest stand 1.40 -> 1.43, B hand-off 0.83 -> 0.92) and a limp
+ * collapse comes to rest sooner (phase 1: 3.93 -> 2.45 s).
+ */
+export const DEFAULT_PASSIVE_DAMPING = 0.4;
+
 export interface MuscleOptions {
   /**
    * Passive joint friction torque when the motor is off (tone ~ 0), as a fraction of
@@ -26,6 +43,11 @@ export interface MuscleOptions {
    * motor is off, so tone scaling would change nothing). Default DEFAULT_PASSIVE_FRICTION (0.001).
    */
   readonly passiveFriction?: number;
+  /**
+   * Passive damping of motor-off joints as the damping ratio of the limb hanging from each joint
+   * (velocity-proportional, zero at rest). Default DEFAULT_PASSIVE_DAMPING. 0 disables it.
+   */
+  readonly passiveDamping?: number;
   /** Effective tone below which the motor is switched off. Default 1e-3. */
   readonly minTone?: number;
 }
@@ -39,8 +61,10 @@ export interface MuscleSystem {
    *   damping  c   = 2 · dampingRatio_j · sqrt(k · jointChainInertia_j)
    *   torque   τ   = jointMaxTorque_j · max(0, torqueScale_j)
    * then applies every assist force/torque of the frame and sums their magnitudes.
+   * `states` (optional, STATE_STRIDE floats per part, this step's) enables the passive damping of
+   * motor-off joints; the world always passes them.
    */
-  apply(frame: ControlFrame): void;
+  apply(frame: ControlFrame, states?: Float32Array): void;
   /** Joint targets sent in the last `apply` (4 floats per joint, q = parent⁻¹·child). */
   readonly targets: Float32Array;
   /** Drives sent in the last `apply` (stiffness, damping, maxTorque per joint). */
