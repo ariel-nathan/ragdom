@@ -188,6 +188,10 @@ export const BALANCE_B_PARAMS = {
     default: 0, min: 0, max: 2, unit: '',
     doc: 'Single-support stance: 0 none, 1 lift the left foot, 2 the right. The weight moves over the other foot, the named foot comes up about 5 cm and stays in the air (it is never stepped on); when the stance foot cannot hold the body, balanceLost {reason: \'singleSupport\'}. Back to 0 sets the foot down where it was.',
   },
+  shuffle: {
+    default: 0, min: 0, max: 1, unit: '',
+    doc: 'Liveliness: now and then a small weight-shift step while standing still and undisturbed (0 = never). At 1 about one every 13 s on average with the weight even, more often while the weight is held on one foot (a favoured wound, a lean); the lighter foot moves a few centimetres toward its normal place under the body. Each one is a voluntary step (step and footDown events, no balanceLost / balanceRecovered); seeded, so a run repeats exactly.',
+  },
   recentre: {
     default: true,
     doc: 'After a recovery, take a small closing step to restore a normal stance.',
