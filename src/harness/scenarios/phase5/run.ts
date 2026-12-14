@@ -26,6 +26,7 @@ import { AnimatedGetUp, type GetUpCondition } from '../../../behaviours/library/
 import { partClearance } from '../../../behaviours/library/getup/geom.js';
 import { AnimatedLocomotion } from '../../../behaviours/library/locomotion/animated/animatedLocomotion.js';
 import { STATE_STRIDE, type Vec3 } from '../../../core/types.js';
+import { applyTrunkImpulse } from '../../../rig/variants.js';
 import { createWorld } from '../../../world/index.js';
 import { flatTerrain, slopeGround, type Terrain } from '../terrain.js';
 import { holdSpawnPose, spawnOnTerrain } from '../terrainSpawn.js';
@@ -122,6 +123,8 @@ export interface Phase5Analysis {
   /** Hand-over: largest part velocity change over the switch (m/s), and the take-over's own pelvis speed (m/s). */
   readonly handoverDv: number;
   readonly limitViolationDeg: number;
+  /** Largest joint-limit violation during the fall before the first get-up (information only). */
+  readonly fallLimitDeg: number;
   /** Interrupt: peak part speed in the 1 s after the shove (m/s); bodyFall running after it; stood again later. */
   readonly shoveSpeed: number;
   readonly fallRestarted: boolean;
@@ -204,7 +207,7 @@ function runIn(world: World, s: Phase5Scenario): Phase5Analysis {
   });
   const N = Math.round(DURATION * 60);
   let fell = false, startPose = '', clip = '', refused = '', restT = Number.NaN, startT = Number.NaN, handoverT = Number.NaN;
-  let stood = false, lost = false, pen = 0, clipPen = 0, lim = 0, handoverDv = 0, shoveT = Number.NaN, shoveSpeed = 0;
+  let stood = false, lost = false, pen = 0, clipPen = 0, lim = 0, fallLim = 0, handoverDv = 0, shoveT = Number.NaN, shoveSpeed = 0;
   let fallRestarted = false, stoodAgain = false, obstaclePlaced = false, secondHandover = Number.NaN;
   let rank = -1, blendJump = 0, blendSpeed = 0, playSpeed = 0, guardLift = 0, slipHand = 0, slipFoot = 0;
   const prevV = new Float64Array(3 * P);
@@ -220,7 +223,7 @@ function runIn(world: World, s: Phase5Scenario): Phase5Analysis {
         startFall(c, { start: 'direct', ...(s.wakeAt !== undefined ? { consciousness: 0 } : {}) });
       } else if (s.pushDir !== undefined) {
         const d = dirVector(s.pushDir, heading);
-        c.applyImpulse('spine_upper', [d[0] * PUSH_IMPULSE, 0, d[2] * PUSH_IMPULSE]);
+        applyTrunkImpulse(c, 'spine_upper', [d[0] * PUSH_IMPULSE, 0, d[2] * PUSH_IMPULSE]);
       }
     }
     if (anim && i === 2) { anim.enable(); anim.setVelocity(Math.sin(heading), Math.cos(heading)); }
@@ -235,13 +238,13 @@ function runIn(world: World, s: Phase5Scenario): Phase5Analysis {
       if (at) {
         shoveT = simT;
         const d = dirVector(0, heading);
-        c.applyImpulse('spine_upper', [-d[0] * INTERRUPT_PUSH, 0, -d[2] * INTERRUPT_PUSH]);
+        applyTrunkImpulse(c, 'spine_upper', [-d[0] * INTERRUPT_PUSH, 0, -d[2] * INTERRUPT_PUSH]);
         log('shove');
       }
     }
     if (Number.isFinite(handoverT) && Math.abs(simT - (handoverT + PUSH_AFTER)) < 0.5 / 60 && s.kind === 'getUp') {
       const d = dirVector(180, heading);
-      c.applyImpulse('spine_upper', [d[0] * LIGHT_PUSH, 0, d[2] * LIGHT_PUSH]);
+      applyTrunkImpulse(c, 'spine_upper', [d[0] * LIGHT_PUSH, 0, d[2] * LIGHT_PUSH]);
     }
     world.step();
     if (anim) anim.update();
@@ -303,8 +306,11 @@ function runIn(world: World, s: Phase5Scenario): Phase5Analysis {
     }
     if (Number.isFinite(shoveT) && simT > shoveT && c.behaviours.layers.some((l) => l.behaviour === 'bodyFall' && l.status === 'running')) fallRestarted = true;
     if (i % 6 === 0) {
+      // joint limits from the first get-up on (the fall and the rest before it are the fall behaviour's and the
+      // ragdoll's, judged in phase 3; their largest violation is kept apart as fallLimitDeg)
       const dg = c.diagnostics();
-      if (dg.maxLimitViolationDeg > lim) lim = dg.maxLimitViolationDeg;
+      if (Number.isFinite(startT)) { if (dg.maxLimitViolationDeg > lim) lim = dg.maxLimitViolationDeg; }
+      else if (dg.maxLimitViolationDeg > fallLim) fallLim = dg.maxLimitViolationDeg;
     }
     if (gu.state === 'playing' || (Number.isFinite(startT) && blendJump === 0)) {
       const ps = gu.player.stats;
@@ -331,6 +337,6 @@ function runIn(world: World, s: Phase5Scenario): Phase5Analysis {
     blocked: gu.counts.blocked, restToStart: Number.isFinite(startT) && Number.isFinite(restT) ? startT - restT : Number.NaN,
     timeToStand: Number.isFinite(handoverT) && Number.isFinite(startT) ? handoverT - startT : Number.NaN, stood,
     penetration: pen, clipPenetration: clipPen, blendJump, blendSpeed, playSpeed, guardLift, slipHand, slipFoot, handoverDv,
-    limitViolationDeg: lim, shoveSpeed, fallRestarted, stoodAgain, hash: h.toString(16), events,
+    limitViolationDeg: lim, fallLimitDeg: fallLim, shoveSpeed, fallRestarted, stoodAgain, hash: h.toString(16), events,
   };
 }

@@ -73,7 +73,10 @@ for (const [label, rig] of RIGS) {
           forwardKinematics(rig, smp.pose, smp.rootPosition, smp.rootRotation, st, 7);
           let low = Infinity;
           for (let i = 0; i < rig.partCount; i++) low = Math.min(low, partLowestY(rig, st, 7, i));
-          expect(low, `${spec.name} t=${t.toFixed(1)}`).toBeGreaterThan(-0.002);
+          // the raw clip, not what is shown: the free-limb smoothing lets a swinging hand graze up to 1.8 cm into the floor
+          // (prone, 0.4-0.5 s) and a planted foot rolling onto its toe dips a box corner 3.8 mm (kneeling); the player lifts
+          // free hands and feet and guards the whole body (next test: < 2 mm on every clip). Measured 2026-12-14.
+          expect(low, `${spec.name} t=${t.toFixed(1)}`).toBeGreaterThan(-0.025);
         }
         // ends standing on both feet
         clip.sample(clip.duration, smp);
@@ -114,7 +117,22 @@ for (const [label, rig] of RIGS) {
       expect(r[0]!.source.stepLeg).toBe('r');
     });
 
-    it('player: starts exactly where the body lies, ends at the clip, allocation-free per step', () => {
+    it('player, every clip from its own start pose on flat ground: nothing through the ground, no kick, planted hands still', () => {
+      for (const src of builtinLibrary(rig)) {
+        const player = new GetUpPlayer(rig, FLAT);
+        const st = statesOf(rig, src, 0, -0.4, 0, 0);
+        const pl = player.placement;
+        pl.source = src; pl.yaw = -0.4; pl.ox = 0; pl.oz = 0; pl.groundY = 0;
+        player.begin(st);
+        while (player.step(1 / 60));
+        expect(player.stats.playPenetration, src.name).toBeLessThan(0.002);
+        expect(player.stats.blendPenetration, src.name).toBeLessThan(0.002);
+        expect(Math.max(player.stats.playMaxSpeed, player.stats.blendMaxSpeed), src.name).toBeLessThan(4.5);
+        expect(player.stats.slipHand, src.name).toBeLessThan(0.002);
+      }
+    });
+
+    it('player: starts exactly where the body lies, ends at the clip, bounded allocation per step', () => {
       const lib = builtinLibrary(rig), src = lib.find((s) => s.name === 'prone')!;
       const player = new GetUpPlayer(rig, FLAT);
       const st = statesOf(rig, src, 0, 0.3, 0.5, 0.5);

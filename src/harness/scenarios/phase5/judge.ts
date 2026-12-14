@@ -55,7 +55,7 @@ export function phase5Checks(s: Phase5Scenario, a: Phase5Analysis): Check[] {
     out.push(check('planted hand / foot slip', Math.max(a.slipHand, a.slipFoot) <= LIMITS.slip, Math.max(a.slipHand, a.slipFoot), LIMITS.slip, 'm', '<='));
   }
   if (a.handovers > 0 && s.kind !== 'interrupt') out.push(check('hand-over velocity change', a.handoverDv <= LIMITS.handoverDv, a.handoverDv, LIMITS.handoverDv, 'm/s', '<='));
-  out.push(check('joint limits', a.limitViolationDeg <= LIMITS.limitViolationDeg, a.limitViolationDeg, LIMITS.limitViolationDeg, 'deg', '<='));
+  if (a.attempts > 0) out.push(check('joint limits (from the get-up on)', a.limitViolationDeg <= LIMITS.limitViolationDeg, a.limitViolationDeg, LIMITS.limitViolationDeg, 'deg', '<='));
   return out;
 }
 

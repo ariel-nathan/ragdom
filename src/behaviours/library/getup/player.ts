@@ -40,8 +40,8 @@ const DEG = Math.PI / 180;
 const HAND_CLEAR = 0.05;
 /** A free hand / foot (and forearm / shin) is kept this far above the ground plane (m). */
 const LIFT_MARGIN = 0.003;
-/** Largest change of an arm DOF per step while the arm follows its blend path (rad). */
-const MAX_DQ = 0.07;
+/** Largest change of the arm's joint vector (norm, rad) per step while the arm follows its blend path. */
+const MAX_DQ = 0.06;
 const UP = Float64Array.of(0, 1, 0);
 const FWD = Float64Array.of(0, 0, 1);
 
@@ -124,6 +124,7 @@ export class GetUpPlayer implements KinematicClipProvider {
   private readonly m0Pos = new Float64Array(3);
   private readonly m0Rot = new Float64Array(4);
   private m0Pen = 0;
+  private readonly m0Res: Float64Array;
   private readonly m0Hand = new Float64Array(6);
   private readonly m0Foot = new Float64Array(6);
   private readonly m0FootQ = new Float64Array(8);
@@ -186,6 +187,7 @@ export class GetUpPlayer implements KinematicClipProvider {
     this.targets = new Float64Array(PS * P);
     this.prevTargets = new Float64Array(PS * P);
     this.fkSt = new Float64Array(PS * P);
+    this.m0Res = new Float64Array(3 * P);
     this.pose = new Float32Array(4 * J);
     this.m0Pose = new Float32Array(4 * J);
     this.smp = createGetUpSample(rig);
@@ -250,6 +252,14 @@ export class GetUpPlayer implements KinematicClipProvider {
       if (c < pen) pen = c;
     }
     this.m0Pen = pen;
+    // residual of each part between the body as measured and the measured joint pose put through FK (the joints of a
+    // limp or pressed body sit apart by up to a few cm): added back, fading out with the blend, so the first step
+    // starts exactly where the body is
+    forwardKinematics(rig, this.m0Pose, this.m0Pos, this.m0Rot, this.fkSt, PS);
+    for (let i = 0; i < P; i++) {
+      const so = STATE_STRIDE * i, o = PS * i;
+      for (let k = 0; k < 3; k++) this.m0Res[3 * i + k] = states[so + k]! - this.fkSt[o + k]!;
+    }
     // arms trapped under the trunk: a forearm or hand below a trunk part that lies over it
     this.trapped = 0;
     for (let a = 0; a < 2; a++) {
@@ -334,7 +344,6 @@ export class GetUpPlayer implements KinematicClipProvider {
     }
     if (!any) for (let i = 0; i < P; i++) { const cl = this.clearance(st, i); if (cl < fit) fit = cl; }
     if (Number.isFinite(fit) && Math.abs(fit) > 1e-5) this.shift(st, -fit / Math.max(0.2, n[1]!));
-    if (DEBUG && this.t > 0.36 && this.t < 0.47) console.log(`gu fit t=${this.t.toFixed(3)} fit=${fit.toFixed(4)} any=${any} locks=${this.lockOn.join('')}`);
     // ---- 5. contacts: lock, IK
     this.contacts(st, dt);
     this.liftFree(st);
@@ -364,15 +373,16 @@ export class GetUpPlayer implements KinematicClipProvider {
       forwardKinematics(rig, pose, bp, br, st, PS);
       this.blendArms(st, ub, br);
       this.blendLegs(st, ub, br);
+      const r = 1 - w, res = this.m0Res;
+      for (let i = 0; i < P; i++) { const o = PS * i; st[o] = st[o]! + res[3 * i]! * r; st[o + 1] = st[o + 1]! + res[3 * i + 1]! * r; st[o + 2] = st[o + 2]! + res[3 * i + 2]! * r; }
     }
     // ---- 7. guard: no part below the ground plane (the measured start penetration allowed, fading with the blend)
     const allow = this.m0Pen * (1 - w);
     let low = Infinity, lowI = -1;
     for (let i = 0; i < P; i++) { const cl = this.clearance(st, i); if (cl < low) { low = cl; lowI = i; } }
-    if (DEBUG && low < allow - 0.02) console.log(`gu lift t=${this.t.toFixed(2)} ub=${ub.toFixed(2)} part=${rig.partNames[lowI]} low=${low.toFixed(3)} allow=${allow.toFixed(3)}`);
+    if (DEBUG && (low < allow - 0.005 || (ub < 1 && ub > 0.25 && ub < 0.5))) console.log(`gu lift t=${this.t.toFixed(2)} ub=${ub.toFixed(2)} part=${rig.partNames[lowI]} low=${low.toFixed(3)} allow=${allow.toFixed(3)}`);
     let lift = 0;
     if (low < allow - 1e-4) { lift = (allow - low) / Math.max(0.2, n[1]!); this.shift(st, lift); low = allow; }
-    if (DEBUG && this.t > 0.36 && this.t < 0.47) { const fo = PS * this.footP[0]!, po = PS * rig.pelvis; console.log(`gu foot t=${this.t.toFixed(3)} ub=${ub.toFixed(4)} foot=${st[fo]!.toFixed(3)},${st[fo + 1]!.toFixed(3)},${st[fo + 2]!.toFixed(3)} pel=${st[po]!.toFixed(3)},${st[po + 1]!.toFixed(3)},${st[po + 2]!.toFixed(3)} lift=${lift.toFixed(4)}`); }
     const blend = ub < 1;
     const s = this.stats;
     if (blend) { if (lift > s.blendGuardLift) s.blendGuardLift = lift; if (-low > s.blendPenetration) s.blendPenetration = -low; }
@@ -668,9 +678,12 @@ export class GetUpPlayer implements KinematicClipProvider {
       sv.setTarget(st, pp, null, PS);
       sv.solve(q, this.qPrev, this.qW, 8);
       // rate limit (rad per step): the solver now and then jumps to another branch for a frame (measured up to 9 m/s)
-      for (let k = 0; k < q.length; k++) {
-        const d = q[k]! - this.qPrev[k]!;
-        if (d > MAX_DQ) q[k] = this.qPrev[k]! + MAX_DQ; else if (d < -MAX_DQ) q[k] = this.qPrev[k]! - MAX_DQ;
+      // (the whole step scaled so its norm stays under MAX_DQ: the hand moves at most ~MAX_DQ x arm length per step)
+      let n2 = 0;
+      for (let k = 0; k < q.length; k++) { const d = q[k]! - this.qPrev[k]!; n2 += d * d; }
+      if (n2 > MAX_DQ * MAX_DQ) {
+        const f = MAX_DQ / Math.sqrt(n2);
+        for (let k = 0; k < q.length; k++) q[k] = this.qPrev[k]! + (q[k]! - this.qPrev[k]!) * f;
       }
       // the path takes over from the pose blend over the first 20 % (no jump at the start) and gives back over the last 30 %
       const mix = 1 - smoothstep01(ub / 0.2) * (1 - back);

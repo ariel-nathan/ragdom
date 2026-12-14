@@ -84,6 +84,11 @@ export interface AnimatedGetUpOptions {
   readonly player?: Partial<GetUpPlayerParams>;
   /** Params of the bodyBalanceB of a private AnimatedLocomotion (take-over / hand-over). */
   readonly balanceParams?: Record<string, unknown>;
+  /**
+   * Without a host AnimatedLocomotion: start bodyFall when the balancer reports balanceLost after a get-up (default true).
+   * False when another owner starts the falls (e.g. an injury director), so a fall is never started twice.
+   */
+  readonly handleFalls?: boolean;
   /** Called every update: the character's condition. */
   readonly condition?: () => GetUpCondition;
 }
@@ -173,7 +178,7 @@ export class AnimatedGetUp {
         if (e.type === 'atRest' && e.behaviour === 'bodyFall' && (this.state === 'idle' || this.state === 'standing')) this.arm();
         if (e.type === 'balanceLost' && this.state === 'standing' && !this.hostAnim) {
           this.counts.fallsAfterStanding++;
-          startFall(c);
+          if (this.options.handleFalls ?? true) startFall(c);
           this.state = 'idle';
         }
       }
