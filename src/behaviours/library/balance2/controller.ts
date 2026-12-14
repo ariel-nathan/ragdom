@@ -105,7 +105,7 @@ export const BALANCE_B_TUNING = {
   // that their weighted mean IS the desired COP wherever it lies in the hull of the two soles (alternating minimisation over the
   // two sole rectangles and the split, copSplit iterations); off, each foot takes its nearest point to the desired COP and the
   // split is the projection on the segment between them, which falls inside the hull when the desired COP is on a diagonal edge
-  copSplit: 0,
+  copSplit: 1,
   // copSplitMin: with copSplit, each foot keeps at least this share of the load (a fully unloaded planted foot lifts)
   copSplitMin: 0,
   // standing undisturbed, a planted foot carrying less than lowLoad of the weight: ankle tone x lowAnkle (it lies flat on the ground
@@ -136,7 +136,7 @@ export const BALANCE_B_TUNING = {
   // reachModel: cap steps to the planner's measured reach (planner.ts REACH_TABLE); tdModel 2: during a swing predict
   // touchdown tdLead s before its commanded end (1: also before lift-off, 0: tdFrac); crossMax > 0 allows crossover
   // footholds (off: the swing path does not route around the stance leg yet)
-  overLat: 0.07, replanTolLon: 0.04, replanTolLat: 0.02, tdFrac: 0.88, reachModel: 1, tdModel: 2, tdLead: 0.05, reachScale: 1, reachTable: 0, crossMax: 0, loadPenalty: 0.15, evalFeet: 1,
+  overLat: 0.05, replanTolLon: 0.04, replanTolLat: 0.02, tdFrac: 0.84, reachModel: 1, tdModel: 2, tdLead: 0.02, reachScale: 1, reachTable: 2, crossMax: 0, loadPenalty: 0.15, evalFeet: 1,
   settle: 1, settleMargin: 0.04, settleGlide: 0.03, closeLon: 0.28, closeLatMin: 0.12, closeLatMax: 0.4, seqMargin: 0, seqLag: 0.08,
   reachDown: 0.15, reachRate: 0.6, nrmFilter: 0.08, nrmSnap: 0.05, nrmMaxTilt: 0.27, unplT: 0.03, unplClr: 0.01, unplActive: 9, unplLate: 9, downQuiet: 3, fallFrac: 0.66,
   lightLoad: 0.2,
@@ -144,7 +144,7 @@ export const BALANCE_B_TUNING = {
   stanceRamp: 0.1, pelvisRise: 0.25,
   swingTravelA: 0.16, swingTravelB: 0.86, swingPeak: 0.55,
   liftHip: 2, liftKnee: 0.4,
-  eventDelay: 0.1, eventActive: 0.06, eventRenew: 0, ctlRenew: 0, eventLift: 1, eventLiftShort: 0.1, eventLiftAct: 0,
+  eventDelay: 0.1, eventActive: 0.06, eventRenew: 1, ctlRenew: 0, eventLift: 1, eventLiftShort: 0.1, eventLiftAct: 0,
   // control mirror of the step bookkeeping (the values the announcement had when the drift anchor was tuned): the swing
   // reads these, the event parameters above and unplHold / annLate change only when and what is announced
   ctlDelay: 0.1, ctlActive: 0.06, ctlHold: 0.2, ctlLate: 0.11,
@@ -205,10 +205,10 @@ export const BALANCE_B_TUNING = {
   // and has grown for resK frames in a row while the pelvis turns faster than resW rad/s (horizontal axes: the body pitching or rolling
   // over; recovering runs measured <= 0.61 rad/s at residuals up to 1.2 m, push-180-100 1.9 rad/s) and the capture point is more than
   // resXi m from the COM; first recovery step only; optional stance tilt confirm resTilt. Proposed 0.7 with ncGrow 0.25 under descA
-  resFail: 0, resK: 3, resTilt: 0, resW: 1.2, resXi: 0.4,
+  resFail: 0.7, resK: 3, resTilt: 0, resW: 1.2, resXi: 0.4,
   // ncGrow > 0: give up (notCapturable) when, after at least one recovery step, the planner finds the next plan not capturable while
   // the capture-point margin is below -ncGrow m and has shrunk for resK frames in a row
-  ncGrow: 0,
+  ncGrow: 0.25,
   rollFail: 1, rollM: 0.3, rollTilt: 0.06, rollRate: 1.5,
   // trailSup 1: a foot carrying less than trailSupLoad of the weight and moving faster than trailSupV m/s (dragged) is not support
   trailSup: 0, trailSupLoad: 0.1, trailSupV: 0.3,
@@ -234,10 +234,10 @@ export const BALANCE_B_TUNING = {
   // shaped single-support descent (descA > 0, m/s^2): from lift-off the pelvis height targets go to the touchdown height (the lower of the
   // swing reach height and each stance leg's reach at the hip predicted for touchdown) on a bang-bang profile with |acceleration| <= descA
   // that arrives at zero speed, so the stance knee lowers the body early, under load, instead of the stance leg vaulting and dropping late
-  descA: 0,
+  descA: 5,
   // descRef > 0: with descA, the pelvis height targets stay at most descRef m below the measured pelvis (the PD lag otherwise pulls the
   // body down faster than the profile)
-  descRef: 0,
+  descRef: 0.01,
   // descDrive > 0: with descA the stance legs DRIVE the profile instead of following the body: the pose height target is the profile
   // itself (descRef ignored) and the stance feed-forward vertical force is m (g - profile acceleration) plus descDrive * (heightKp on
   // the profile-height error, clamped to +-5 cm, and heightKd on the profile-velocity error), both ways
@@ -277,10 +277,10 @@ export const BALANCE_B_TUNING = {
   // pelvis reach assist (swing): the pelvis pitches forward by reachPitch rad per m that the landing point lies more than reachB0 m behind
   // the pelvis (at most reachMax rad; the hip's 25 deg extension limit otherwise caps a backward step), ramped in over the first
   // reachRamp of the swing; reachYaw does the same for lateral steps, yawing the pelvis to bring the swing hip toward the target; 0 = off
-  reachPitch: 0, reachYaw: 0, reachB0: 0.15, reachMax: 0.3, reachRamp: 0.3,
+  reachPitch: 1, reachYaw: 0, reachB0: 0.15, reachMax: 0.3, reachRamp: 0.3,
   // liftN > 0: swing lift-off height profile 1 - (1 - u)^liftN up to the peak (default shape is liftN 4: the foot leaves at full speed
   // and decelerates at 12 h / T^2, whose reaction unloads the stance sole; 2 = constant deceleration 2 h / T^2, same peak time)
-  liftN: 0,
+  liftN: 2,
   // the swing leg's IK frame starts as the stance leg's (desired pelvis orientation, commanded pelvis position) and blends to the
   // measured pelvis over the first swBlend of the swing (the switch otherwise jumps the joint targets and kicks the loaded sole; 0 = off)
   swBlend: 0,
@@ -326,7 +326,7 @@ export const BALANCE_B_TUNING = {
   // while the body is slow: COM speed below closeDegV, capture point within closeDegM of the support edge (or outside
   // it), closeDegT s after the landing (the trailing foot goes beside the new one, where the capture point is heading)
   closeDeg: 0, closeDegV: 0.35, closeDegM: 0.02, closeDegT: 0.05, closeDegLon: 0.12, closeDegShift: 0.08, closeDegLat: 0,
-  closeEarly: 0.03, closeOff: 0.03, // (round 8, level ground only: push 30 pass 70 -> 80, push 75 7 -> 18; on slopes it cost slope-up pass) closeOff: closeOff: s off the ground (0 = off)
+  closeEarly: 0.03, closeOff: 0, // (round 8, level ground only: push 30 pass 70 -> 80, push 75 7 -> 18; on slopes it cost slope-up pass) closeOff: closeOff: s off the ground (0 = off)
   // planner capturability test: longest step sequence (0 = off); see planner.ts and BalanceBDebug.notCapturable
   // capMargin (m): notCapturable only beyond this residual (push 60-75 recoveries miss by <= 1.1 m in the model, falls at
   // push 75-100 by >= 1.8 m: the residual grows exponentially once the sequence falls behind)
