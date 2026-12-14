@@ -198,11 +198,15 @@ at 0.5 / s, so it comes in over ~1 s). Condition (`conditionParams`, layer `inju
 - weakening: bodyBalanceB `sink` ramps with blood loss to 0.5 at the sinking threshold (a half-squat with balance still
   active). A balance without `sink` gets `kneeBend` instead.
 - sinking: `sink` → 1; 0.5 s after it has had time to get there (the balance applies it at ≤ 0.5 / s) the director
-  calls `startDescent(character, { strength, consciousness })`.
-- `balanceLost` at any stage: `startFall(character, { strength, consciousness })`.
+  calls `startDescent(character, { strength, consciousness, capArmL, capArmR, capLegL, capLegR })`.
+- `balanceLost` at any stage: `startFall(character, { strength, consciousness, capArmL, capArmR, capLegL, capLegR })`.
 - unconscious or dead while still up: `startFall` with consciousness 0 (fully passive: a knocked-out neck stays loose).
-- From then on `strength` and `consciousness` are passed to the fall layer live (`injury.fall` is its handle); the
-  hand leaves the wound (a `hand` released event).
+- The limb capabilities (`state.limb`, 0..1) are in the FIRST call: the fall layer fades in over a fraction of a
+  second, and without them it drives a shot knee straight during that fade (falls owner: 88–112° at 360–425 N·m on the
+  director path; 0–6° and 0 N·m with the caps in the first call).
+- From then on strength, consciousness and the four caps are passed on live, in steps of 0.02, by calling `startFall`
+  again with the full set (idempotent on a running fall layer: it passes them on and cuts any remaining fade-in);
+  `injury.fall` is the handle. The hand leaves the wound (a `hand` released event).
 
 An unwounded character with a director moves bit-identically to one without (test
 `tests/integration/behaviours/injury.real.test.ts`). The steady-state update does not allocate
