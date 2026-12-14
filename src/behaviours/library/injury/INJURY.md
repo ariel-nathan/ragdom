@@ -211,8 +211,10 @@ wound that no longer bleeds fades on the same clock.
   press harder: the bleed × (1 − `pressureFactor2` 0.8) instead of × (1 − `pressureFactor` 0.6). The `pressure` event
   carries `hands` (1 or 2); `wound.pressureHands` reads it.
 - Chest and abdomen: stacked (armReach `stack: true`: one hand on the wound, the other palm on its back, pressing
-  through it; measured seed 1: hands 0.1–0.3 cm apart across, 7 cm along the normal). The neck stays side by side (the
-  stack on the throat is not ready: 7–17 mm into the neck). A stacked hold that loses a hand goes on with the other,
+  through it; measured seed 1: hands 0.1–0.3 cm apart across, 7 cm along the normal). The neck stays side by side: with
+  armReach's throat fix (main 30fd75a) a stacked neck hold was measured and is worse (p4-zone-neck-front 10 -> 8/10,
+  the hold's share within 7 cm 0.78-0.79 on seeds 6 and 9, reach 0.1-0.3 s later; the arterial-neck scenarios are
+  one-hand holds, side and back wounds, and do not change). A stacked hold that loses a hand goes on with the other,
   unstacked.
 - Only on the front (the entry within 45° of straight ahead: local z > 0 and z ≥ |x|). A flank, side-of-neck or back
   wound gets one hand: two hands side by side there drift off the wound.

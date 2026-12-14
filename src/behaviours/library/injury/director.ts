@@ -658,7 +658,7 @@ export class InjuryDirector {
     const hostPress = (this.options.reachParams as { press?: number } | undefined)?.press;
     const press = hostPress ?? 0.6 + this.opts.reachVariation * (this.vary(best.id) - 0.5);
     // two hands on the chest or belly: stacked (one on the wound, the other palm on its back, pressing through it); on the
-    // neck side by side (armReach stack on the throat goes 7-17 mm into the neck: its owner's, not ready)
+    // neck side by side (stacked on the throat measured worse: p4-zone-neck-front 10 -> 8/10, see INJURY.md)
     const stack = hand === 'both' && (z === 'chest' || z === 'abdomen');
     const p = { target: 'part', part: best.part, x: best.local[0], y: best.local[1], z: best.local[2], hand, press, stack };
     if (this.reachLayer && this.reachLayer.status === 'running' && this.reachLayer.setParams) {
