@@ -62,6 +62,23 @@ export const SPIN: FallPoseSpec = SYM({
   hip_: [50], knee_: [70],
 });
 
+/**
+ * Voluntary descent (start=descend), stage 1: a deep crouch with the trunk leaning forward and the arms reaching forward and
+ * down (counterweight, then toward the floor). The COM-over-feet feedback adds to the hip flexion and ankle dorsiflexion.
+ */
+export const DESCEND_CROUCH: FallPoseSpec = SYM({
+  lumbar: [20], thoracic: [15], neck: [-15], head: [-5],
+  clavicle_: [0, 10], shoulder_: [80, 10, 0], elbow_: [20], wrist_: [0],
+  hip_: [95, 5], knee_: [100], ankle_: [22],
+});
+
+/** Voluntary descent, stage 2: hands and knees (the hands go to the floor ahead of the feet, the knees down behind them). */
+export const DESCEND_QUAD: FallPoseSpec = SYM({
+  lumbar: [5], thoracic: [5], neck: [-30], head: [-10],
+  clavicle_: [0, 10], shoulder_: [85, 10, 0], elbow_: [10], wrist_: [0],
+  hip_: [85, 5], knee_: [95], ankle_: [-30],
+});
+
 /** Lying face down: arms bent beside the head, legs nearly straight, feet relaxed into plantarflexion. */
 export const REST_PRONE: FallPoseSpec = SYM({
   neck: [-10], shoulder_: [30, 50, 0], elbow_: [70], hip_: [5, 5], knee_: [15], ankle_: [-20],
