@@ -384,6 +384,13 @@ export const BALANCE_B_TUNING = {
   // hopClW: how far across from the hop's target the other foot closes (m; 0 = stanceWidth)
   hopSwing: 1, hopDur: 0.21, hopOff: -0.07, hopHeight: 0.2, hopOther: 1, hopLead: 0, hopClW: 0.3,
   dorsiCap: 2, dorsiModes: 7, dorsiSw: 1, dorsiSlope: 4, dorsiReach: 1, // (round 22 default dorsiCap 2, dorsiReach 1) (dorsiReach 1: in a swing never above the swing foot's touchdown reach height; (dorsiSlope: deg, only feet on ground rising forward by more than this; dorsiModes: bitmask of the modes it acts in, 1 << mode: STAND 1, SHIFT 2, SWING 4; dorsiSw: in a swing only up to this phase)
+  // dragAir (s): also a trailing foot that has just come off the ground unloaded (off for at most dragAir s, sole within 3 cm):
+  // pulled off by the body moving away, it would otherwise slide or hang unannounced until the closing wait ends (0 = off)
+  dragAir: 0,
+  // dragAirIn (m): such an airborne trailing foot closes once the capture point is within dragAirIn of the landed foot (instead of 0.03)
+  // dragAirT (s): only a foot that left the ground at least dragAirT s after the landing (one pulled off at the landing itself
+  // is the body still moving away: a second push then needs the stance)
+  dragAirIn: 0.03, dragAirT: 0,
   closeEarly: 0.03, closeOff: 0, // (round 8, level ground only: push 30 pass 70 -> 80, push 75 7 -> 18; on slopes it cost slope-up pass) closeOff: closeOff: s off the ground (0 = off)
   // planner capturability test: longest step sequence (0 = off); see planner.ts and BalanceBDebug.notCapturable
   // capMargin (m): notCapturable only beyond this residual (push 60-75 recoveries miss by <= 1.1 m in the model, falls at
@@ -1852,8 +1859,12 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     // (sooner when the trailing foot has already come off the ground unloaded: the judge's lift-off is then, and a
     // step event more than 0.1 s later no longer matches it)
     const trOff = v.lastFoot >= 0 && touching[1 - v.lastFoot] === 0 && load[1 - v.lastFoot]! < 0.1;
-    const trDrag = BALANCE_B_TUNING.dragGo > 0 && (BALANCE_B_TUNING.dragSpd === 0 || v.speed < BALANCE_B_TUNING.dragSpd) && v.lastFoot >= 0 && touching[1 - v.lastFoot] === 1 && load[1 - v.lastFoot]! < BALANCE_B_TUNING.dragLoad
-      && footVel[3 * (1 - v.lastFoot)]! ** 2 + footVel[3 * (1 - v.lastFoot) + 2]! ** 2 > BALANCE_B_TUNING.dragV * BALANCE_B_TUNING.dragV && levelGround();
+    const trDrag = BALANCE_B_TUNING.dragGo > 0 && (BALANCE_B_TUNING.dragSpd === 0 || v.speed < BALANCE_B_TUNING.dragSpd) && v.lastFoot >= 0 && load[1 - v.lastFoot]! < BALANCE_B_TUNING.dragLoad
+      && ((touching[1 - v.lastFoot] === 1 && footVel[3 * (1 - v.lastFoot)]! ** 2 + footVel[3 * (1 - v.lastFoot) + 2]! ** 2 > BALANCE_B_TUNING.dragV * BALANCE_B_TUNING.dragV)
+        || (BALANCE_B_TUNING.dragAir > 0 && touching[1 - v.lastFoot] === 0 && touchOff[1 - v.lastFoot]! * dt <= BALANCE_B_TUNING.dragAir && clearance[1 - v.lastFoot]! < 0.03
+          && sinceLand - touchOff[1 - v.lastFoot]! * dt >= BALANCE_B_TUNING.dragAirT))
+      && levelGround();
+    const trAir = trDrag && touching[1 - v.lastFoot] === 0;
     const closeAfter = BALANCE_B_TUNING.closeEarly > 0 && (trOff || trDrag) ? BALANCE_B_TUNING.closeEarly : 0.12;
     // closeOff: a trailing foot that is off the ground follows at once, without waiting for the body to be over the new foot
     const offGo = (BALANCE_B_TUNING.closeOff > 0 && trOff && (BALANCE_B_TUNING.closeOffLevel === 0 || levelGround()) && BALANCE_B_TUNING.closeEarly > 0
@@ -1871,7 +1882,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       const tr = 1 - v.lastFoot, ld = v.lastFoot;
       (ga[0] = xi[0]!, ga[1] = xi[1]!, ga[2] = 0, clampToRectA(rect[ld]!, ga, v2));
       const dIn = Math.sqrt((xi[0]! - v2[0]!) ** 2 + (xi[1]! - v2[1]!) ** 2);
-      if ((load[tr]! < 0.25 || setGo) && (dIn < 0.03 || offGo || setGo || (trDrag && BALANCE_B_TUNING.dragGo < 3)) && (offGo || (trDrag && BALANCE_B_TUNING.dragGo === 1) || abnormalStance() >= 0 || (setGo && BALANCE_B_TUNING.closeDeg > 0))) {
+      if ((load[tr]! < 0.25 || setGo) && (dIn < 0.03 || (trAir && dIn < BALANCE_B_TUNING.dragAirIn) || offGo || setGo || (trDrag && BALANCE_B_TUNING.dragGo < 3)) && (offGo || (trDrag && BALANCE_B_TUNING.dragGo === 1) || abnormalStance() >= 0 || (setGo && BALANCE_B_TUNING.closeDeg > 0))) {
         v.setT = 0;
         if (v.hopClK === tr) {
           // hopOther: the foot announced at the hop's take-off closes where it was announced
