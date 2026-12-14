@@ -39,6 +39,7 @@ export const FALL_PARAMS = {
   descendHeadSpeed: { default: 0.8, min: 0.1, max: 3, unit: 'm/s', doc: 'Side-sit forearm lowering: the lean and the squat progress only while the head sinks slower than this.' },
   descendForearmShare: { default: 0.8, min: 0, max: 1, doc: 'Side-sit forearm lowering: share of the way from the feet to the hand the balance target reaches at full lean.' },
   descendForearmYield: { default: 2, min: 0, max: 10, doc: 'Side-sit forearm lowering, lying down: the planted arm hands over from the IK (hand held, arm straight) to the bent-elbow table arm by lie progress × this (2 = over the first half of the lie).' },
+  descendFootFriction: { default: 1, min: 0, max: 1, doc: 'Staged kneel descent: friction scale on the feet from the hands stage until the settle (e.g. 0.4: the feet slide back and the knees reach the floor); 1 = off.' },
   descendAssist: { default: 0, min: 0, max: 0.15, doc: 'Descent (staged): optional hip helper force, a share of body weight, forward along the heading during stage 2 (over the toes onto the hands); 0 = pure physics. A non-physical assist: reported by a descentAssist event when on.' },
   descendSide: { default: 'none', options: ['none', 'left', 'right'], doc: 'Descent: go down toward this side (e.g. the good leg). Staged: the balance target moves descendSideShift toward that foot; open-loop: a descendSideAbd hip lean toward it.' },
   descendSideShift: { default: 0.06, min: 0, max: 0.15, unit: 'm', doc: 'Descent (staged) with descendSide: sideways shift of the balance target toward that foot.' },
