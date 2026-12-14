@@ -486,9 +486,11 @@ export class AnimatedLocomotion {
         if (J > bestJ) { bestJ = J; bestI = i; bestPart = part; bestSign = sign; }
         continue;
       }
-      if (s > -p.wallDepth) continue;
       const ny = sign * d[9 * i + 4]!;
-      if ((part === fl || part === fr) && ny >= p.groundCos) continue;
+      if (part === fl || part === fr) {
+        // feet: walkable ground and step edges (a heel or toe on a nosing) never count; a riser or wall does, deeper
+        if (ny >= p.groundCos || s > -2 * p.wallDepth) continue;
+      } else if (s > -p.wallDepth) continue;
       wallPart = part;
     }
     if (bestJ > p.contactImpulse && bestI >= 0) {

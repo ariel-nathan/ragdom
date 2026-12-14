@@ -18,10 +18,10 @@ export interface AnimParams {
   /** Share of that contact impulse applied to the now physical body at the take-over (the object already bounced off
    *  the animated, infinitely heavy body; this is the part of its momentum a real body of finite mass would have taken). */
   contactShare: number;
-  /** Penetration (m) of a part into a static or animated body (a wall, another animated character, a step riser hit by a
-   *  toe) that hands the body to physics. Feet on walkable ground do not count. */
+  /** Penetration (m) of a part into a static or animated body (a wall, another animated character) that hands the body
+   *  to physics. Feet: twice this, and only against a surface steeper than groundCos (a riser, a wall), never a step edge. */
   wallDepth: number;
-  /** A contact normal at least this steep (cos of the angle from vertical) under a foot counts as ground. */
+  /** A foot contact whose normal is within this of vertical (cos of the angle) counts as ground (step edges included). */
   groundCos: number;
   /** Ground under a planted foot steeper than this (deg) hands the body to physics. */
   maxSlope: number;
@@ -74,7 +74,7 @@ export const ANIM_PARAMS: Readonly<AnimParams> = Object.freeze({
   contactImpulse: 12,
   contactShare: 0.5,
   wallDepth: 0.01,
-  groundCos: 0.7,
+  groundCos: 0.3,
   maxSlope: 35,
   stepDownMax: 0.45,
   stepUpMax: 0.45,

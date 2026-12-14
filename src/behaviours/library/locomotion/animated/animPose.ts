@@ -40,6 +40,10 @@ export interface GroundQuery {
 const PS = 7;
 /** Lowest clip sole corner height (m) under which a clip foot in contact is planted, and over which it is released. */
 const DROP_MAX = 0.05;
+/** Heel / toe ground this much above the plane under the sole centre = a step edge under the foot (m). */
+const STEP_EDGE = 0.01;
+/** How far ahead of the toe a swinging foot looks for a riser (m), and the rate its ground may change (m/s). */
+const LOOKAHEAD = 0.2, SWING_GROUND_RATE = 4;
 /** Hip-ankle distance (fraction of the leg length) beyond which a planted foot is released. */
 const RELEASE_EXT = 1.0;
 const PLANT_ON = 0.008, PLANT_OFF = 0.008;
@@ -148,6 +152,10 @@ export class AnimPoseSolver {
   }
   private probeNy = 1;
   private readonly probeN = Float64Array.of(0, 1, 0);
+  /** Ground normal used for the current foot. */
+  private readonly nC = Float64Array.of(0, 1, 0);
+  /** Ground height of each foot last step (a swinging foot's follows a riser at a limited rate). */
+  private readonly gSwing = Float64Array.of(Number.NaN, Number.NaN);
 
   /** Sole centre (world) and foot rotation of part `fi` from POSE_STRIDE / STATE_STRIDE states into out (xyz) / q. */
   soleOf(states: ArrayLike<number>, stride: number, fi: number, out: Float64Array, oo: number): void {
@@ -157,21 +165,20 @@ export class AnimPoseSolver {
     out[oo] = states[o]! + this.t3[0]!; out[oo + 1] = states[o + 1]! + this.t3[1]!; out[oo + 2] = states[o + 2]! + this.t3[2]!;
   }
 
-  /** Lowest sole corner of a foot with rotation q[o] relative to its sole centre: out = [dx, dy, dz, clearance offset]
-   *  (clearance offset: height of that corner above the ground plane through the sole centre, foot k's plane). */
-  private lowestCorner(q: Float64Array, o: number, k: number, out: Float64Array): void {
+  /** Sole corner `idx` (0..3; -1 = the lowest) of a foot with rotation q[o], relative to its sole centre: out = [dx, dy, dz,
+   *  clearance offset (height above the ground plane of foot k through the sole centre), index]. */
+  private corner(q: Float64Array, o: number, k: number, idx: number, out: Float64Array): void {
     const n = this.gN, o3 = 3 * k;
     let m = Infinity;
-    for (let ix = -1; ix <= 1; ix += 2) {
-      for (let iz = -1; iz <= 1; iz += 2) {
-        this.t3[0] = ix * this.footHX; this.t3[1] = 0; this.t3[2] = iz * this.footHZ;
-        rotateInto(this.t3, 0, q, o, this.t3, 0);
-        const cl = this.t3[1]! + (n[o3]! * this.t3[0]! + n[o3 + 2]! * this.t3[2]!) / n[o3 + 1]!;
-        if (cl < m) { m = cl; out[0] = this.t3[0]!; out[1] = this.t3[1]!; out[2] = this.t3[2]!; out[3] = cl; }
-      }
+    for (let c = 0; c < 4; c++) {
+      if (idx >= 0 && c !== idx) continue;
+      this.t3[0] = (c & 1 ? -1 : 1) * this.footHX; this.t3[1] = 0; this.t3[2] = (c & 2 ? -1 : 1) * this.footHZ;
+      rotateInto(this.t3, 0, q, o, this.t3, 0);
+      const cl = this.t3[1]! + (n[o3]! * this.t3[0]! + n[o3 + 2]! * this.t3[2]!) / n[o3 + 1]!;
+      if (cl < m) { m = cl; out[0] = this.t3[0]!; out[1] = this.t3[1]!; out[2] = this.t3[2]!; out[3] = cl; out[4] = c; }
     }
   }
-  private readonly cw = new Float64Array(4);
+  private readonly cw = new Float64Array(5);
 
   /** Lowest sole corner of foot k in `targets` above the ground plane under it (m; < 0 below). */
   private clearance(k: number): number {
@@ -183,7 +190,9 @@ export class AnimPoseSolver {
         this.t3[0] = ix * this.footHX; this.t3[1] = this.soleBody[1]!; this.t3[2] = iz * this.footHZ;
         rotateInto(this.t3, 0, q, 0, this.t3, 0);
         const x = t[fo]! + this.t3[0]!, y = t[fo + 1]! + this.t3[1]!, z = t[fo + 2]! + this.t3[2]!;
-        const gy = this.ground[k]! - (n[o3]! * (x - this.gP[2 * k]!) + n[o3 + 2]! * (z - this.gP[2 * k + 1]!)) / n[o3 + 1]!;
+        let gy = this.ground[k]! - (n[o3]! * (x - this.gP[2 * k]!) + n[o3 + 2]! * (z - this.gP[2 * k + 1]!)) / n[o3 + 1]!;
+        // the real ground under the corner (a heel or toe over a step edge); the probe starts just above the corner
+        if (y - gy < 0.15) { const gc = this.probe(x, z, y - RAY_UP + 0.05); if (gc === gc && gc > gy) gy = gc; }
         if (y - gy < m) m = y - gy;
       }
     }
@@ -257,6 +266,8 @@ export class AnimPoseSolver {
       this.edge[k] = 9;
       const g = this.probe(this.sole[3 * k]!, this.sole[3 * k + 2]!, this.sole[3 * k + 1]!);
       this.ground[k] = g === g ? g : this.sole[3 * k + 1]!;
+      this.gSwing[k] = this.ground[k]!;
+      this.canPlant[k] = 1;
       gs += this.ground[k]!; gn++;
     }
     this.gref[0] = gs / gn; this.gref[1] = 0;
@@ -364,24 +375,46 @@ export class AnimPoseSolver {
           this.lowPrev[2 * k] = lx; this.lowPrev[2 * k + 1] = lz;
         }
       }
-      // ground
-      let g = this.probe(sx, sz, gr + Math.max(0, h));
+      // ground: under the sole centre, the heel and the toe (a foot over a step edge rests flat on the higher tread)
+      rotateInto(this.t3, 0, this.footQ, o4, FWD, 0);
+      let fx = this.t3[0]!, fz = this.t3[2]!;
+      const fl = Math.hypot(fx, fz);
+      if (fl > 1e-6) { fx /= fl; fz /= fl; } else { fx = 0; fz = 1; }
+      const top = gr + Math.max(0, h), hz = this.footHZ, nC = this.nC;
+      let g = this.probe(sx, sz, top);
       let ny = this.probeNy;
-      if (!(g === g)) { g = gr - p.stepDownMax; ny = 1; }
+      nC[0] = this.probeN[0]!; nC[1] = this.probeN[1]!; nC[2] = this.probeN[2]!;
+      const gt = this.probe(sx + hz * fx, sz + hz * fz, top);
+      const gh = this.probe(sx - hz * fx, sz - hz * fz, top);
+      if (!(g === g)) {
+        g = Math.max(gt === gt ? gt : -Infinity, gh === gh ? gh : -Infinity);
+        if (!(g > -Infinity)) g = gr - p.stepDownMax;
+        ny = 1; nC[0] = 0; nC[1] = 1; nC[2] = 0;
+      } else if (nC[1]! > 0.2) {
+        const dt2 = -((nC[0]! * fx + nC[2]! * fz) * hz) / nC[1]!;
+        if ((gt === gt && gt > g + dt2 + STEP_EDGE) || (gh === gh && gh > g - dt2 + STEP_EDGE)) {
+          if (gt === gt && gt > g) g = gt;
+          if (gh === gh && gh > g) g = gh;
+          ny = 1; nC[0] = 0; nC[1] = 1; nC[2] = 0;
+        }
+      }
       if (contact) {
         if (ny < Math.cos((p.maxSlope * Math.PI) / 180)) this.slopeTooSteep = true;
       } else {
-        // a swinging foot: also the ground 12 cm ahead (a riser), within the step limits
-        rotateInto(this.t3, 0, qh, 0, FWD, 0);
-        const ga = this.probe(sx + 0.12 * this.t3[0]!, sz + 0.12 * this.t3[2]!, gr + Math.max(0, h));
-        if (ga === ga && ga > g) g = ga;
+        // a swinging foot: also the ground ahead of the toe (a riser), within the step limits, at a limited rate
+        const la = hz + LOOKAHEAD;
+        const ga = this.probe(sx + la * fx, sz + la * fz, top);
+        if (ga === ga && ga > g + STEP_EDGE) { g = ga; ny = 1; nC[0] = 0; nC[1] = 1; nC[2] = 0; }
         if (g < gr - p.stepDownMax) g = gr - p.stepDownMax;
         if (g > gr + p.stepUpMax) g = gr + p.stepUpMax;
+        const gp = this.gSwing[k]!;
+        if (gp === gp) g = gp + Math.max(-SWING_GROUND_RATE * dt, Math.min(SWING_GROUND_RATE * dt, g - gp));
       }
+      this.gSwing[k] = g;
       this.ground[k] = g; this.groundNy[k] = ny;
       // tilt onto the ground normal (planted; a swinging foot near the ground in proportion)
       const tw = contact ? 1 : Math.max(0, 1 - h / 0.05);
-      const n = this.probeN;
+      const n = this.nC;
       if (!(ny === ny) || ny <= 0.2) { n[0] = 0; n[1] = 1; n[2] = 0; }
       if (tw > 0 && n[1]! < 0.99999) {
         // shortest rotation from +Y to n, scaled by tw
@@ -492,10 +525,10 @@ export class AnimPoseSolver {
         const ex = this.t3[0]! - this.sole[o3]!, ey = this.t3[1]! - this.sole[o3 + 1]!, ez = this.t3[2]! - this.sole[o3 + 2]!;
         if (this.planted[k] === 1 && ex * ex + ey * ey + ez * ez > 4e-6) {
           // desired contact corner (lowest corner of the wanted rotation), then the reachable rotation's lowest corner on it
-          this.lowestCorner(this.footQ, o4, k, this.cw);
-          const pdx = this.sole[o3]! + this.cw[0]!, pdz = this.sole[o3 + 2]! + this.cw[2]!;
+          this.corner(this.footQ, o4, k, -1, this.cw);
+          const pdx = this.sole[o3]! + this.cw[0]!, pdz = this.sole[o3 + 2]! + this.cw[2]!, idx = this.cw[4]!;
           for (let c = 0; c < 4; c++) this.footQ[o4 + c] = t[fo + 3 + c]!;
-          this.lowestCorner(this.footQ, o4, k, this.cw);
+          this.corner(this.footQ, o4, k, idx, this.cw);
           this.sole[o3] = pdx - this.cw[0]!; this.sole[o3 + 2] = pdz - this.cw[2]!;
           this.sole[o3 + 1] = this.ground[k]! - this.cw[3]!;
           redo = true;
