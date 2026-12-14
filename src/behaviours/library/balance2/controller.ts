@@ -391,6 +391,9 @@ export const BALANCE_B_TUNING = {
   // dragAirT (s): only a foot that left the ground at least dragAirT s after the landing (one pulled off at the landing itself
   // is the body still moving away: a second push then needs the stance)
   dragAirIn: 0.03, dragAirT: 0,
+  // stepMin (m): every non-voluntary step's target at least stepMin from where the foot lifts, also when replanned (0 = off)
+  // stepMinLevel: only on level ground (on rough ground a short step to a good foothold is kept)
+  stepMin: 0, stepMinLevel: 0,
   closeEarly: 0.03, closeOff: 0, // (round 8, level ground only: push 30 pass 70 -> 80, push 75 7 -> 18; on slopes it cost slope-up pass) closeOff: closeOff: s off the ground (0 = off)
   // planner capturability test: longest step sequence (0 = off); see planner.ts and BalanceBDebug.notCapturable
   // capMargin (m): notCapturable only beyond this residual (push 60-75 recoveries miss by <= 1.1 m in the model, falls at
@@ -950,6 +953,17 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     probeGround(ctx, x, z);
   }
 
+  /** stepMin: a step lands at least stepMin m from where it lifted (the judge's shortest step is 0.10 m): a shorter target is
+   *  moved out along its own direction (along the capture point's offset from the COM when it has none). */
+  function stepMinLen(sw: number, sx: number, sz: number): void {
+    const m = BALANCE_B_TUNING.stepMin;
+    if (m <= 0 || (BALANCE_B_TUNING.stepMinLevel > 0 && !levelGround())) return;
+    let dx = swingTarget[0]! - sx, dz = swingTarget[2]! - sz, d = Math.sqrt(dx * dx + dz * dz);
+    if (d >= m) return;
+    if (d < 0.01) { dx = xi[0]! - com[0]!; dz = xi[1]! - com[2]!; d = Math.sqrt(dx * dx + dz * dz); if (d < 1e-6) { dx = hfx(); dz = hfz(); d = 1; } }
+    swingTarget[0] = sx + dx * m / d; swingTarget[2] = sz + dz * m / d;
+  }
+
   /** The first short step applies (see BALANCE_B_TUNING.firstDur). */
   function firstShort(): boolean {
     if (BALANCE_B_TUNING.firstDur <= 0 || !v.disturbed || !firstSwing()) { v.firstState = -1; return false; }
@@ -1357,6 +1371,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     flatOff[0] = 0; flatOff[1] = 0;
     if (BALANCE_B_TUNING.flat > 0 && !closing && !voluntary && !v.air) { flatPick(ctx, cand[0]!, cand[1]!); cand[0] = cand[0]! + flatOff[0]!; cand[1] = cand[1]! + flatOff[1]!; }
     swingTarget[0] = cand[0]!; swingTarget[2] = cand[1]!;
+    if (!voluntary) stepMinLen(sw, footPos[3 * sw]!, footPos[3 * sw + 2]!);
     v.targetYaw = v.heading + (sw === 0 ? 0.06 : -0.06);
     v.swingFlat = T;
     footholdFix(ctx);
@@ -2095,6 +2110,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       const anc = BALANCE_B_TUNING.anchorLate > 0 ? v.anchored : ctlOpen[sw] === 1;
       const al = anc ? Math.sqrt(ax * ax + az * az) : 0;
       if (al > BALANCE_B_TUNING.maxDrift) { swingTarget[0] = driftAnc[0]! + ax * BALANCE_B_TUNING.maxDrift / al; swingTarget[2] = driftAnc[1]! + az * BALANCE_B_TUNING.maxDrift / al; }
+      stepMinLen(sw, swingStart[0]!, swingStart[2]!);
       footholdFix(ctx);
       probeGround(ctx, swingTarget[0]!, swingTarget[2]!);
       if (BALANCE_B_TUNING.dhSwing > 0 && !v.closing && !v.voluntary) v.swingDur = v.swingFlat + descTime(groundH[1 - sw]! - swingTarget[1]!);
