@@ -520,8 +520,11 @@ export class BodyFall {
       // knees, elbows) it runs at 1/lowerTime, so the arms let it down slowly instead of dropping the face onto the ground.
       // The neck's own blend (S[11]) waits for the trunk: the head stays held until the chest is down.
       const trunkDown = s.partContact[this.spL] === 1 || s.partContact[this.spU] === 1;
-      S[3] = Math.min(1, S[3]! + dt / (trunkDown ? p.relaxTime : p.lowerTime));
-      if (trunkDown) S[11] = Math.min(1, S[11]! + dt / p.relaxTime);
+      // forearm lowering (staged descent, descendForearm): the settle blends progress only while the head sinks slower than
+      // descendHeadSpeed (the head is lowered onto the arm by neck and shoulder, not released); 1 otherwise
+      const hOk = this.dc > 0 && p.descendForearm > 0 ? Math.max(0.02, Math.min(1, (p.descendHeadSpeed + s.states[this.headPart * STRIDE + 8]!) / p.descendHeadSpeed)) : 1;
+      S[3] = Math.min(1, S[3]! + hOk * dt / (trunkDown ? p.relaxTime : p.lowerTime));
+      if (trunkDown) S[11] = Math.min(1, S[11]! + hOk * dt / p.relaxTime);
       // 'lowered' (once): the trunk is on the ground (settling can start while still propped on hands and knees)
       if (trunkDown && this.lowered === 0) { this.lowered = 1; ctx.emit('lowered', { posture: REST_CLASSES[S[6]!] ?? 'other' }); }
       // follow a change of lying class once it has held 0.3 s
