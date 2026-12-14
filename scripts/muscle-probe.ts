@@ -7,6 +7,9 @@
  *             tone, or a toneScale layer over bodyBalanceB): pelvis / chest drop, falls, per-joint PD error; plus
  *             horizontal arms (tPose, pelvis pinned): shoulder sag
  *   step      single-joint step response, pelvis pinned in the air, tone 1: overshoot %, 5 % settle time, steady error
+ *   pstep     the same step from two poses of the rest of the chain (elbow straight / bent for a shoulder step, arms
+ *             down / forward for a lumbar step, knee straight / bent for a hip step): how much the response depends
+ *             on the pose (what inertia-scaled gains are meant to remove)
  *   stability highest stiffness multiple that stays bounded, at 60 Hz and 30 Hz: the Jolt implicit motor spring (what
  *             the muscles use) vs an explicit PD torque computed from the state (the textbook alternative)
  *   reach     bodyBalanceB + armReach to chest_l / abdomen: time to 'reached', hand-to-site distance at 3 s
@@ -35,6 +38,10 @@ import type { RigDefinition, RigInfo } from '../src/rig/types.js';
 const MODES: Record<string, MuscleOptions> = {
   default: {},
   gc: { gravityCompensation: { scale: 1 } },
+  arms: { gravityCompensation: { scale: 1, regions: ['arm'] } },
+  ig: { inertiaGains: {} },
+  igR: { inertiaGains: { reroot: true } },
+  'arms+ig': { gravityCompensation: { scale: 1, regions: ['arm'] }, inertiaGains: {} },
 };
 
 const { values } = parseArgs({
@@ -226,6 +233,55 @@ async function step(): Promise<void> {
   out.step = rows;
 }
 
+// ---------------------------------------------------------------- pose-dependent step response
+async function pstep(): Promise<void> {
+  const { definePose } = await import('../src/behaviours/pose.js');
+  const cases: { label: string; joint: string; base: Record<string, unknown>; step: Record<string, unknown> }[] = [
+    { label: 'shoulder, elbow straight', joint: 'shoulder_l', base: {}, step: { shoulder_l: { flexion: 45 } } },
+    { label: 'shoulder, elbow bent 120', joint: 'shoulder_l', base: { elbow_l: { flexion: 120 } }, step: { shoulder_l: { flexion: 45 } } },
+    { label: 'lumbar, arms down', joint: 'lumbar', base: {}, step: { lumbar: { flexion: 25 } } },
+    { label: 'lumbar, arms forward', joint: 'lumbar', base: { shoulder: { flexion: 90 } }, step: { lumbar: { flexion: 25 } } },
+    { label: 'hip, knee straight', joint: 'hip_l', base: {}, step: { hip_l: { flexion: 45 } } },
+    { label: 'hip, knee bent 100', joint: 'hip_l', base: { knee_l: { flexion: 100 } }, step: { hip_l: { flexion: 45 } } },
+  ];
+  const rows: unknown[] = [];
+  console.log('\n== pose-dependent step: pelvis pinned, tone 1, the joint stepped from two poses of the rest of its chain; angle = rotation from the pre-step joint rotation');
+  console.log('mode       case                         final  overshoot%  settle(s)  rise90(s)');
+  for (const mn of modeNames) {
+    for (const c of cases) {
+      const w = await makeWorld(modeOf(mn), 1);
+      const ch = w.spawnCharacter({ position: [0, 1.0, 0] });
+      ch.setPinned('pelvis', true);
+      const rig = ch.rig, j = rig.jointIndex(c.joint);
+      const B = definePose(rig, c.base as never), T = definePose(rig, { ...c.base, ...c.step } as never);
+      let on = false;
+      const b = defineBehaviour({
+        id: 'probe.pstep', doc: 'pose step (probe)', params: {},
+        create() { return { update(ctx) { ctx.out.poseWeight.fill(1); ctx.out.toneWeight.fill(1); ctx.out.tone.fill(1); ctx.out.pose.set(on ? T : B); return 'running'; } }; },
+      });
+      ch.behaviours.start(b, {}, { fadeIn: 0 });
+      const st = states(w, ch), d = new Float64Array(4), d0 = new Float64Array(4);
+      for (let k = 0; k < 90; k++) w.step();
+      states(w, ch, st); jointDelta(rig, st, j, d0);
+      on = true;
+      const trace: number[] = [];
+      for (let k = 0; k < 120; k++) { w.step(); states(w, ch, st); jointDelta(rig, st, j, d); trace.push(qangle(d, d0) / DEG); }
+      const af = trace.slice(-12).reduce((s2, x) => s2 + x, 0) / 12;
+      const peak = Math.max(...trace);
+      const over = Math.max(0, (peak - af) / af) * 100;
+      let settle = 0, rise = NaN;
+      for (let k = 0; k < trace.length; k++) {
+        if (Math.abs(trace[k]! - af) > 0.05 * af) settle = (k + 1) / 60;
+        if (!(rise === rise) && trace[k]! >= 0.9 * af) rise = (k + 1) / 60;
+      }
+      rows.push({ mode: mn, case: c.label, finalDeg: af, overshootPct: over, settleS: settle, rise90S: rise });
+      console.log(`${mn.padEnd(10)} ${c.label.padEnd(27)} ${f(af, 1).padStart(6)}  ${f(over, 1).padStart(9)}  ${f(settle, 3).padStart(8)}  ${f(rise, 3).padStart(8)}`);
+      w.dispose();
+    }
+  }
+  out.pstep = rows;
+}
+
 // ---------------------------------------------------------------- stability (backend level)
 function scaledRig(mult: number): RigInfo {
   const def: RigDefinition = {
@@ -234,16 +290,17 @@ function scaledRig(mult: number): RigInfo {
   };
   return createRigInfo(def);
 }
+const MULTS = process.env.PROBE_MULTS ? process.env.PROBE_MULTS.split(',').map(Number) : [1, 3, 10, 30, 100, 300, 1000, 3000, 10000];
 async function stability(): Promise<void> {
   const rows: unknown[] = [];
   console.log('\n== stability: pelvis pinned 1 m up, all joints driven to a crouch+armsForward pose from rest, 5 s; stiffness = rig stiffness × m (torque limits lifted to 1e6 for this probe only),');
   console.log('   damping ratio 1 on the rest chain inertia. Blow-up = NaN, a part spinning > 40 rad/s, or RMS joint error > 20° at the end.');
-  console.log('dt     drive             ' + [1, 3, 10, 30, 100, 300, 1000, 3000, 10000].map((m) => ('x' + m).padStart(7)).join(''));
+  console.log('dt     drive             ' + MULTS.map((m) => ('x' + m).padStart(7)).join(''));
   for (const dt of [1 / 60, 1 / 30]) {
     for (const drive of ['jolt-implicit', 'explicit-PD'] as const) {
       const cells: string[] = [];
       let highest = 0;
-      for (const m of [1, 3, 10, 30, 100, 300, 1000, 3000, 10000]) {
+      for (const m of MULTS) {
         const r = await stabilityRun(dt, drive, m);
         cells.push((r.ok ? 'ok' : 'BLOW').padStart(7));
         if (r.ok) highest = m;
@@ -480,6 +537,7 @@ async function det(): Promise<void> {
 console.log(`modes: ${modeNames.map((n) => `${n}=${JSON.stringify(modeOf(n))}`).join('  ')}`);
 if (want('sag')) await sag();
 if (want('step')) await step();
+if (want('pstep')) await pstep();
 if (want('stability')) await stability();
 if (want('reach')) await reach();
 if (want('hold')) await hold();

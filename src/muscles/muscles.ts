@@ -7,6 +7,7 @@ import { DEFAULT_END_RANGE_BAND_DEG, DEFAULT_END_RANGE_STIFFNESS, DEFAULT_PASSIV
 import type { PartContacts } from '../sensors/types.js';
 import { createEndRange } from './endRange.js';
 import { createGravityCompensation } from './gravityComp.js';
+import { createInertiaGains } from './inertiaGains.js';
 import { GRAVITY, STATE_STRIDE } from '../core/types.js';
 
 /**
@@ -52,6 +53,8 @@ export function createMuscleSystem(
   // gravity-compensation feed-forward: off (the default) → never built, never applied
   const gcOpt = options.gravityCompensation;
   const gravity = gcOpt !== undefined && (gcOpt.scale ?? 1) > 0 ? createGravityCompensation(backend, rig, bodies, gcOpt) : null;
+  // inertia-scaled gains: off (the default) → never built, never applied
+  const inertia = options.inertiaGains !== undefined ? createInertiaGains(rig, options.inertiaGains) : null;
   // per-part contact friction scale (ControlFrame.frictionScale): body friction = rig friction · scale²; nothing is
   // sent while the scale stays 1
   const P = rig.partCount;
@@ -108,6 +111,7 @@ export function createMuscleSystem(
     endRangeTorque: endRange ? endRange.torque : new Float64Array(J),
     gravityTorque: gravity ? gravity.magnitude : undefined,
     gravitySupport: () => (gravity ? gravity.support : 0),
+    inertiaRatio: inertia ? inertia.ratio : undefined,
     assistForce: 0,
     assistTorque: 0,
 
@@ -159,6 +163,7 @@ export function createMuscleSystem(
           drives[k3 + 2] = rig.jointMaxTorque[j]! * Math.max(0, frame.torqueScale[j]!);
         }
       }
+      if (inertia !== null && states !== undefined) inertia.apply(frame, states, contacts, dt ?? 0, drives);
       if (gravity !== null && states !== undefined) gravity.apply(frame, states, contacts, dt ?? 0, drives, minTone);
       backend.setJointTargets(joints, targets);
       backend.setJointDrives(joints, drives);
@@ -208,6 +213,7 @@ export function createMuscleSystem(
       sys.assistTorque = 0;
       setFriction();
       gravity?.reset();
+      inertia?.reset();
       for (let p = 0; p < P; p++) {
         if (fricScaleSent[p] === 1) continue;
         fricScaleSent[p] = 1;
