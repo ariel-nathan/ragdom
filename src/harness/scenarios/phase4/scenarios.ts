@@ -23,7 +23,7 @@ import type { Recording, ScenarioContext } from '../../types.js';
 import { metaAt0, setMeta } from '../kit.js';
 import { flatTerrain } from '../terrain.js';
 import { holdSpawnPose, spawnOnTerrain } from '../terrainSpawn.js';
-import { BLEED, CLUTCH, FLESH, FROM, HIT_TIME, HOLD_LONG, HOLD_STEP, INSTANT, KNOCKOUT, REACT, REACT_IMPULSES, REACT_PARTS, TORSO_OFFSET, travelOf, ZONE_CASES, ZONE_IMPULSE, type From } from './targets.js';
+import { ARTERIAL, BLEED, CLUTCH, FLESH, FROM, HIT_TIME, HOLD_LONG, HOLD_STEP, INSTANT, KNOCKOUT, REACT, REACT_IMPULSES, REACT_PARTS, TORSO_OFFSET, travelOf, ZONE_CASES, ZONE_IMPULSE, type From } from './targets.js';
 import { judge } from './judge.js';
 
 export interface HitSpec {
@@ -43,7 +43,7 @@ export interface HitSpec {
   readonly push?: boolean;
 }
 
-export type Phase4Kind = 'react' | 'zone' | 'bleed' | 'knockout' | 'instant' | 'flesh' | 'repeat' | 'holdStep' | 'holdLong' | 'clutch';
+export type Phase4Kind = 'react' | 'zone' | 'bleed' | 'knockout' | 'instant' | 'flesh' | 'repeat' | 'holdStep' | 'holdLong' | 'clutch' | 'arterial';
 
 export interface Phase4Spec {
   readonly name: string;
@@ -55,6 +55,8 @@ export interface Phase4Spec {
   readonly label?: string;
   /** 'viewer': the playground's default character (bodyBalance A, armsCounterbalance 'natural') instead of bodyBalanceB alone. */
   readonly setup?: 'viewer' | 'viewerB';
+  /** kind 'arterial': whether the hit point should open an artery. */
+  readonly expectArterial?: boolean;
   /** An arm wound held by the other hand: judged with HOLD_LONG.armPressureShareMin. */
   readonly armHold?: boolean;
 }
@@ -282,6 +284,17 @@ export function buildPhase4Specs(): Phase4Spec[] {
       duration: HIT_TIME + HOLD_LONG.armAfter,
       hits: [{ t: HIT_TIME, part, from: 'front', impulse: HOLD_LONG.armImpulse, kind: 'bullet', zone: part.startsWith('upper') ? 'upperArm' : part.startsWith('fore') ? 'forearm' : 'hand' }],
       ...(viewer ? { setup: 'viewerB' as const, config: { timeScale: 10 } } : {}),
+    });
+  }
+  // arterial or not, decided by where on the part the bullet lands
+  for (const k of ARTERIAL.cases) {
+    out.push({
+      name: `p4-arterial-${k.label}`, kind: 'arterial', label: k.part.startsWith('neck') ? 'neck' : 'thigh', expectArterial: k.arterial,
+      description: `${ARTERIAL.impulse} N·s bullet on ${k.part} at (${k.local.join(', ')}): ${k.arterial ? 'opens the artery (arterial class, non-clotting, urgent clamp)' : 'misses the artery'}` +
+        (k.part === 'neck' ? `; timeScale ${ARTERIAL.timeScale}.` : '.'),
+      duration: HIT_TIME + ARTERIAL.after,
+      hits: [{ t: HIT_TIME, part: k.part, from: k.from, impulse: ARTERIAL.impulse, kind: 'bullet', local: [...k.local] as [number, number, number] }],
+      ...(k.part === 'neck' ? { config: { timeScale: ARTERIAL.timeScale } } : {}),
     });
   }
   // blunt blows that do not bleed (user: "for blunt wound, after some time, removes the hand from wound")

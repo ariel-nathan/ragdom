@@ -99,6 +99,51 @@ describe('InjuryModel', () => {
     expect(drainTypes(m2)).not.toContain('dead');
   });
 
+  it('bleed class from the rate: thresholds, and it drops when pressed', () => {
+    const m = new InjuryModel({ timeScale: 2 });
+    // ml/s at timeScale 1: < 1.5 trickle, < 6 steady, < 15 heavy, else arterial (the rate passed includes timeScale)
+    expect([0, 0.001 * 2 * 1.4, 0.001 * 2 * 1.5, 0.001 * 2 * 5.9, 0.001 * 2 * 6, 0.001 * 2 * 14.9, 0.001 * 2 * 15].map((r) => m.classOf(r)))
+      .toEqual(['none', 'trickle', 'steady', 'steady', 'heavy', 'heavy', 'arterial']);
+    const w = m.applyHit(hit('thigh_l', 30, 'bullet', { damage: 1, local: [0.07, 0.05, 0] }), 'thigh', 1); // outer thigh: 12 ml/s
+    expect(w.arterial).toBeNull();
+    expect(w.bleedClass).toBe('heavy');
+    m.setPressure(w.id, true);
+    const ev = runFor(m, 0.1);
+    expect(w.bleedClass).toBe('steady'); // 12 × 0.4 = 4.8 ml/s
+    expect(ev.some((e) => e.type === 'bleedClass' && e.woundId === w.id && e.from === 'heavy' && e.to === 'steady')).toBe(true);
+  });
+
+  it('arteries by hit point: inner thigh opens the femoral, outer does not; never clots; a host can force or forbid it', () => {
+    const m = new InjuryModel();
+    const inner = m.applyHit(hit('thigh_l', 20, 'bullet', { local: [-0.06, 0.05, 0.02] }), 'thigh', 1);
+    const outer = m.applyHit(hit('thigh_l', 20, 'bullet', { local: [0.07, 0.05, 0] }), 'thigh', 1);
+    const back = m.applyHit(hit('neck', 20, 'bullet', { local: [0, 0, -0.045] }), 'neck', 0);
+    const side = m.applyHit(hit('neck', 20, 'bullet', { local: [0.035, 0, 0.01] }), 'neck', 1);
+    const blunt = m.applyHit(hit('thigh_l', 70, 'blunt', { local: [-0.06, 0.05, 0.02] }), 'thigh', 1);
+    expect([inner.arterial, outer.arterial, back.arterial, side.arterial, blunt.arterial]).toEqual(['femoral', null, null, 'carotid', null]);
+    expect(inner.bleedClass).toBe('arterial');
+    const forced = m.applyHit(hit('thigh_l', 20, 'bullet', { local: [0.07, 0.05, 0], arterial: true }), 'thigh', 1);
+    const forbidden = m.applyHit(hit('thigh_l', 20, 'bullet', { local: [-0.06, 0.05, 0.02], arterial: false }), 'thigh', 1);
+    expect([forced.arterial, forbidden.arterial]).toEqual(['femoral', null]);
+    const m2 = new InjuryModel();
+    const fem = m2.applyHit(hit('thigh_l', 20, 'bullet', { local: [-0.06, 0.05, 0.02] }), 'thigh', 1);
+    runFor(m2, 30);
+    expect(fem.bleeding).toBe(true);
+    expect(fem.bleedRate).toBeCloseTo(fem.bleedRate0, 12); // non-clotting
+  });
+
+  it('a hit in the edge band of a vessel region is a seeded draw: same seed same answer, the chance is about arterialEdgeChance', () => {
+    const decide = (seed: number, i: number): boolean => {
+      const m = new InjuryModel({ seed });
+      for (let k = 0; k < i; k++) m.applyHit(hit('hand_l', 1, 'bullet'), 'hand', 1); // advance the wound id
+      return m.applyHit(hit('thigh_l', 20, 'bullet', { local: [-0.015, 0.05, 0.02] }), 'thigh', 1).arterial !== null; // in the 1 cm band
+    };
+    let yes = 0;
+    for (let i = 0; i < 200; i++) { const a = decide(7, i % 20) && true; expect(decide(7, i % 20)).toBe(a); if (decide(i, 0)) yes++; }
+    expect(yes / 200).toBeGreaterThan(0.2);
+    expect(yes / 200).toBeLessThan(0.5);
+  });
+
   it('setTimeScale changes existing wounds live; writing config.timeScale only affects later wounds', () => {
     const a = new InjuryModel({ timeScale: 1 }), b = new InjuryModel({ timeScale: 1 });
     for (const m of [a, b]) m.applyHit(hit('thigh_l', 12, 'bullet', { damage: 0.5 }), 'thigh', 1);
