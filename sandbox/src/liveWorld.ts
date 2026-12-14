@@ -16,6 +16,7 @@ import { LIMP_NUDGE, createToneController, createToneOverride, spawnStanding } f
 import { buildTerrain, type Terrain, type TerrainPreset } from '../../src/harness/scenarios/terrain';
 import type { Recording } from '../../src/harness/types';
 import type { FootEvent } from './footMarkers';
+import { characterState, type CharacterState } from './words';
 
 const SPACING = 1.6;
 const EVENT_LOG = 60;
@@ -78,13 +79,15 @@ export class LiveSession {
   terrain!: Terrain;
   private toneLayers: LayerHandle[] = [];
   private recorder: Recorder | undefined;
-  private pinned = false;
+  private pinnedFlag = false;
   private diagText = '';
   private diagAt = -Infinity;
   private diagFor = -1;
   /** Footstep events produced since the last `takeFootEvents()`. */
   private foot: FootEvent[] = [];
   private sustained: { character: Character; part: number | string; vector: readonly [number, number, number] } | undefined;
+  /** Per character, from the balance behaviour's events: gave up (balanceLost) and time of the last step. */
+  private track: { lost: boolean; lastStep: number }[] = [];
 
   private constructor(readonly world: World, readonly seed: number, private readonly opts: LiveOptions) {}
 
@@ -105,6 +108,42 @@ export class LiveSession {
 
   get balanceEnabled(): boolean {
     return this.opts.balance;
+  }
+
+  /** 'A' | 'B' when balance is on, '0' when off (the `?balance=` value). */
+  get balanceChoice(): string {
+    return this.opts.balance ? this.opts.balanceImpl : '0';
+  }
+
+  get pinned(): boolean {
+    return this.pinnedFlag;
+  }
+
+  /** What the character is doing, in plain words (status pill). */
+  stateOf(ci: number): CharacterState | undefined {
+    const c = this.characters[ci];
+    if (!c) return undefined;
+    const s = c.sensors;
+    const t = this.track[ci] ?? { lost: false, lastStep: -Infinity };
+    return characterState({
+      posture: s.posture,
+      postureTime: s.postureTime,
+      airborne: s.airborne,
+      footContactL: s.footL.contact,
+      footContactR: s.footR.contact,
+      balanceOn: this.opts.balance,
+      balanceLost: t.lost,
+      sinceStep: this.world.time - t.lastStep,
+    });
+  }
+
+  /**
+   * Conditions to show next to the state (e.g. 'Wounded', 'Bleeding', 'Unconscious'). Empty today:
+   * the injury behaviours (src/behaviours/library/injury/) will report them, read them here.
+   */
+  conditionsOf(ci: number): string[] {
+    void ci;
+    return [];
   }
 
   private startBase(): void {
@@ -178,7 +217,7 @@ export class LiveSession {
   }
 
   setPinned(on: boolean): void {
-    this.pinned = on;
+    this.pinnedFlag = on;
     for (const c of this.characters) c.setPinned('pelvis', on);
   }
 
@@ -187,9 +226,10 @@ export class LiveSession {
     this.sustained = undefined;
     this.characters.forEach((c, i) => c.reset(this.terrain.spawnAt(i * SPACING, 0), 0));
     this.startBase();
-    if (this.pinned) for (const c of this.characters) c.setPinned('pelvis', true);
+    if (this.pinnedFlag) for (const c of this.characters) c.setPinned('pelvis', true);
     this.eventLog.length = 0;
     this.foot.length = 0;
+    this.track = [];
   }
 
   // ---- pushes --------------------------------------------------------------------------------------------------------------
@@ -217,6 +257,10 @@ export class LiveSession {
         const d = e.data ? ' ' + Object.entries(e.data).map(([k, v]) => `${k}=${typeof v === 'number' ? fmt(v, 3) : String(v)}`).join(' ') : '';
         this.eventLog.push(`${e.time.toFixed(2)}s c${c.id} ${e.behaviour}: ${e.type}${d}`);
         if (this.eventLog.length > EVENT_LOG) this.eventLog.shift();
+        const tr = (this.track[c.id] ??= { lost: false, lastStep: -Infinity });
+        if (e.type === 'balanceLost') tr.lost = true;
+        else if (e.type === 'balanceRecovered') tr.lost = false;
+        else if (e.type === 'step' || e.type === 'footDown') tr.lastStep = e.time;
         if ((e.type === 'step' || e.type === 'footDown') && e.data && c.id === 0) {
           const x = e.data.x;
           const z = e.data.z;
@@ -242,7 +286,7 @@ export class LiveSession {
 
   startRecording(): void {
     this.recorder = new Recorder(this.world, { scenario: 'live-session', seed: this.seed, diagnosticsEvery: 5, expectedSteps: 3600 });
-    this.recorder.setMeta({ source: 'sandbox live', characters: this.characters.length, tone: this.tone.tone, pinned: this.pinned, terrain: this.opts.terrain, balance: this.opts.balance ? this.opts.balanceImpl : 'off' });
+    this.recorder.setMeta({ source: 'sandbox live', characters: this.characters.length, tone: this.tone.tone, pinned: this.pinnedFlag, terrain: this.opts.terrain, balance: this.opts.balance ? this.opts.balanceImpl : 'off' });
   }
 
   /** Mark an event on the recording timeline (e.g. a click-to-shoot hit). */
