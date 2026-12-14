@@ -55,6 +55,9 @@ export function forwardKinematics(
       W[0] = rp[3 * i]! - ax; W[1] = rp[3 * i + 1]! - ay; W[2] = rp[3 * i + 2]! - az;
       T[0] = pose[4 * j]!; T[1] = pose[4 * j + 1]!; T[2] = pose[4 * j + 2]!; T[3] = pose[4 * j + 3]!;
       normalizeAt(T, 0);
+      // split-spine rig: each joint of a leader/follower pair turns by half of D_leader · D_follower (muscles splitSpine)
+      const lj = c.splitFollower[j]! >= 0 ? j : c.splitLeader[j]!;
+      if (lj >= 0) pairHalf(pose, lj, c.splitFollower[lj]!, T);
       rotateInto(W, 0, T, 0, W, 0);
       V[0] = ax - rp[3 * parent]! + W[0]!;
       V[1] = ay - rp[3 * parent + 1]! + W[1]!;
@@ -69,6 +72,22 @@ export function forwardKinematics(
     const o = stride * i;
     for (let k = 0; k < 7; k++) outStates[o + k] = S[s + k]!;
   }
+}
+
+/** T = sqrt(D_l · D_f) (normalised, w ≥ 0): the rotation each joint of a split pair is driven to. Allocation-free. */
+function pairHalf(pose: PoseArray, l: number, f: number, out: Float64Array): void {
+  const a = 4 * l, b = 4 * f;
+  const ax = pose[a]!, ay = pose[a + 1]!, az = pose[a + 2]!, aw = pose[a + 3]!;
+  const bx = pose[b]!, by = pose[b + 1]!, bz = pose[b + 2]!, bw = pose[b + 3]!;
+  let x = aw * bx + ax * bw + ay * bz - az * by;
+  let y = aw * by - ax * bz + ay * bw + az * bx;
+  let z = aw * bz + ax * by - ay * bx + az * bw;
+  let w = aw * bw - ax * bx - ay * by - az * bz;
+  const n = Math.sqrt(x * x + y * y + z * z + w * w);
+  if (n > 1e-9) { x /= n; y /= n; z /= n; w /= n; } else { x = 0; y = 0; z = 0; w = 1; }
+  if (w < 0) { x = -x; y = -y; z = -z; w = -w; }
+  const m = Math.sqrt(x * x + y * y + z * z + (1 + w) * (1 + w));
+  out[0] = x / m; out[1] = y / m; out[2] = z / m; out[3] = (1 + w) / m;
 }
 
 /**

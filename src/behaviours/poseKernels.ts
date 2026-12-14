@@ -153,6 +153,30 @@ function storeCorrection(q: Float32Array | Float64Array, o: number): void {
   CLAMP_OUT[0] = 2 * Math.atan2(Math.sqrt(rx * rx + ry * ry + rz * rz), Math.abs(rw));
 }
 
+const halfQ = new Float64Array(4);
+/**
+ * Split-spine rig, a leader joint (its pair driven as today's joint; the muscles give each half sqrt(D)): the half rotation
+ * is clamped into the halves' own physics limits (both halves share one definition, the follower's) and squared again,
+ * which is where the physics stops the pair. D is left as it is (normalised) when the half is inside. Correction in
+ * CLAMP_OUT[0]. Allocation-free.
+ */
+function clampSplitLeader(c: RigCache, pose: Float32Array | Float64Array, o: number, f: number): void {
+  normalizeAt(pose, o);
+  let x = pose[o]!, y = pose[o + 1]!, z = pose[o + 2]!, w = pose[o + 3]!;
+  if (w < 0) { x = -x; y = -y; z = -z; w = -w; }
+  const m = Math.sqrt(x * x + y * y + z * z + (1 + w) * (1 + w));
+  halfQ[0] = x / m; halfQ[1] = y / m; halfQ[2] = z / m; halfQ[3] = (1 + w) / m;
+  clampSTInto(c, f, halfQ, 0);
+  if (!(CLAMP_OUT[0]! > 0)) { CLAMP_OUT[0] = 0; return; }
+  const hx = halfQ[0]!, hy = halfQ[1]!, hz = halfQ[2]!, hw = halfQ[3]!;
+  const nx = 2 * hw * hx, ny = 2 * hw * hy, nz = 2 * hw * hz, nw = hw * hw - hx * hx - hy * hy - hz * hz;
+  // correction: angle of conj(D) · D'
+  const rx = w * nx - x * nw - y * nz + z * ny, ry = w * ny + x * nz - y * nw - z * nx;
+  const rz = w * nz - x * ny + y * nx - z * nw, rw = w * nw + x * nx + y * ny + z * nz;
+  pose[o] = nx; pose[o + 1] = ny; pose[o + 2] = nz; pose[o + 3] = nw;
+  CLAMP_OUT[0] = 2 * Math.atan2(Math.sqrt(rx * rx + ry * ry + rz * rz), Math.abs(rw));
+}
+
 /** As clampSTPhysics; correction in CLAMP_OUT[0]. */
 export function clampSTInto(c: RigCache, j: number, q: Float32Array | Float64Array, o: number): void {
   const b = 4 * j;
@@ -272,6 +296,7 @@ export function clampJointInternal(c: RigCache, pose: Float32Array | Float64Arra
 /** As clampJointInternal; correction in CLAMP_OUT[0]. */
 export function clampJointInto(c: RigCache, pose: Float32Array | Float64Array, joint: number): void {
   const o = 4 * joint;
+  if (c.splitFollower[joint]! >= 0) { clampSplitLeader(c, pose, o, c.splitFollower[joint]!); return; }
   if (c.kind[joint] === KIND_HINGE) {
     normalizeAt(pose, o);
     savedQ[0] = pose[o]!; savedQ[1] = pose[o + 1]!; savedQ[2] = pose[o + 2]!; savedQ[3] = pose[o + 3]!;

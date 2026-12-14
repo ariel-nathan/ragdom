@@ -106,10 +106,21 @@ function describeSplit(def: RigDefinition, pairs: readonly SpinePair[]): SpineSp
       dampingScale[jn] = Math.sqrt((2 * iOld) / iNew);
     }
   }
-  // pairs that are one rigid body or a jointed (non-colliding) pair today; pelvis vs the thorax collides today and still does
-  const all: (readonly [string, string])[] = [['pelvis', 'spine_lower'], ['spine_lumbar', 'spine_thoracic'], ['spine_lumbar', 'spine_upper'], ['spine_lower', 'spine_upper']];
-  const names = new Set(def.parts.map((p) => p.name));
-  return { pairs, dampingScale, noCollide: all.filter(([a, b]) => names.has(a) && names.has(b) && (names.has('spine_lumbar') || a !== 'pelvis')) };
+  // today's collision set: two bodies that are one body today, or stand for a parent and its child today (whose collision is
+  // off, build.ts), do not collide; the variant's own parent-child pairs are off already. So the clavicles and the neck do
+  // not collide with spine_thoracic (today: spine_upper, their parent), nor the column bodies with each other except as
+  // today (pelvis vs the thorax collides today and still does).
+  const legacyParent = new Map(HUMANOID.parts.map((p) => [p.name, p.parent]));
+  const off = (a: string, b: string): boolean => a === b || legacyParent.get(a) === b || legacyParent.get(b) === a;
+  const noCollide: (readonly [string, string])[] = [];
+  for (let i = 0; i < def.parts.length; i++) {
+    for (let k = i + 1; k < def.parts.length; k++) {
+      const a = def.parts[i]!, b = def.parts[k]!;
+      if (a.parent === b.name || b.parent === a.name) continue;
+      if (off(legacyPartName(a.name), legacyPartName(b.name))) noCollide.push([a.name, b.name]);
+    }
+  }
+  return { pairs, dampingScale, noCollide };
 }
 
 /**
