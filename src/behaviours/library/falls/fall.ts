@@ -32,7 +32,7 @@
 import type { RigInfo } from '../../../rig/types.js';
 import { jointDofs, writeJointDofs } from '../../anatomy.js';
 import type { BehaviourContext, BehaviourStatus } from '../../types.js';
-import { BACKWARD, COLLAPSE, DESCEND_CROUCH, DESCEND_QUAD, DESCEND_REACH, FORWARD, REST_PRONE, REST_SIDE_LEFT, REST_SIDE_RIGHT, REST_SUPINE, SIDE_LEFT, SIDE_RIGHT, SPIN, type FallPoseSpec } from './poses.js';
+import { BACKWARD, COLLAPSE, DESCEND_CROUCH, DESCEND_LIE, DESCEND_QUAD, DESCEND_REACH, DESCEND_SIT, FORWARD, REST_PRONE, REST_SIDE_LEFT, REST_SIDE_RIGHT, REST_SUPINE, SIDE_LEFT, SIDE_RIGHT, SPIN, type FallPoseSpec } from './poses.js';
 import { describeRest } from './rest.js';
 import { ArmSolver, ARM_DOFS } from '../../ik/armSolver.js';
 import type { QueryHit } from '../../../backend/types.js';
@@ -55,7 +55,7 @@ export interface FallParams {
   consciousness: number; passiveTone: number; start: 'balanceLost' | 'direct' | 'descend'; reactTime: number;
   strength: number; descendTime: number; descendTone: number; descendFallDistance: number;
   descendFeedback: number; descendAnkleGain: number; descendHipGain: number; descendLateralGain: number; descendLead: number;
-  descendTolerance: number; descendKneelTime: number; descendLoadN: number; descendHold: number; descendHandLead: number; descendWait: number; descendBeginTolerance: number; descendBeginSpeed: number; descendBeginTime: number; descendIntegral: number; descendHandShare: number; descendToeLead: number; descendHandTouchN: number; descendLeanTime: number; descendHandWeightN: number; descendAssist: number; descendSide: 'none' | 'left' | 'right'; descendSideShift: number; descendSideAbd: number; rollDoneSpeed: number; rollDoneTime: number;
+  descendTolerance: number; descendKneelTime: number; descendLoadN: number; descendHold: number; descendHandLead: number; descendWait: number; descendBeginTolerance: number; descendBeginSpeed: number; descendBeginTime: number; descendIntegral: number; descendHandShare: number; descendToeLead: number; descendHandTouchN: number; descendLeanTime: number; descendHandWeightN: number; descendRoute: 'kneel' | 'sit'; descendSitLetGoY: number; descendSitHandBack: number; descendLieTime: number; descendAssist: number; descendSide: 'none' | 'left' | 'right'; descendSideShift: number; descendSideAbd: number; rollDoneSpeed: number; rollDoneTime: number;
   braceTone: number; headTone: number; trunkTone: number; legTone: number;
   yieldTone: number; yieldDamping: number; trunkYieldTone: number; yieldTime: number;
   settleDelay: number; settleSpeed: number; settleTimeout: number; relaxTime: number;
@@ -152,6 +152,8 @@ export class BodyFall {
   private dcS3 = 0;
   /** 0..1: descent lean onto the hands (balance target toward the hands by descendHandShare), from four-point contact. */
   private dcLean = 0;
+  /** Sit route: 1 once the body has started to tip back (balance error beyond descendTolerance): the hands go back. */
+  private sitTip = 0;
   private fbIL = 0;
   private dcWaitT = 0;
   private dcQuiet = 0;
@@ -173,6 +175,10 @@ export class BodyFall {
   private readonly crouchT: Float64Array;
   private readonly quadT: Float64Array;
   private readonly reachT: Float64Array;
+  private readonly sitT: Float64Array;
+  /** 1 for the parts a sit-back descent sits on (pelvis, thighs): their contact is not an impact. */
+  private readonly isSeat: Uint8Array;
+  private readonly lieT: Float64Array;
   private readonly hipJ: Int32Array;
   private readonly ankleJ: Int32Array;
   private readonly shins: Int32Array;
@@ -189,6 +195,10 @@ export class BodyFall {
     this.crouchT = buildTable(rig, DESCEND_CROUCH);
     this.quadT = buildTable(rig, DESCEND_QUAD);
     this.reachT = buildTable(rig, DESCEND_REACH);
+    this.sitT = buildTable(rig, DESCEND_SIT);
+    this.isSeat = new Uint8Array(rig.partCount);
+    for (let i = 0; i < rig.partCount; i++) if (/pelvis|thigh/i.test(rig.partNames[i]!)) this.isSeat[i] = 1;
+    this.lieT = buildTable(rig, DESCEND_LIE);
     this.hipJ = Int32Array.of(rig.jointNames.indexOf('hip_l'), rig.jointNames.indexOf('hip_r'));
     this.ankleJ = Int32Array.of(rig.jointNames.indexOf('ankle_l'), rig.jointNames.indexOf('ankle_r'));
     this.shins = Int32Array.of(rig.partNames.indexOf('shin_l'), rig.partNames.indexOf('shin_r'));
@@ -243,7 +253,7 @@ export class BodyFall {
     this.dcS1 = 0; this.dcS2 = 0; this.dcHold = 0; this.armK = 0; this.dcSupported = 0;
     this.dcWait = this.dc > 0 ? 1 : 0; this.dcWaitT = 0; this.dcQuiet = 0; this.announced = 0;
     if (this.dcWait === 0) this.release();
-    this.fbHip = 0; this.fbAnk = 0; this.fbAbd = 0; this.fbIF = 0; this.fbIL = 0; this.dcS3 = 0; this.dcLean = 0;
+    this.fbHip = 0; this.fbAnk = 0; this.fbAbd = 0; this.fbIF = 0; this.fbIL = 0; this.dcS3 = 0; this.dcLean = 0; this.sitTip = 0;
     this.dropK = 0;
     this.lowered = 0; this.rollLow = 0; this.rollDone = 0; this.assistOn = 0;
     this.stallT = 0;
@@ -428,6 +438,7 @@ export class BodyFall {
       const f = s.partForce;
       for (let i = 0; i < this.rig.partCount; i++) {
         if (this.isFoot[i] === 1 || s.partContact[i] !== 1) continue;
+        if (this.dc > 0 && p.descendRoute === 'sit' && this.isSeat[i] === 1) continue;
         if (this.dc > 0 && (i === this.hands[0] || i === this.hands[1] || i === this.forearms[0] || i === this.forearms[1] || i === this.shins[0] || i === this.shins[1])) continue;
         if ((f ? f[i]! : 0) > IMPACT_N || s.partImpactSpeed[i]! > 1.5) {
           phase = PHASE_IMPACT;
@@ -539,6 +550,7 @@ export class BodyFall {
    */
   private descentUpdate(ctx: BehaviourContext): number {
     const s = ctx.sensors, p = this.params, dt = ctx.dt, S = this.S;
+    if (p.descendRoute === 'sit' && this.dc >= 2) return this.sitUpdate(ctx);
     const fx = S[12]!, fz = S[13]!;
     let eF = 0, eL = 0;
     const f = s.partForce;
@@ -615,6 +627,66 @@ export class BodyFall {
     return PHASE_PROTECT;
   }
 
+  /**
+   * Sit-back route (descendRoute 'sit'), after the stage-1 crouch. Stage 2: toward DESCEND_SIT (deep squat, the hands reach
+   * back to the floor beside the pelvis, descendSitHandBack behind it); the balance feedback keeps the COM over the feet and
+   * gates the progress while the pelvis is above descendSitLetGoY, below it the body is let sit back (the drop is short).
+   * Stage 3 (seated: pelvis carries descendLoadN): hold descendHold, then lie back toward DESCEND_LIE (head tucked) over
+   * descendLieTime under leg and trunk control, then settle. Returns the phase. Allocation-free.
+   */
+  private sitUpdate(ctx: BehaviourContext): number {
+    const s = ctx.sensors, p = this.params, dt = ctx.dt, S = this.S, st = s.states, f = s.partForce;
+    const fx = S[12]!, fz = S[13]!;
+    const fl = this.feet[0]! * STRIDE, fr = this.feet[1]! * STRIDE;
+    const ex = s.capturePoint[0]! - 0.5 * (st[fl]! + st[fr]!), ez = s.capturePoint[2]! - 0.5 * (st[fl + 2]! + st[fr + 2]!);
+    const eF = ex * fx + ez * fz - p.descendLead, eL = ex * fz - ez * fx - this.sideSign() * p.descendSideShift;
+    const pelY = st[this.pelvisPart * STRIDE + 1]! - this.groundY0;
+    const pelF = f ? f[this.pelvisPart]! : 0;
+    if (this.dc === 2) {
+      if (this.dcSupported === 0 && pelY < p.descendSitLetGoY) this.dcSupported = 1;
+      const err = Math.sqrt(eF * eF + eL * eL);
+      if (this.dcSupported === 0) {
+        const lim = 30;
+        this.fbIF = Math.max(-0.1, Math.min(0.1, this.fbIF + eF * dt));
+        this.fbIL = Math.max(-0.1, Math.min(0.1, this.fbIL + eL * dt));
+        const uF = eF + p.descendIntegral * this.fbIF, uL = eL + p.descendIntegral * this.fbIL;
+        this.fbAnk = Math.max(-lim, Math.min(lim, -p.descendAnkleGain * uF));
+        this.fbHip = Math.max(-lim, Math.min(lim, -p.descendHipGain * uF));
+        this.fbAbd = Math.max(-15, Math.min(15, p.descendLateralGain * uL));
+      } else {
+        const k = Math.min(1, dt / 0.3);
+        this.fbAnk -= this.fbAnk * k; this.fbHip -= this.fbHip * k; this.fbAbd -= this.fbAbd * k;
+      }
+      const gate = this.dcSupported === 1 ? 1 : Math.max(0, 1 - err / p.descendTolerance);
+      this.dcS2 = Math.min(1, this.dcS2 + gate * dt / p.descendKneelTime);
+      // arms forward (pose: counterweight) on the way down; the hands go back to the floor only near the let-go height
+      if (err > p.descendTolerance) this.sitTip = 1;
+      this.armK = pelY < p.descendSitLetGoY + 0.1 || this.sitTip === 1 ? Math.min(1, this.armK + dt / 0.3) : Math.max(0, this.armK - dt / 0.3);
+      if (pelF >= p.descendLoadN) { this.dc = 3; this.dcHold = 0; ctx.emit('descentStage', { stage: 'seated' }); }
+      return PHASE_PROTECT;
+    }
+    // seated: hold, then lie back
+    const k = Math.min(1, dt / 0.3);
+    this.fbAnk -= this.fbAnk * k; this.fbHip -= this.fbHip * k; this.fbAbd -= this.fbAbd * k;
+    this.dcS2 = Math.min(1, this.dcS2 + dt / p.descendKneelTime);
+    this.dcHold += dt;
+    if (this.dcHold >= p.descendHold) {
+      if (this.dcS3 === 0) ctx.emit('descentStage', { stage: 'lie' });
+      this.dcS3 = Math.min(1, this.dcS3 + dt / p.descendLieTime);
+      this.armK = Math.max(0, 1 - 2 * this.dcS3);
+      if (this.dcS3 >= 1) {
+        const t = ctx.elapsed;
+        S[1] = t; S[2] = t; S[3] = 0; S[11] = 0;
+        this.debug.impactAt = t;
+        S[6] = this.restClassNow(ctx);
+        this.debug.restClass = S[6]!;
+        ctx.emit('settling', { posture: REST_CLASSES[S[6]!]! });
+        return PHASE_SETTLE;
+      }
+    }
+    return PHASE_PROTECT;
+  }
+
   /** Descent hand targets: on the floor descendHandLead ahead of the chest's ground point, shoulder width apart; a hand
    * that carries load keeps its target (a loaded hand is not dragged). */
   private setHandTargets(ctx: BehaviourContext): void {
@@ -623,8 +695,9 @@ export class BodyFall {
     for (let a = 0; a < 2; a++) {
       if (f && f[this.hands[a]!]! >= 0.5 * this.params.descendLoadN) continue;
       const sg = a === 0 ? 1 : -1;
-      const x = st[c]! + fx * this.params.descendHandLead + sg * lx * 0.17;
-      const z = st[c + 2]! + fz * this.params.descendHandLead + sg * lz * 0.17;
+      const sit = this.params.descendRoute === 'sit', pc = this.pelvisPart * STRIDE;
+      const x = sit ? st[pc]! - fx * this.params.descendSitHandBack + sg * lx * 0.22 : st[c]! + fx * this.params.descendHandLead + sg * lx * 0.17;
+      const z = sit ? st[pc + 2]! - fz * this.params.descendSitHandBack + sg * lz * 0.22 : st[c + 2]! + fz * this.params.descendHandLead + sg * lz * 0.17;
       this.rayO[0] = x; this.rayO[1] = st[c + 1]! + 0.3; this.rayO[2] = z;
       const y = ctx.world.raycast(this.rayO, this.rayD, 4, this.hit) ? this.hit.point[1] : this.groundY0;
       this.dcTarget[3 * a] = x; this.dcTarget[3 * a + 1] = y; this.dcTarget[3 * a + 2] = z;
@@ -733,8 +806,9 @@ export class BodyFall {
         let v = 0;
         if (d < n) {
           if (staged) {
-            v = (1 - u2) * this.crouchT[3 * j + d]! + u2 * this.reachT[3 * j + d]!;
-            v = (1 - u3) * v + u3 * this.quadT[3 * j + d]!;
+            const sitR = p.descendRoute === 'sit';
+            v = (1 - u2) * this.crouchT[3 * j + d]! + u2 * (sitR ? this.sitT : this.reachT)[3 * j + d]!;
+            v = (1 - u3) * v + u3 * (sitR ? this.lieT : this.quadT)[3 * j + d]!;
           } else for (let k = 0; k < NCLS; k++) v += w[k]! * this.cls[k]![3 * j + d]!;
           v = (1 - r) * v + r * rest[3 * j + d]!;
         }
