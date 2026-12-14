@@ -169,6 +169,16 @@ export const BALANCE_B_TUNING = {
   // stance sole normal: at most nrmDev (slope, tan) away from the terrain plane, the slow mean (nrmPlaneT s) of the
   // contact normals of both feet: a slope tilts both feet alike and persists, a bump under one sole does not (0 = off)
   nrmDev: 0.05, nrmPlaneT: 1.0,
+  // nrmFit: the stance sole normal follows the plane fitted to the ground under the four sole corners (downward rays, each frame of
+  // contact) instead of the contact normal held within nrmDev of the terrain plane: on rough ground the contact normal of an edge
+  // contact and the mean plane leave the sole about 0.06 rad off the ground under it (patch 0.18 of 0.26 m long) (0 = off)
+  // (both nrmFit and ankleSoft act only on locally uneven ground: the fitted plane at least fitTol (rad) away from the terrain plane,
+  // non-planarity under fitRes m and tilt under nrmMaxTilt; a level floor, a slope or a ledge edge are left alone)
+  // (nrmFit 2: only in a recovery, quiet standing keeps its sole: re-orienting it there makes the body drift)
+  nrmFit: 0, fitTol: 0.02, fitRes: 0.01,
+  // ankleSoft: a loaded stance foot whose sole is only partly in contact (share of the sole area in contact < softArea) gets ankle
+  // tone x ankleSoft until the patch covers the sole again, so the foot can settle onto the ground under it (1 = off)
+  ankleSoft: 1, softArea: 0.8,
   // Two swing regimes (round 4): below accSpeed COM speed the accurate swing (toeRef, swingPelvisLead, swingOuter,
   // swingPeak) with durations scaled by durScale and floored at durFloor; faster steps (support must arrive within
   // about 0.3 s: the stance leg cannot buy time) keep the plain timing and fastPeak/fastOuter; closing steps
@@ -610,6 +620,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   const spineDofs = new Float64Array(3), headDofs = new Float64Array(3);
   const rayO: [number, number, number] = [0, 0, 0];
   const rayD: [number, number, number] = [0, -1, 0];
+  const fitN = new Float64Array(3), fitLocal = new Uint8Array(2);
   const hit: QueryHit = { body: -1, userData: -1, distance: 0, point: [0, 0, 0], normal: [0, 1, 0] };
   const lastPose = new Float32Array(J * 4), lastTone = new Float32Array(J), failPose = new Float32Array(J * 4), failTone0 = new Float32Array(J);
   let noiseX: SmoothNoise | null = null, noiseZ: SmoothNoise | null = null;
@@ -653,7 +664,10 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         const a = sNrmAge[k]! < BALANCE_B_TUNING.nrmSnap ? 1 : BALANCE_B_TUNING.nrmFilter;
         let nx = sNrm[3 * k]! + (footNrm[3 * k]! - sNrm[3 * k]!) * a, ny = sNrm[3 * k + 1]! + (footNrm[3 * k + 1]! - sNrm[3 * k + 1]!) * a, nz = sNrm[3 * k + 2]! + (footNrm[3 * k + 2]! - sNrm[3 * k + 2]!) * a;
         const md = BALANCE_B_TUNING.nrmDev;
-        if (md > 0 && planeOk && ny > 0.3) {
+        fitLocal[k] = (BALANCE_B_TUNING.nrmFit > 0 || BALANCE_B_TUNING.ankleSoft < 1) && solePlane(ctx, k) ? 1 : 0;
+        const fit = BALANCE_B_TUNING.nrmFit > 0 && fitLocal[k] === 1 && (BALANCE_B_TUNING.nrmFit === 1 || v.disturbed);
+        if (fit) { nx = sNrm[3 * k]! + (fitN[0]! - sNrm[3 * k]!) * a; ny = sNrm[3 * k + 1]! + (fitN[1]! - sNrm[3 * k + 1]!) * a; nz = sNrm[3 * k + 2]! + (fitN[2]! - sNrm[3 * k + 2]!) * a; }
+        else if (md > 0 && planeOk && ny > 0.3) {
           const gx = gPlane[0]! / gPlane[1]!, gz = gPlane[2]! / gPlane[1]!;
           let sx = nx / ny - gx, sz = nz / ny - gz;
           const dl = Math.sqrt(sx * sx + sz * sz);
@@ -663,7 +677,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         if (hl > mt * ny) { nx *= mt * ny / hl; nz *= mt * ny / hl; }
         const l = Math.sqrt(nx * nx + ny * ny + nz * nz);
         sNrm[3 * k] = nx / l; sNrm[3 * k + 1] = ny / l; sNrm[3 * k + 2] = nz / l;
-      } else sNrmAge[k] = 0;
+      } else { sNrmAge[k] = 0; fitLocal[k] = 0; }
       touching[k] = f.touching ? 1 : 0;
       clearance[k] = Number.isFinite(f.clearance) ? f.clearance : 1;
       {
@@ -1342,6 +1356,26 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   }
 
   /** Touchdown accepted: the sole is down (enough support points in contact, or enough load), not merely grazing. */
+  /** Plane fitted to the ground under foot k's four sole corners (downward rays from above the foot): its normal into fitN. */
+  function solePlane(ctx: BehaviourContext, k: number): boolean {
+    const fx = footFwd[2 * k]!, fz = footFwd[2 * k + 1]!;
+    let sF = 0, sL = 0, sR = 0;
+    for (let i = 0; i < 4; i++) {
+      const a = (i & 1 ? 1 : -1) * footHZ, b = (i & 2 ? 1 : -1) * footHX;
+      rayO[0] = footPos[3 * k]! + fx * a + fz * b; rayO[1] = footPos[3 * k + 1]! + 0.3; rayO[2] = footPos[3 * k + 2]! + fz * a - fx * b;
+      if (!ctx.world.raycast(rayO, rayD, 1, hit)) return false;
+      sF += (i & 1 ? 1 : -1) * hit.point[1]; sL += (i & 2 ? 1 : -1) * hit.point[1]; sR += (i === 0 || i === 3 ? 1 : -1) * hit.point[1];
+    }
+    sF /= 4 * footHZ; sL /= 4 * footHX;
+    if (Math.abs(sR) / 4 > BALANCE_B_TUNING.fitRes || sF * sF + sL * sL > BALANCE_B_TUNING.nrmMaxTilt ** 2) return false;
+    // lateral axis (fz, -fx): normal = (-(sF fx + sL fz), 1, -(sF fz - sL fx))
+    const nx = -(sF * fx + sL * fz), nz = -(sF * fz - sL * fx), l = Math.sqrt(nx * nx + 1 + nz * nz);
+    fitN[0] = nx / l; fitN[1] = 1 / l; fitN[2] = nz / l;
+    // locally uneven: away from the terrain plane (a slope is one plane, a level floor too)
+    const c = planeOk ? fitN[0]! * gPlane[0]! + fitN[1]! * gPlane[1]! + fitN[2]! * gPlane[2]! : fitN[1]!;
+    return Math.acos(Math.min(1, c)) >= BALANCE_B_TUNING.fitTol;
+  }
+
   /** The ground under foot k's four sole corners (downward rays from above the foot) is one plane within tdFlat m. */
   function groundLevelUnder(ctx: BehaviourContext, k: number): boolean {
     const fx = footFwd[2 * k]!, fz = footFwd[2 * k + 1]!;
@@ -2864,6 +2898,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         const tone = Math.min(Math.max(params.legStiffness * sc * v.legDecay, 0), TONE_MAX);
         let at = tone * T.ankleTone;
         if (T.lowAnkle < 1 && contact[k] === 1 && stance[k] === 1 && quietStand()) at *= T.lowAnkle + (1 - T.lowAnkle) * smooth01(load[k]! / T.lowLoad);
+        if (T.ankleSoft < 1 && contact[k] === 1 && fitLocal[k] === 1 && load[k]! > 0.3 && footArea[k]! > 0 && footArea[k]! < T.softArea) at *= T.ankleSoft;
         out.tone[hip] = tone; out.tone[knee] = tone; out.tone[ankle] = at;
         const pl = contact[k] === 1 ? 1 : 0;
         out.dampingRatio[hip] = 1 + (T.stanceZetaHip - 1) * pl;
