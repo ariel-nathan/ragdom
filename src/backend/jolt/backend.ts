@@ -679,6 +679,12 @@ class JoltBackend implements PhysicsBackend {
     this.bi.MoveKinematic(r.id, this.setR(position), this.setQ(rotation), dt);
   }
 
+  setKinematicContacts(body: BodyId, enabled: boolean): void {
+    this.alive();
+    const b = this.bodyRec(body).body;
+    if (b.GetCollideKinematicVsNonDynamic() !== enabled) b.SetCollideKinematicVsNonDynamic(enabled);
+  }
+
   setFriction(body: BodyId, friction: number): void {
     this.alive();
     this.bi.SetFriction(this.bodyRec(body).id, friction);

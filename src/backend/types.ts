@@ -248,6 +248,14 @@ export interface PhysicsBackend {
   setBodyVelocity(body: BodyId, linear: Vec3, angular: Vec3): void;
   /** Kinematic bodies: move so the pose is reached at the end of the next `step(dt)`. */
   moveKinematic(body: BodyId, position: Vec3, rotation: Quat, dt: number): void;
+  /**
+   * Optional (addition for animated locomotion; Jolt provides it): while `body` is KINEMATIC, also find its contacts with
+   * static and other kinematic bodies (Jolt Body::SetCollideKinematicVsNonDynamic). Such contacts are reported in
+   * `contacts` like any other (point, normal, separation, closing speed) but never solved: their normal impulse is 0 and
+   * nothing is pushed. Lets a kinematically animated character sense the ground under its feet and a wall it walks into.
+   * Contacts with dynamic bodies are found and solved whatever this flag says. Default off; no effect on dynamic bodies.
+   */
+  setKinematicContacts?(body: BodyId, enabled: boolean): void;
   setFriction(body: BodyId, friction: number): void;
   setGravityFactor(body: BodyId, factor: number): void;
   wake(body: BodyId): void;
