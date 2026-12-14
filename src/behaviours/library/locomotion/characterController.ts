@@ -23,6 +23,24 @@
  *    balanceRecovered and a command is still held, walking resumes.
  *  - any → fallen: 'balanceLost' from either layer → startFall (which stops the balance layers; this controller
  *    stops the locomotion layer). No automatic get-up yet.
+ *  - any → fallen at once: a layer in TAKEOVER_LAYER_IDS (bodyFall) is running that someone else started (startFall /
+ *    startDescent stop the priority 0–29 band, the locomotion layer included; this controller then starts nothing,
+ *    neither balance nor locomotion, until resume()).
+ *  - any → yielded: something else takes the body. stop() (the host or another director asks: the locomotion layer
+ *    and the controller's own bodyBalanceB are stopped) or the locomotion layer was stopped from outside (e.g. a fall
+ *    director or the host stopping it). A yielded controller writes nothing and starts nothing until
+ *    resume() (which adopts a running bodyBalanceB, or starts one, and is idle again).
+ *
+ * Condition (the injury side): setCondition({ strength, favourLeft, favourRight }).
+ *  - strength 0..1 caps the speed (the tone / torque loss itself comes from the injury condition layer below, which
+ *    every layer multiplies in; the locomotion layer's own `strength` param is left to the host):
+ *    v ≤ walkSpeedCap · sqrt((strength − stopStrength) / (1 − stopStrength)) (1.4 m/s at full strength).
+ *  - favourLeft / favourRight 0..1 spare that leg: the swing of the other leg is up to 30 % quicker (less time on the
+ *    favoured leg, a shorter step while standing on it: a limp) and the speed cap blends to 0.5 − 0.15 f m/s by f = 1/3.
+ *    Also passed to every bodyBalanceB this controller starts (its own favourLeft / favourRight).
+ *  - strength below stopStrength (0.45): the walk decelerates (as for a zero command) and below 0.35 m/s hands to
+ *    bodyBalanceB (warm start, without waiting for a full stop), where the
+ *    injury director's sink / descent act; walking is allowed again above stopStrength + 0.1.
  * Off must be off: nothing here runs unless a CharacterController is created.
  */
 import type { Character } from '../../../world/types.js';
@@ -36,12 +54,29 @@ import { GAIT_RUN, JOG_TO_RUN_LABEL } from './gait.js';
 import { LOCOMOTION_PARAMS } from './params.js';
 import type { LocomotionReference } from './reference.js';
 
+/** Behaviour id of the locomotion layer (stable: hosts and other directors match layers by it). */
+export const LOCOMOTION_LAYER_ID = 'locomotion';
+/** Behaviour ids treated as the standing balance layer. Exact ids, not /balance/i: armsCounterbalance matches that
+ *  pattern, and adopting it as "the balance layer" stopped the arms instead of balance at the hand-over to walking
+ *  (bodyBalanceB then kept running under the locomotion layer at the same priority). */
+export const BALANCE_LAYER_IDS: readonly string[] = [bodyBalanceB.id, 'bodyBalance'];
+
+/** Behaviour ids of layers that take the whole body (a fall / descent): one of them running means yield. */
+export const TAKEOVER_LAYER_IDS: readonly string[] = ['bodyFall'];
+
 export const GAIT_AUTO = -1;
 export const GAIT_WALK_CMD = 0;
 export const GAIT_JOG_CMD = 1;
 export const GAIT_RUN_CMD = 2;
 
-export type LocomotionMode = 'idle' | 'moving' | 'stopping' | 'turning' | 'recovering' | 'fallen';
+export type LocomotionMode = 'idle' | 'moving' | 'stopping' | 'turning' | 'recovering' | 'fallen' | 'yielded';
+
+/** What the injury / health side tells the walker (see the header). */
+export interface LocomotionCondition {
+  strength: number;
+  favourLeft: number;
+  favourRight: number;
+}
 export type GaitName = 'stand' | 'walk' | 'jog' | 'run';
 
 export interface LocomotionState {
@@ -72,8 +107,18 @@ export interface CharacterControllerOptions {
   readonly startBalance?: boolean;
   /** Hand over to the fall on balanceLost (default true). */
   readonly handleFalls?: boolean;
+  /** Below this condition strength the character stops walking and stands on bodyBalanceB (default 0.45: above the injury model's sinking threshold, so balance owns the body before the director's sink / descent). */
+  readonly stopStrength?: number;
+  /** Speed cap at full strength (m/s, default 1.4: the walk; raise it once jogging works). */
+  readonly walkSpeedCap?: number;
 }
 
+/** Speed cap while favouring a leg by f ≥ 1/3: LIMP_SPEED − LIMP_SPEED_DROP·f (m/s; 0.45 at 1/3, 0.35 at 1). Measured
+ *  (natural arms layer above, 3 seeds, 20 s, 0.6 m/s commanded): favour 0.6 and 1 hold at their caps; a cap of 0.45 at
+ *  favour 1 fell 3/3. */
+const LIMP_SPEED = 0.5, LIMP_SPEED_DROP = 0.15;
+/** Too weak to walk: hand to bodyBalanceB (warm) once the COM is slower than this (m/s). */
+const WEAK_HANDOVER_SPEED = 0.35;
 const LOCO_FADE_IN = 0.15, LOCO_FADE_OUT = 0.3, BAL_FADE_OUT = 0.15, BAL_FADE_IN = 0.3;
 
 export class CharacterController {
@@ -91,13 +136,22 @@ export class CharacterController {
   private reference: LocomotionReference | null;
   private readonly handleFalls: boolean;
   private lastGait: GaitName = 'stand';
+  /** The command as sent to the layer (speed-capped by the condition). */
+  private readonly cmdOut = new Float64Array([0, 0, Number.NaN, GAIT_AUTO]);
+  readonly condition: LocomotionCondition = { strength: 1, favourLeft: 0, favourRight: 0 };
+  private readonly stopStrength: number;
+  private readonly walkSpeedCap: number;
+  /** Too weak to walk (hysteresis: set below stopStrength, cleared above stopStrength + 0.1). */
+  private tooWeak = false;
 
   constructor(readonly character: Character, options: CharacterControllerOptions = {}) {
     this.reference = options.reference ?? null;
     this.handleFalls = options.handleFalls ?? true;
+    this.stopStrength = options.stopStrength ?? 0.45;
+    this.walkSpeedCap = options.walkSpeedCap ?? 1.4;
     const self = this;
     this.def = defineBehaviour({
-      id: 'locomotion',
+      id: LOCOMOTION_LAYER_ID,
       doc: 'Walking/running: capture-point foot placement, stance support force, swing to the foothold, procedural or host reference pose.',
       params: LOCOMOTION_PARAMS,
       create(params, rig) {
@@ -108,11 +162,13 @@ export class CharacterController {
       },
     });
     this.params = { ...(options.params ?? {}) };
-    for (const l of character.behaviours.layers) if (/balance/i.test(l.behaviour) && l.status === 'running') this.balLayer = l;
-    if (!this.balLayer && (options.startBalance ?? true)) this.balLayer = character.behaviours.start(bodyBalanceB);
+    for (const l of character.behaviours.layers) if (BALANCE_LAYER_IDS.includes(l.behaviour) && l.status === 'running') this.balLayer = l;
+    if (!this.balLayer && (options.startBalance ?? true)) { this.balLayer = character.behaviours.start(bodyBalanceB); this.ownBalance = true; }
   }
 
   private readonly params: Partial<LocomotionParams>;
+  /** The current balLayer was started by this controller (stop() stops it; host layers are left alone). */
+  private ownBalance = false;
 
   /** Desired horizontal velocity (world m/s). */
   setVelocity(vx: number, vz: number): void { this.cmd[CMD_VX] = vx; this.cmd[CMD_VZ] = vz; this.sync(); }
@@ -120,7 +176,57 @@ export class CharacterController {
   setFacing(heading: number): void { this.cmd[CMD_FACING] = heading; this.sync(); }
   /** GAIT_AUTO (from speed), GAIT_WALK_CMD, GAIT_JOG_CMD, GAIT_RUN_CMD (layer: -1 auto, 0 walk, >= 1 run mechanics). */
   setGait(g: number): void { this.cmd[CMD_GAIT] = g; this.sync(); }
-  private sync(): void { if (this.loco) this.loco.command.set(this.cmd); }
+  private sync(): void { if (this.loco) { this.capCommand(); this.loco.command.set(this.cmdOut); } }
+
+  /** Injury / health condition (partial: missing keys keep their values). Live: the locomotion layer and the
+   *  controller's own bodyBalanceB get strength / favour at once. */
+  setCondition(c: Partial<LocomotionCondition>): void {
+    const k = this.condition;
+    if (c.strength !== undefined) k.strength = clamp01(c.strength);
+    if (c.favourLeft !== undefined) k.favourLeft = clamp01(c.favourLeft);
+    if (c.favourRight !== undefined) k.favourRight = clamp01(c.favourRight);
+    const pp = this.params as { -readonly [K in keyof LocomotionParams]?: LocomotionParams[K] };
+    pp.favourLeft = k.favourLeft; pp.favourRight = k.favourRight;
+    // strength is NOT passed to the layer's own tone: the injury condition layer below already scales tone / torque by
+    // it (passing it too counted it twice and made the weakened stop fall); it caps the speed and gates walking here
+    this.locoLayer?.setParams?.({ favourLeft: k.favourLeft, favourRight: k.favourRight } as never);
+    if (this.ownBalance) this.balLayer?.setParams?.({ favourLeft: k.favourLeft, favourRight: k.favourRight } as never);
+    this.sync();
+  }
+
+  /** Speed cap from the condition (m/s). */
+  get speedCap(): number {
+    const k = this.condition, u = (k.strength - this.stopStrength) / (1 - this.stopStrength);
+    const f = Math.max(k.favourLeft, k.favourRight), base = this.walkSpeedCap * Math.sqrt(clamp01(u)), w = Math.min(1, 3 * f);
+    return Math.min(base, (1 - w) * base + w * (LIMP_SPEED - LIMP_SPEED_DROP * f));
+  }
+
+  private capCommand(): void {
+    const o = this.cmdOut;
+    o.set(this.cmd);
+    const sp = Math.hypot(o[CMD_VX]!, o[CMD_VZ]!), cap = this.speedCap;
+    if (this.tooWeak) { o[CMD_VX] = 0; o[CMD_VZ] = 0; }
+    else if (sp > cap) { o[CMD_VX] = o[CMD_VX]! * cap / sp; o[CMD_VZ] = o[CMD_VZ]! * cap / sp; }
+  }
+
+  /** Something else takes the body (a fall, a scripted act): stop the locomotion layer and this controller's own
+   *  bodyBalanceB (fade, s) and do nothing until resume(). Layers the host started are left alone. */
+  stop(fade = 0.1, mode: LocomotionMode = 'yielded'): void {
+    if (this.locoLayer && this.locoLayer.status === 'running') this.locoLayer.stop(fade);
+    if (this.ownBalance && this.balLayer && this.balLayer.status === 'running') this.balLayer.stop(fade);
+    this.locoLayer = null; this.loco = null; this.balLayer = null; this.ownBalance = false;
+    this.setMode(mode, this.character.sensors.time);
+  }
+
+  /** After stop() / a takeover: stand again on a running bodyBalanceB (adopted) or a fresh one, idle. */
+  resume(): void {
+    if (this.state.mode !== 'yielded' && this.state.mode !== 'fallen') return;
+    this.balLayer = null; this.ownBalance = false;
+    for (const l of this.character.behaviours.layers) if (BALANCE_LAYER_IDS.includes(l.behaviour) && l.status === 'running') this.balLayer = l;
+    if (!this.balLayer) this.startBalance(BAL_FADE_IN);
+    this.balStepInFlight = false;
+    this.setMode('idle', this.character.sensors.time);
+  }
   setReference(ref: LocomotionReference | null): void { this.reference = ref; this.loco?.setReference(ref); }
 
   private emit(e: LocomotionEvent): void { this.events.push(e); }
@@ -132,17 +238,20 @@ export class CharacterController {
   }
 
   private startLoco(): void {
-    if (this.balLayer && this.balLayer.status === 'running') this.balLayer.stop(BAL_FADE_OUT);
-    this.balLayer = null;
+    // every running standing-balance layer (the host may have started its own), and only those
+    for (const l of this.character.behaviours.layers) if (BALANCE_LAYER_IDS.includes(l.behaviour) && l.status === 'running') l.stop(BAL_FADE_OUT);
+    this.balLayer = null; this.ownBalance = false;
     this.locoLayer = this.character.behaviours.start(this.def, this.params as never, { priority: PRIORITY.locomotion, fadeIn: LOCO_FADE_IN, fadeOut: LOCO_FADE_OUT });
   }
 
   /** Start a fresh bodyBalanceB. warm: on a moving body (hand-over from walking): no settling window, a step planned
    *  on the first frame, and no fade-in (a warm restart collapses while its legs fade in). */
   private startBalance(fadeIn: number, warm = false): void {
+    const fav = { favourLeft: this.condition.favourLeft, favourRight: this.condition.favourRight };
     this.balLayer = warm
-      ? this.character.behaviours.start(bodyBalanceB, { warmStart: true }, { fadeIn: 0 })
-      : this.character.behaviours.start(bodyBalanceB, {}, { fadeIn });
+      ? this.character.behaviours.start(bodyBalanceB, { warmStart: true, ...fav }, { fadeIn: 0 })
+      : this.character.behaviours.start(bodyBalanceB, fav, { fadeIn });
+    this.ownBalance = true;
     this.balStepInFlight = false;
     if (this.locoLayer && this.locoLayer.status === 'running') this.locoLayer.stop(LOCO_FADE_OUT);
     this.locoLayer = null;
@@ -153,9 +262,18 @@ export class CharacterController {
   update(): void {
     this.events.length = 0;
     const c = this.character, t = c.sensors.time;
-    const want = Math.hypot(this.cmd[CMD_VX]!, this.cmd[CMD_VZ]!) > 0.05 || (this.params.stepInPlace ?? 0) > 0.5;
-    // forward the command to the live layer (the same Float64Array slots)
-    if (this.loco) this.loco.command.set(this.cmd);
+    if (this.state.mode === 'yielded') { this.readState(); return; }
+    // a fall layer started by someone else (the injury director's startFall / startDescent while walking): fallen at
+    // once, nothing restarted under it; the locomotion layer stopped by someone else (no fall): yielded
+    if (this.state.mode !== 'fallen' && this.takenOver()) { this.stop(0.1, 'fallen'); this.readState(); return; }
+    if (this.locoLayer?.status === 'stopped') { this.stop(); this.readState(); return; }
+    if (this.state.mode === 'fallen') { this.readState(); return; } // nothing is started under a fall
+    const str = this.condition.strength;
+    if (!this.tooWeak && str < this.stopStrength) this.tooWeak = true;
+    else if (this.tooWeak && str > this.stopStrength + 0.1) this.tooWeak = false;
+    const want = !this.tooWeak && (Math.hypot(this.cmd[CMD_VX]!, this.cmd[CMD_VZ]!) > 0.05 || (this.params.stepInPlace ?? 0) > 0.5);
+    // forward the (capped) command to the live layer (the same Float64Array slots)
+    this.sync();
     let lost = '', standing = false, recover = false, recovered = false;
     for (const e of c.behaviours.events) {
       const fromLoco = this.locoLayer !== null && e.layer === this.locoLayer.id;
@@ -171,17 +289,19 @@ export class CharacterController {
         this.emit({ type: 'footstep', foot: d.foot === 'r' ? 'r' : 'l', x: Number(d.x), y: Number(d.y), z: Number(d.z), strength: Number(d.strength), time: t });
       }
     }
-    if (lost !== '' && this.state.mode !== 'fallen') {
+    if (lost !== '') {
       this.emit({ type: 'balanceLost', reason: lost, time: t });
       if (this.locoLayer && this.locoLayer.status === 'running') this.locoLayer.stop(0.1);
       this.locoLayer = null; this.loco = null;
       if (this.handleFalls) startFall(c);
-      this.balLayer = null;
+      this.balLayer = null; this.ownBalance = false;
       this.setMode('fallen', t);
     } else if (this.state.mode === 'idle') {
       if (want && !this.balStepInFlight) { this.startLoco(); this.setMode('moving', t); }
     } else if (this.state.mode === 'moving' || this.state.mode === 'stopping' || this.state.mode === 'turning') {
       if (recover) { this.startBalance(0, true); this.setMode('recovering', t); }
+      // too weak to walk: do not wait for a full stop on weakening legs; once slow, balance takes over warm
+      else if (this.tooWeak && this.state.speed < WEAK_HANDOVER_SPEED) { this.startBalance(0, true); this.setMode('idle', t); }
       else if (standing && !want) { this.startBalance(BAL_FADE_IN); this.setMode('idle', t); }
       else if (this.loco) {
         const d = this.loco.debug;
@@ -191,8 +311,18 @@ export class CharacterController {
     } else if (this.state.mode === 'recovering') {
       if (recovered && !this.balStepInFlight) { if (want) { this.startLoco(); this.setMode('moving', t); } else this.setMode('idle', t); }
     }
-    // readable state
-    const s = c.sensors;
+    this.readState();
+  }
+
+  private takenOver(): boolean {
+    const ls = this.character.behaviours.layers;
+    for (let i = 0; i < ls.length; i++) if (ls[i]!.status === 'running' && TAKEOVER_LAYER_IDS.includes(ls[i]!.behaviour)) return true;
+    return false;
+  }
+
+  private readState(): void {
+    const s = this.character.sensors;
+    const want = !this.tooWeak && Math.hypot(this.cmd[CMD_VX]!, this.cmd[CMD_VZ]!) > 0.05;
     this.state.speed = Math.hypot(s.comVel[0]!, s.comVel[2]!);
     this.state.heading = this.loco ? this.loco.debug.heading : s.heading;
     this.state.phase = this.loco ? this.loco.debug.stridePhase : 0;
@@ -203,6 +333,8 @@ export class CharacterController {
       g = run ? (this.state.speed > JOG_TO_RUN_LABEL ? 'run' : 'jog') : 'walk';
     }
     this.state.gait = g;
-    if (g !== this.lastGait) { this.lastGait = g; this.emit({ type: 'gaitChanged', gait: g, time: t }); }
+    if (g !== this.lastGait) { this.lastGait = g; this.emit({ type: 'gaitChanged', gait: g, time: s.time }); }
   }
 }
+
+function clamp01(x: number): number { return x < 0 ? 0 : x > 1 ? 1 : x; }
