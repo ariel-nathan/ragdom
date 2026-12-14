@@ -163,6 +163,8 @@ export const BALANCE_B_TUNING = {
   // liftRelT: after the release the body first moves toward the other foot for liftRelT s (the balance point glides liftRelInset m
   // inboard of the stance sole's centre), then the foot comes down; 0 = down at once
   liftRelT: 0.4, liftRelInset: 0.06,
+  // liftGlide: after the set-down the balance point glides to the middle of the feet in liftGlide s
+  liftGlide: 1.2,
   // slideLoad > 0: in double support a planted foot sliding faster than slideV m/s keeps at least slideLoad of the load (an unloaded
   // foot has no friction: on a slope it slides downhill and the reference chases it)
   slideLoad: 0.15, slideV: 0.15,
@@ -1679,7 +1681,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     }
     v.calmLand = wasClosing;
     // (liftLeg: the lifted foot set down settles like a closing step: the reference glides to the middle)
-    if (sw === liftDownK) { liftDownK = -1; v.settleHold = false; refStart[0] = xi[0]!; refStart[1] = xi[1]!; v.refGlide = 0.7; copI[0] = copI[0]! * 0.3; copI[1] = copI[1]! * 0.3; return; }
+    if (sw === liftDownK) { liftDownK = -1; v.settleHold = false; refStart[0] = xi[0]!; refStart[1] = xi[1]!; v.refGlide = BALANCE_B_TUNING.liftGlide; copI[0] = copI[0]! * 0.3; copI[1] = copI[1]! * 0.3; return; }
     if (wasClosing) { copI[0] = copI[0]! * 0.3; copI[1] = copI[1]! * 0.3; return; }
     buildSupport();
     const m = polyN >= 3 ? (ga[0] = xi[0]!, ga[1] = xi[1]!, polygonDistanceA(poly, polyN, ga, ga, 7), ga[7]!) : -1;
