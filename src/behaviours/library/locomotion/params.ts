@@ -97,6 +97,30 @@ export const LOCOMOTION_PARAMS = {
     default: 1, min: 0, max: 1, step: 1,
     doc: '1: emit recover (the director hands over to bodyBalanceB) when the capture point is out of reach; 0: never (pure walking, for judging the gait alone).',
   },
+  ffHeightGain: {
+    default: 1, min: 0, max: 2,
+    doc: 'Scale of the pelvis-height PD inside the stance support force (1 = 12000 N/m, 1500 N·s/m on top of m·g).',
+  },
+  ffHeightMode: {
+    default: 0, min: 0, max: 1, step: 1,
+    doc: 'Target of the pelvis-height PD in the support force. 0: the constant gait pelvis height. 1: the inverted-pendulum arc over the supporting foot (single support: the stance foot; double support while walking: the leading foot), height and vertical velocity, so the support force does not fight the vault.',
+  },
+  ffDsAxial: {
+    default: 0, min: 0, max: 1, step: 1,
+    doc: 'Walking faster than ffFastSpeed, double support: the trailing leg gets only a push along the leg (ball of the foot to hip, vertical part its share of m·g, no pelvis-height share); the leading leg takes the whole pelvis-height correction.',
+  },
+  ffPendulumCap: {
+    default: 0, min: 0, max: 3,
+    doc: 'Walking faster than ffFastSpeed: cap the pelvis-height correction in the support force at this multiple of m·v²/L (the vertical force swing of an inverted pendulum of leg length L at speed v). 0 = no cap. The capped-off part is reported as debug.ffResidual (N).',
+  },
+  ffFastSpeed: {
+    default: 0.7, min: 0, max: 3, unit: 'm/s',
+    doc: 'Commanded speed above which ffDsAxial and ffPendulumCap act.',
+  },
+  ffTrunkGain: {
+    default: 1, min: 0, max: 2,
+    doc: 'Scale of the trunk-attitude torque reacted through the stance hips.',
+  },
   heelRise: {
     default: 0, min: 0, max: 40, unit: 'deg',
     doc: 'Push-off: the trailing foot rolls onto its toe in double support (pitch ramping to this over the nominal double-support time) and its pressure point moves to the ball of the foot. 0 = the trailing foot stays flat.',

@@ -198,10 +198,18 @@ describe('locomotion layer ownership (CharacterController)', () => {
     cc.resume();
     expect(cc.state.mode).toBe('idle');
     expect(running(c, 'bodyBalanceB')).toBe(true);
+    cc.setVelocity(0, 0); // the condition checks standing (walking with favour is the probe's job)
     cc.setCondition({ strength: 1, favourRight: 1 });
-    expect(cc.speedCap).toBeCloseTo(0.35, 5);
+    // favour is ramped (default 0.6 /s), not stepped: half a second in it is at 0.3, after two seconds at 1
+    run(world, cc, 0.5);
+    expect(cc.favourApplied[1]).toBeGreaterThan(0.25);
+    expect(cc.favourApplied[1]).toBeLessThan(0.35);
+    run(world, cc, 1.5);
+    expect(cc.favourApplied[1]).toBe(1);
+    expect(cc.speedCap).toBeCloseTo(0.2, 5);
     cc.setCondition({ favourRight: 0, strength: 0.2 });
     expect(cc.speedCap).toBe(0);
+    cc.setVelocity(0, 0.4);
     run(world, cc, 1);
     expect(cc.state.mode).toBe('idle'); // too weak: the command does not start walking
   }, 30000);
