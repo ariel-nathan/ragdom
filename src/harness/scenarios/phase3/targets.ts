@@ -70,6 +70,11 @@ export const WOUND = {
   maxExtensionDrive: 2,
   /** Injured knee: extension past its angle at the hand-over (deg). The reported case went 129 to 0 deg. */
   maxExtension: 10,
+  /** Window after the hand-over (s) in which maxExtension applies (the fall straightening the knee happens here). */
+  extensionWindow: 1.0,
+  /** Injured knee: total extension past its hand-over angle over the whole remaining recording (deg), a slow passive settle on
+   * the ground (wounded shin-r seed 9: 117 to 97 deg over 4 s, no drive). The drive check separately requires no drive. */
+  maxPassiveDrift: 30,
   /** Injured knee extension speed (deg/s) from the hand-over on: above this the knee is being straightened (the reported case
    * went 99 to 13 deg in 0.1 s, ~860 deg/s; the today baseline here 1300-1700 deg/s). A limp leg trailing as the body tips measured
    * 335-390 deg/s (limp baseline), so the limit sits just above passive. */

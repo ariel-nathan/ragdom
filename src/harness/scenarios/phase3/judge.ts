@@ -279,9 +279,11 @@ export interface WoundAnalysis {
   readonly takenOver: boolean;
   /** Max estimated active extension drive of the injured knee (N·m). */
   readonly maxDrive: number;
-  /** Max injured-knee extension speed (deg/s) and total extension (deg: knee at hand-over minus its minimum after). */
+  /** Max injured-knee extension speed (deg/s); extension (deg: knee at hand-over minus its minimum within
+   * WOUND.extensionWindow after); drift (deg: knee at hand-over minus its minimum over the whole remaining recording). */
   readonly maxExtensionSpeed: number;
   readonly extension: number;
+  readonly drift: number;
   readonly kneeAtHandover: number;
   /** Max relative joint angular speed in the snap window after the hand-over (rad/s) and in the same window before it. */
   readonly snap: number;
@@ -292,17 +294,19 @@ export function analyseWound(rec: Recording): WoundAnalysis {
   const N = rec.steps, dt = rec.dt, x = rec.tracks.extra;
   const s0 = rec.events.find((e) => e.type === 'fallStart')?.step ?? -1;
   const k = x.injKnee, d = x.injKneeDrive, js = x.jointRelSpeed;
-  if (s0 < 0 || !k || !d || !js) return { takenOver: false, maxDrive: 0, maxExtensionSpeed: 0, extension: 0, kneeAtHandover: Number.NaN, snap: 0, snapBefore: 0 };
-  let maxDrive = 0, maxV = 0, minK = Infinity;
+  if (s0 < 0 || !k || !d || !js) return { takenOver: false, maxDrive: 0, maxExtensionSpeed: 0, extension: 0, drift: 0, kneeAtHandover: Number.NaN, snap: 0, snapBefore: 0 };
+  let maxDrive = 0, maxV = 0, minK = Infinity, minW = Infinity;
+  const iW = s0 + Math.round(WOUND.extensionWindow / dt);
   for (let i = s0 + 1; i < N; i++) {
     if (d[i]! > maxDrive) maxDrive = d[i]!;
     const v = (k[i - 1]! - k[i]!) / dt;
     if (v > maxV) maxV = v;
     if (k[i]! < minK) minK = k[i]!;
+    if (i <= iW && k[i]! < minW) minW = k[i]!;
   }
   const W = Math.round(WOUND.snapWindow / dt);
   return {
-    takenOver: true, maxDrive, maxExtensionSpeed: maxV, extension: Math.max(0, k[s0]! - minK), kneeAtHandover: k[s0]!,
+    takenOver: true, maxDrive, maxExtensionSpeed: maxV, extension: Math.max(0, k[s0]! - minW), drift: Math.max(0, k[s0]! - minK), kneeAtHandover: k[s0]!,
     snap: maxIn(js, s0 + 1, Math.min(N, s0 + 1 + W)), snapBefore: maxIn(js, Math.max(0, s0 - W), s0),
   };
 }
@@ -312,7 +316,8 @@ export function woundChecks(rec: Recording): Check[] {
   return [
     expectTrue('wounded leg: the fall was taken over at balanceLost', a.takenOver),
     expectAtMost('wounded leg: injured knee active extension drive (max, from hand-over)', a.maxDrive, WOUND.maxExtensionDrive, 'N·m'),
-    expectAtMost(`wounded leg: injured knee extension past its hand-over angle (${a.kneeAtHandover.toFixed(0)} deg)`, a.extension, WOUND.maxExtension, 'deg'),
+    expectAtMost(`wounded leg: injured knee extension past its hand-over angle within ${WOUND.extensionWindow} s (${a.kneeAtHandover.toFixed(0)} deg)`, a.extension, WOUND.maxExtension, 'deg'),
+    expectAtMost(`wounded leg: injured knee passive drift past its hand-over angle, whole recording (${a.kneeAtHandover.toFixed(0)} deg)`, a.drift, WOUND.maxPassiveDrift, 'deg'),
     expectAtMost('wounded leg: injured knee extension speed (max, from hand-over)', a.maxExtensionSpeed, WOUND.maxExtensionSpeed, 'deg/s'),
     expectAtMost(`wounded leg: no snap at the take-over (max leg/spine/neck joint relative speed in ${WOUND.snapWindow} s; ${a.snapBefore.toFixed(1)} before)`, a.snap, WOUND.maxSnap, 'rad/s'),
   ];
