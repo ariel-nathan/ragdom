@@ -283,6 +283,10 @@ export const BALANCE_B_TUNING = {
   // ... and the ground under the sole centre within tdOver m of the lowest sole corner (a sole resting on a lip with its centre over a
   // drop is not a landing)
   tdOver: 0.04,
+  // tdFlat > 0: with tdSole, a touch where the ground under the four sole corners is one plane within tdFlat m (downward rays; the two
+  // diagonals' height sums agree) is accepted as before (no sole-down test): tdSole then only acts on broken ground (lips, ridges,
+  // steps), and flat and uniformly sloped runs are identical to tdSole off
+  tdFlat: 0,
   // pelvis reach assist (swing): the pelvis pitches forward by reachPitch rad per m that the landing point lies more than reachB0 m behind
   // the pelvis (at most reachMax rad; the hip's 25 deg extension limit otherwise caps a backward step), ramped in over the first
   // reachRamp of the swing; reachYaw does the same for lateral steps, yawing the pelvis to bring the swing hip toward the target; 0 = off
@@ -1299,6 +1303,19 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   }
 
   /** Touchdown accepted: the sole is down (enough support points in contact, or enough load), not merely grazing. */
+  /** The ground under foot k's four sole corners (downward rays from above the foot) is one plane within tdFlat m. */
+  function groundLevelUnder(ctx: BehaviourContext, k: number): boolean {
+    const fx = footFwd[2 * k]!, fz = footFwd[2 * k + 1]!;
+    let dg = 0;
+    for (let i = 0; i < 4; i++) {
+      const a = (i & 1 ? 1 : -1) * footHZ, b = (i & 2 ? 1 : -1) * footHX;
+      rayO[0] = footPos[3 * k]! + fx * a + fz * b; rayO[1] = footPos[3 * k + 1]! + 0.3; rayO[2] = footPos[3 * k + 2]! + fz * a - fx * b;
+      if (!ctx.world.raycast(rayO, rayD, 1, hit)) return false;
+      dg += i === 0 || i === 3 ? hit.point[1] : -hit.point[1];
+    }
+    return Math.abs(dg) <= BALANCE_B_TUNING.tdFlat;
+  }
+
   function soleDown(k: number): boolean {
     const f = k === 0 ? sensorsNow!.footL : sensorsNow!.footR;
     if (cornerLow[k]! > BALANCE_B_TUNING.tdOver) return false;
@@ -1948,7 +1965,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     const near = ex * ex + ez * ez < 0.04 * 0.04;
     const gate = BALANCE_B_TUNING.tdGate <= 0 || cornerLow[sw]! <= BALANCE_B_TUNING.tdGate;
     let down = gate && (touching[sw] === 1 || (contact[sw] === 1 && s > 0.85));
-    if (down && BALANCE_B_TUNING.tdSole > 0 && s <= 1.1) down = soleDown(sw);
+    if (down && BALANCE_B_TUNING.tdSole > 0 && s <= 1.1 && !(BALANCE_B_TUNING.tdFlat > 0 && groundLevelUnder(ctx, sw))) down = soleDown(sw);
     if (!v.air && down && ((v.lifted && (s > BALANCE_B_TUNING.landAt || (s > 0.4 && near && v.swingT > 0.17))) || s > 1.1)) { touchdown(ctx); return; }
     if (s > 1.6 && !v.air) touchdown(ctx);
     if (v.air && s > 2.5) touchdown(ctx);
