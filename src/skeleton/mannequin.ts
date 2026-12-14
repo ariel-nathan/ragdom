@@ -149,54 +149,74 @@ export function buildMannequin(rig: RigDefinition): SkinnedMeshData {
   const names = rig.parts.map((p) => p.name);
   const bone = new Map(names.map((n, i) => [n, i]));
   const B = new Builder(bone);
-  const GAP = 0.006; // visible seam between torso bands
+  /** Torso bands overlap their neighbours by this much at rest: the crease comes from shading, not air. */
+  const OVER = 0.008;
 
-  // --- torso bands (from the physics boxes) ---
+  // --- torso bands (heights from the physics boxes; girth fuller than the boxes, as a rounded figure) ---
   const pel = box('pelvis'), sl = box('spine_lower'), su = box('spine_upper');
   const yT = anchor('spine_upper')[1];
   const yP0 = pel.c[1] - pel.h[1], yP1 = pel.c[1] + pel.h[1];
   const yS0 = sl.c[1] - sl.h[1];
   const yU1 = su.c[1] + su.h[1];
-  // pelvis "briefs": full pelvis box, wider at the top, rounded under the crotch
-  B.blob('pelvis', 'pelvis', 'c', [pel.c[0], (yP0 + yP1) / 2 - 0.005, pel.c[2]], [pel.h[0] * 1.0, (yP1 - yP0) / 2 - GAP / 2 + 0.005, pel.h[2] * 1.02], 0.5, only('pelvis'),
-    (y) => [0.86 + 0.16 * smooth(y * 1.4), 0.92 + 0.1 * smooth(y * 1.4), 0]);
-  // waist: lower 45% of spine_lower
-  const yW1 = yS0 + (yT - yS0) * 0.45;
-  B.blob('waist', 'spine_lower', 'c', [sl.c[0], (yS0 + yW1) / 2, sl.c[2]], [sl.h[0] * 0.97, (yW1 - yS0) / 2 - GAP / 2, sl.h[2] * 0.97], 0.55, only('spine_lower'));
-  // upper belly: from the waist to a little above the thoracic joint, skinned across spine_lower -> spine_upper
-  const yB1 = yT + 0.02;
-  B.blob('belly', 'spine_lower', 'c', [sl.c[0], (yW1 + yB1) / 2, sl.c[2]], [(sl.h[0] + su.h[0]) / 2 * 0.97, (yB1 - yW1) / 2 - GAP / 2, (sl.h[2] + su.h[2]) / 2 * 0.98], 0.55,
-    (p) => { const t = smooth((p[1] - (yW1 + 0.01)) / (yB1 - yW1 - 0.01)); return { spine_lower: 1 - t, spine_upper: t }; });
-  // chest: the rest of spine_upper, a little fuller at the top (shoulder line), tapering to the neck
-  B.blob('chest', 'spine_upper', 'c', [su.c[0], (yB1 + yU1) / 2 - 0.004, su.c[2]], [su.h[0] * 1.0, (yU1 - yB1) / 2 - GAP / 2 - 0.004, su.h[2] * 1.0], 0.5, only('spine_upper'),
-    (y) => [0.93 + 0.08 * Math.sin(Math.min(1, y * 1.15) * Math.PI * 0.8), 0.96 + 0.05 * Math.sin(y * Math.PI), 0]);
+  const yW1 = yS0 + (yT - yS0) * 0.45; // waist / upper belly boundary
+  const yB1 = yT + 0.02; // upper belly / chest boundary
+  const band = (y0: number, y1: number): [number, number] => [(y0 + y1) / 2, (y1 - y0) / 2 + OVER];
+  // pelvis "briefs": rounded, wider at the top, narrowing under the crotch; reaches down over the hip joints
+  {
+    const [cy, hy] = band(yP0 - 0.025, yP1);
+    B.blob('pelvis', 'pelvis', 'c', [pel.c[0], cy, pel.c[2] - 0.005], [pel.h[0] * 1.04, hy, pel.h[2] * 1.18], 0.62, only('pelvis'),
+      (y) => [0.72 + 0.3 * smooth(y * 1.6), 0.86 + 0.15 * smooth(y * 1.5), 0]);
+  }
+  {
+    const [cy, hy] = band(yS0, yW1);
+    B.blob('waist', 'spine_lower', 'c', [sl.c[0], cy, sl.c[2]], [sl.h[0] * 1.03, hy, sl.h[2] * 1.22], 0.7, only('spine_lower'));
+  }
+  {
+    // upper belly: skinned across spine_lower -> spine_upper so it bends between the two simulated boxes
+    const [cy, hy] = band(yW1, yB1);
+    B.blob('belly', 'spine_lower', 'c', [sl.c[0], cy, sl.c[2] + 0.004], [(sl.h[0] + su.h[0]) / 2 * 1.04, hy, (sl.h[2] + su.h[2]) / 2 * 1.26], 0.7,
+      (p) => { const t = smooth((p[1] - (yW1 + 0.01)) / (yB1 - yW1 - 0.01)); return { spine_lower: 1 - t, spine_upper: t }; });
+  }
+  {
+    // chest: a barrel, fullest at the pectorals, rounding in to the neck
+    const [cy, hy] = band(yB1, yU1 + 0.022); // raised a little above the box so the neck seats in it
+    B.blob('chest', 'spine_upper', 'c', [su.c[0], cy, su.c[2] + 0.004], [su.h[0] * 1.1, hy, su.h[2] * 1.3], 0.62, only('spine_upper'),
+      (y) => [0.9 + 0.1 * Math.sin(Math.min(1, y * 1.1) * Math.PI * 0.75), 0.9 + 0.1 * Math.sin(y * Math.PI), 0]);
+  }
 
-  // --- neck and egg head ---
-  const nk = capsuleOf('neck');
-  B.capsule('neck', 'neck', 'c', nk.a, nk.b, nk.r * 0.95, nk.r * 0.85, only('neck'));
+  // --- short thick neck seated in the chest and the head; egg head ---
+  const yN = anchor('neck')[1], yH = anchor('head')[1];
+  B.capsule('neck', 'neck', 'c', [0, yN - 0.03, -0.005], [0, yH + 0.015, 0], 0.068, 0.058, only('neck'));
   const hd = part('head'); const hr = hd.shape.kind === 'sphere' ? hd.shape.radius : 0.1;
-  // egg: taller than wide, fuller at the crown and the back, narrower at the chin
-  B.blob('head', 'head', 'c', [hd.position[0], hd.position[1] + 0.004, hd.position[2] - 0.004], [hr * 0.84, hr * 1.06, hr * 0.98], 1, only('head'),
-    (y) => [0.86 + 0.18 * smooth(y * 1.3), 0.9 + 0.12 * smooth(y * 1.2), 0.012 * (1 - smooth(y * 2))]);
+  B.blob('head', 'head', 'c', [hd.position[0], hd.position[1] + 0.006, hd.position[2] - 0.004], [hr * 0.88, hr * 1.1, hr * 1.02], 1, only('head'),
+    (y) => [0.84 + 0.2 * smooth(y * 1.3), 0.88 + 0.14 * smooth(y * 1.2), 0.014 * (1 - smooth(y * 2))]);
 
-  // --- limbs, left then right ---
+  // --- limbs: each segment a capsule from joint centre to joint centre, so the two segments of a joint share
+  // a sphere there and the joint stays covered at any angle (elbow 145, knee 140, hip and shoulder extremes) ---
   for (const s of ['l', 'r'] as const) {
     const n = (base: string): string => `${base}_${s}`;
-    const cl = capsuleOf(n('clavicle'));
-    B.capsule(n('clavicle'), n('clavicle'), s, cl.a, cl.b, cl.r * 1.25, cl.r * 1.45, only(n('clavicle')));
-    for (const [seg, r0, r1] of [['upperarm', 1.08, 0.92], ['forearm', 1.05, 0.82], ['thigh', 1.06, 0.84], ['shin', 1.06, 0.78]] as const) {
-      const c = capsuleOf(n(seg));
-      // capsules are defined bottom (a) to top (b): taper from the top (r0) to the bottom (r1)
-      B.capsule(n(seg), n(seg), s, c.b, c.a, c.r * r0, c.r * r1, only(n(seg)));
-    }
-    // hand: a bevelled box, flat in the sagittal plane (palm to the thigh), from the physics capsule's length
+    const sh = anchor(n('upperarm')), el = anchor(n('forearm')), wr = anchor(n('hand'));
+    const hip = anchor(n('thigh')), kn = anchor(n('shin')), an = anchor(n('foot'));
+    const cl0 = anchor(n('clavicle'));
+    const rUA = capsuleOf(n('upperarm')).r, rFA = capsuleOf(n('forearm')).r, rTh = capsuleOf(n('thigh')).r, rSh = capsuleOf(n('shin')).r;
+    // clavicle / trapezius slope, mostly inside the chest
+    B.capsule(n('clavicle'), n('clavicle'), s, [cl0[0], cl0[1] - 0.01, cl0[2]], [sh[0] - 0.02 * Math.sign(sh[0]), sh[1] - 0.005, sh[2]], 0.04, 0.045, only(n('clavicle')));
+    // shoulder cap: a rounded cap over the top of the upper arm, centred on the shoulder joint
+    B.blob(n('shoulder'), n('upperarm'), s, [sh[0], sh[1], sh[2]], [rUA * 1.58, rUA * 1.58, rUA * 1.58], 1, only(n('upperarm')));
+    B.capsule(n('upperarm'), n('upperarm'), s, sh, el, rUA * 1.45, rFA * 1.25, only(n('upperarm')));
+    B.capsule(n('forearm'), n('forearm'), s, el, wr, rFA * 1.25, rFA * 0.95, only(n('forearm')));
+    // hand: a flat mitt, palm to the thigh, overlapping the wrist
     const hc = capsuleOf(n('hand'));
-    const hl = Math.abs(hc.b[1] - hc.a[1]) / 2 + hc.r;
-    const hp = part(n('hand')).position;
-    B.blob(n('hand'), n('hand'), s, [hp[0], hp[1] + 0.008, hp[2] + 0.004], [hc.r * 0.7, hl * 0.92, hc.r * 1.25], 0.35, only(n('hand')), (y) => [0.8 + 0.25 * y, 0.85 + 0.2 * y, 0]);
-    // foot: the physics box with bevelled edges, a little lower at the toe
+    const handEnd = 2 * part(n('hand')).position[1] - wr[1];
+    const hlen = wr[1] - handEnd;
+    B.blob(n('hand'), n('hand'), s, [wr[0], wr[1] - hlen / 2 + 0.006, wr[2] + 0.004], [hc.r * 0.66, hlen / 2 + 0.008, hc.r * 1.3], 0.45, only(n('hand')),
+      (y) => [0.85 + 0.2 * y, 0.8 + 0.25 * Math.sin(Math.min(1, y * 1.3) * Math.PI * 0.6), 0]);
+    B.capsule(n('thigh'), n('thigh'), s, hip, kn, rTh * 1.25, rSh * 1.24, only(n('thigh')));
+    B.capsule(n('shin'), n('shin'), s, kn, an, rSh * 1.24, rSh * 0.84, only(n('shin')));
+    // foot: the physics box with rounded edges, reaching up over the ankle sphere
     const ft = box(n('foot'));
-    B.blob(n('foot'), n('foot'), s, ft.c, [ft.h[0] * 1.0, ft.h[1] * 1.0, ft.h[2] * 0.98], 0.3, only(n('foot')));
+    B.blob(n('foot'), n('foot'), s, [ft.c[0], ft.c[1] + 0.004, ft.c[2]], [ft.h[0] * 1.08, ft.h[1] * 1.1, ft.h[2] * 1.0], 0.4, only(n('foot')),
+      (y) => [1, 0.92 + 0.08 * y, 0]);
   }
 
   const positions = Float32Array.from(B.pos);

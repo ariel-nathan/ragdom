@@ -21,7 +21,7 @@ import { m4Invert } from '../../../src/skeleton/math';
 import type { ViewBody, ViewLayer } from '../view';
 import type { BodyStyle } from './bodyPref';
 
-const IVORY = 0xe8dcc6;
+const IVORY = 0xeedcc0;
 const HUE = { l: 0x4aa3ff, r: 0xff9a3c, c: 0x5fd08a } as const;
 
 /** A drawable source: shared geometry/material(s) + the bind skeleton the fit is built from. */
@@ -59,7 +59,8 @@ function mannequinSource(rig: RigDefinition): { ivory: SkinSource; tint: SkinSou
     for (let v = p.vertexStart; v < p.vertexStart + p.vertexCount; v++) { colors[v * 3] = c.r; colors[v * 3 + 1] = c.g; colors[v * 3 + 2] = c.b; }
   }
   g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  const ivoryMat = new THREE.MeshStandardMaterial({ color: IVORY, roughness: 0.62, metalness: 0 });
+  // warm ivory: matte, with a faint warm self-light so the shadow side falls off gently instead of going grey
+  const ivoryMat = new THREE.MeshStandardMaterial({ color: IVORY, roughness: 0.78, metalness: 0, emissive: 0x241a12, emissiveIntensity: 0.5 });
   const tintMat = new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.55, metalness: 0.05 });
   const makeFit = (): SkeletonFit => new SkeletonFit(rig, m);
   let users = 2;
@@ -129,6 +130,9 @@ export class SkinLayer implements ViewLayer {
   private chars: CharacterSkin[] = [];
   private style: BodyStyle = 'shapes';
   private readonly group = new THREE.Group();
+  /** Warm soft key from the front-left, only while the ivory style is shown (the View's own lights are untouched). */
+  private readonly warmKey = new THREE.DirectionalLight(0xffe0c0, 0.9);
+  private readonly warmFill = new THREE.HemisphereLight(0xfff0dc, 0x3a2e24, 0.35);
   private mannequin?: { ivory: SkinSource; tint: SkinSource };
   private model?: SkinSource;
   private readonly identity = new THREE.Matrix4();
@@ -140,6 +144,10 @@ export class SkinLayer implements ViewLayer {
   constructor(scene: THREE.Scene, readonly rig: RigDefinition = HUMANOID) {
     this.group.name = 'skins';
     scene.add(this.group);
+    this.warmKey.position.set(-3, 4, 6);
+    this.warmKey.visible = false;
+    this.warmFill.visible = false;
+    scene.add(this.warmKey, this.warmFill);
   }
 
   get hasModel(): boolean { return this.model !== undefined; }
@@ -177,6 +185,8 @@ export class SkinLayer implements ViewLayer {
 
   private rebuild(): void {
     this.clear();
+    this.warmKey.visible = this.style === 'ivory';
+    this.warmFill.visible = this.style === 'ivory';
     const src = this.source();
     if (!src) return;
     const partIndex = new Map(this.rig.parts.map((p, i) => [p.name, i]));
@@ -240,6 +250,8 @@ export class SkinLayer implements ViewLayer {
   dispose(): void {
     this.clear();
     this.group.removeFromParent();
+    this.warmKey.removeFromParent();
+    this.warmFill.removeFromParent();
     this.mannequin?.ivory.dispose();
     this.mannequin?.tint.dispose();
     this.model?.dispose();
