@@ -228,7 +228,7 @@ function leftAndMidline(): PartDef[] {
         type: 'swingTwist', name: 'ankle_l', anatomy: 'ankle', anchor: [X_HIP, Y_ANKLE, 0], twistAxis: [0, -1, 0],
         swing1: { axis: [1, 0, 0], range: [-25, 50] },
         swing2: { axis: [0, 0, 1], range: [-25, 25] },
-        twist: [-15, 15], swingType: 'pyramid', maxTorque: 120, stiffness: 800,
+        twist: [-15, 15], swingType: 'pyramid', maxTorque: 200, stiffness: 800,
       },
     },
   ];
