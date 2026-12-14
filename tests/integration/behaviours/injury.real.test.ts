@@ -88,6 +88,29 @@ describe('InjuryDirector (real world)', () => {
     d.dispose();
   }, 60_000);
 
+  it('a walking controller handle gets the strength and the leg favour once per step (one reused object)', async () => {
+    const { world, c } = await standing(6);
+    const calls: { strength?: number; favourLeft?: number; favourRight?: number }[] = [];
+    const seen = new Set<object>();
+    const handle = { setCondition(k: { strength?: number; favourLeft?: number; favourRight?: number }): void { calls.push({ ...k }); seen.add(k); } };
+    const d = new InjuryDirector(c, { locomotion: handle });
+    for (let k = 0; k < 30; k++) { world.step(); d.update(); }
+    expect(calls.length).toBe(30);
+    expect(calls[29]).toEqual({ strength: 1, favourLeft: 0, favourRight: 0 });
+    d.applyHit({ part: 'thigh_l', direction: [0, 0, -1], impulse: 10, kind: 'bullet', damage: 0.5, arterial: false });
+    for (let k = 0; k < 60; k++) { world.step(); d.update(); }
+    expect(calls.length).toBe(90);
+    const last = calls[89]!;
+    expect(last.strength).toBeCloseTo(d.strength, 12);
+    expect(last.favourLeft).toBeGreaterThan(0); // the left thigh is spared (a limp)
+    expect(last.favourRight).toBe(0);
+    expect(seen.size).toBe(1); // no allocation per step
+    d.setLocomotion(null);
+    world.step(); d.update();
+    expect(calls.length).toBe(90);
+    d.dispose();
+  }, 60_000);
+
   it('a shattered shin (damage 1): stagger on the other leg for the seeded delay, then a controlled descent', async () => {
     const { world, c } = await standing(5);
     const d = new InjuryDirector(c);
