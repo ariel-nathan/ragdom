@@ -21,14 +21,19 @@ describe('bodyBalanceB allocation', () => {
       const runN = (n: number): void => {
         for (let i = 0; i < n; i++, k++) stack.update(sensors, noWorld, k * DT, DT);
       };
-      runN(10000);
-      let best = Infinity;
-      for (let w = 0; w < 4; w++) {
+      // total_allocated_bytes moves in allocation-buffer chunks, and V8 tiers the controller up during the first
+      // ~90k updates (compiler allocations land in the same counter): short windows read 10-20 B/update of pure
+      // measurement noise on either side. Warm up past the tier-up, then take the median of long windows.
+      const WIN = 100000;
+      runN(WIN);
+      const w: number[] = [];
+      for (let i = 0; i < 5; i++) {
         const a = heap()!;
-        runN(20000);
-        best = Math.min(best, (heap()! - a) / 20000);
+        runN(WIN);
+        w.push((heap()! - a) / WIN);
       }
-      return best;
+      w.sort((x, y) => x - y);
+      return w[2]!;
     };
     const withBalance = perUpdate(true);
     const base = perUpdate(false);

@@ -79,8 +79,6 @@ export interface StepPlanInput {
   /** Scale on the reach model, and which table: 0 REACH_TABLE (toe-strike swing), 1 REACH_TABLE_ACC (accurate swing). */
   reachScale: number;
   reachTable: number;
-  /** Scale on the reach model for the backward part of a step (1 + (reachBack - 1) * backward fraction; 1 = off). */
-  reachBack: number;
   /** Backward limit applied by place() (set by the capturability simulation from capBack; 0 = none). */
   backLim: number;
   /** Longest backward step (m behind the stance foot along the heading) in the capturability simulation's later steps (0 = 0.7 maxStepLength). */
@@ -103,6 +101,20 @@ export interface StepPlanInput {
   capT: number;
   /** notCapturable only when the sequence misses by more than this (m). */
   capMargin: number;
+  /**
+   * 1: a step also catches the capture point when it lies inside the hull of the landed sole and the sole it stepped
+   * from (double support: the trailing foot is still loaded at touchdown); the residual is then measured to that hull.
+   * 0: inside the landed sole only (the default).
+   */
+  capHull: number;
+  /**
+   * Double support in the simulated later steps (s): after each simulated touchdown the capture point moves for capDS
+   * with the centre of pressure at the point of that hull nearest to it (sole margins as for the stance sole) before
+   * the next swing of capT starts (0 = the trailing foot lifts at touchdown, the default).
+   */
+  capDS: number;
+  /** The simulated later steps' centre of pressure may lie this far (m) beyond the sole margins (angular momentum; 0 = default). */
+  capCmp: number;
   /**
    * Sustained external horizontal acceleration (m/s², x and z; e.g. a shove), assumed to persist: the capture
    * point then diverges from the COP shifted against it by a/ω², and the landing point that holds it is a/ω²
@@ -150,7 +162,7 @@ export function createStepPlanInput(hx: number, hz: number): StepPlanInput {
     stance: makeRect(hx, hz), sx: 0.5, sz: 0.5, xix: 0.5, xiz: 0.5, omega: 3.2, T: 0.36, hfx: 0.5, hfz: 0.5, side: 1,
     speed: 0.5, weakness: 1.5, copMargin: 0.02, predMargin: 0.035, tdFrac: 0.88, delay: 1 / 60, overshoot: 0.02, overLat: 0.07,
     wx: 0.5, wz: 0.5, Tswing: 0, reachScale: 1, reachTable: 0, crossMax: 0, crossNeed: 0.05, crossLon: 0.2, minWidth: 0.14, maxWidth: 0.7, maxStepLength: 0.75,
-    capSteps: 0, capT: 0.27, capMargin: 0, exAx: 0, exAz: 0, exHold: 1, reachBack: 1, capBack: 0, backLim: 0,
+    capSteps: 0, capT: 0.27, capMargin: 0, capHull: 0, capDS: 0, capCmp: 0, exAx: 0, exAz: 0, exHold: 1, capBack: 0, backLim: 0,
   };
 }
 
@@ -214,8 +226,48 @@ function excess(xix: number, xiz: number, sx: number, sz: number, fx: number, fz
   const lon = Math.abs(dx * fx + dz * fz) - hz, lat = Math.abs(dx * fz - dz * fx) - hx;
   return Math.max(lon, lat, 0);
 }
-function caught(xix: number, xiz: number, sx: number, sz: number, fx: number, fz: number, hx: number, hz: number): boolean {
-  return excess(xix, xiz, sx, sz, fx, fz, hx, hz) <= CAPTURE_TOL;
+/**
+ * How far (m) the capture point lies outside the hull of two soles of the same size and heading, centred at (ax, az)
+ * and (bx, bz): the sole swept along the segment between them, so the smallest excess over the segment (convex in
+ * the segment parameter: ternary search).
+ */
+function excessHull(xix: number, xiz: number, ax: number, az: number, bx: number, bz: number, fx: number, fz: number, hx: number, hz: number): number {
+  let lo = 0, hi = 1;
+  for (let i = 0; i < 24; i++) {
+    const m1 = lo + (hi - lo) / 3, m2 = hi - (hi - lo) / 3;
+    const e1 = excess(xix, xiz, ax + (bx - ax) * m1, az + (bz - az) * m1, fx, fz, hx, hz);
+    const e2 = excess(xix, xiz, ax + (bx - ax) * m2, az + (bz - az) * m2, fx, fz, hx, hz);
+    if (e1 <= e2) hi = m2; else lo = m1;
+  }
+  const t = (lo + hi) / 2;
+  return excess(xix, xiz, ax + (bx - ax) * t, az + (bz - az) * t, fx, fz, hx, hz);
+}
+/** Double support (see StepPlanInput.capDS): the capture point after capDS with the CoP at the hull point nearest it; into dsOut. */
+const dsOut = new Float64Array(2), nearC = new Float64Array(2);
+/** Squared distance from (xix, xiz) to the rectangle (half extents ea along fx/fz, eb across) centred at a + (b - a) t; the point in nearC. */
+function nearSole(t: number, xix: number, xiz: number, ax: number, az: number, bx: number, bz: number, fx: number, fz: number, ea: number, eb: number): number {
+  const ox = ax + (bx - ax) * t, oz = az + (bz - az) * t, dx = xix - ox, dz = xiz - oz;
+  const a = Math.min(Math.max(dx * fx + dz * fz, -ea), ea), b = Math.min(Math.max(dx * fz - dz * fx, -eb), eb);
+  const cx = ox + fx * a + fz * b, cz = oz + fz * a - fx * b;
+  nearC[0] = cx; nearC[1] = cz;
+  return (xix - cx) * (xix - cx) + (xiz - cz) * (xiz - cz);
+}
+function doubleSupport(p: StepPlanInput, xix: number, xiz: number, ax: number, az: number, bx: number, bz: number, fx: number, fz: number, hx: number, hz: number): void {
+  const ea = Math.max(0, hz - p.copMargin + p.capCmp), eb = Math.max(0, hx - p.predMargin + p.capCmp);
+  // the distance to the sole swept along the segment is convex in the segment parameter: ternary search
+  let lo = 0, hi = 1;
+  for (let i = 0; i < 24; i++) {
+    const m1 = lo + (hi - lo) / 3, m2 = hi - (hi - lo) / 3;
+    if (nearSole(m1, xix, xiz, ax, az, bx, bz, fx, fz, ea, eb) <= nearSole(m2, xix, xiz, ax, az, bx, bz, fx, fz, ea, eb)) hi = m2; else lo = m1;
+  }
+  nearSole((lo + hi) / 2, xix, xiz, ax, az, bx, bz, fx, fz, ea, eb);
+  const e = Math.exp(p.omega * p.capDS), cx = nearC[0]!, cz = nearC[1]!;
+  dsOut[0] = cx + (xix - cx) * e; dsOut[1] = cz + (xiz - cz) * e;
+}
+/** The capturability test's miss for a landed sole at (sx, sz) stepped from (px, pz): see StepPlanInput.capHull. */
+function missAt(p: StepPlanInput, xix: number, xiz: number, sx: number, sz: number, px: number, pz: number, fx: number, fz: number, hx: number, hz: number): number {
+  const e = excess(xix, xiz, sx, sz, fx, fz, hx, hz);
+  return p.capHull > 0 && e > CAPTURE_TOL ? Math.min(e, excessHull(xix, xiz, sx, sz, px, pz, fx, fz, hx, hz)) : e;
 }
 
 /** Recompute the capturability fields for out's landing point (e.g. after the caller moved it); see the top of the file. */
@@ -228,24 +280,25 @@ function capturability(p: StepPlanInput, out: StepPlan): void {
   const r = p.stance;
   // the landed foot's sole: the stance sole's size, along the heading
   const hx = r.hx, hz = r.hz, fx = p.hfx, fz = p.hfz;
-  if (caught(out.tdx, out.tdz, out.x, out.z, fx, fz, hx, hz)) { out.capSteps = 1; return; }
+  if (missAt(p, out.tdx, out.tdz, out.x, out.z, p.sx, p.sz, fx, fz, hx, hz) <= CAPTURE_TOL) { out.capSteps = 1; return; }
   const q = simIn;
   q.stance.hx = hx; q.stance.hz = hz; q.stance.fx = fx; q.stance.fz = fz;
   q.omega = p.omega; q.hfx = fx; q.hfz = fz; q.speed = p.speed; q.weakness = p.weakness;
-  q.copMargin = p.copMargin; q.predMargin = p.predMargin; q.tdFrac = 1; q.delay = 0;
-  q.overshoot = p.overshoot; q.overLat = p.overLat; q.reachScale = p.reachScale; q.reachBack = p.reachBack; q.backLim = p.capBack; q.capBack = 0; q.reachTable = p.reachTable;
+  q.copMargin = p.copMargin - p.capCmp; q.predMargin = p.predMargin - p.capCmp; q.tdFrac = 1; q.delay = 0;
+  q.overshoot = p.overshoot; q.overLat = p.overLat; q.reachScale = p.reachScale; q.backLim = p.capBack; q.capBack = 0; q.reachTable = p.reachTable;
   q.crossMax = p.crossMax; q.exAx = p.exAx; q.exAz = p.exAz; q.exHold = p.exHold; q.crossNeed = p.crossNeed; q.crossLon = p.crossLon;
   q.minWidth = p.minWidth; q.maxWidth = p.maxWidth; q.maxStepLength = p.maxStepLength;
   q.T = p.capT; q.Tswing = p.Tswing > 0 ? p.capT + 0.05 : 0; q.capSteps = 0;
   let sx = out.x, sz = out.z, wx = p.sx, wz = p.sz, side = -p.side, xix = out.tdx, xiz = out.tdz;
   for (let n = 2; n <= p.capSteps; n++) {
+    if (p.capDS > 0) { doubleSupport(p, xix, xiz, sx, sz, wx, wz, fx, fz, hx, hz); xix = dsOut[0]!; xiz = dsOut[1]!; }
     q.sx = sx; q.sz = sz; q.stance.cx = sx; q.stance.cz = sz; q.wx = wx; q.wz = wz; q.side = side; q.xix = xix; q.xiz = xiz;
     planFoothold(q, simOut);
     xix = simOut.tdx; xiz = simOut.tdz; wx = sx; wz = sz; sx = simOut.x; sz = simOut.z; side = -side;
-    if (caught(xix, xiz, sx, sz, fx, fz, hx, hz)) { out.capSteps = n; return; }
+    if (missAt(p, xix, xiz, sx, sz, wx, wz, fx, fz, hx, hz) <= CAPTURE_TOL) { out.capSteps = n; return; }
   }
   // beyond the model's margin only: the body also catches some of what the stepping model cannot (measured)
-  out.capResidual = excess(xix, xiz, sx, sz, fx, fz, hx, hz);
+  out.capResidual = missAt(p, xix, xiz, sx, sz, wx, wz, fx, fz, hx, hz);
   out.notCapturable = out.capResidual > p.capMargin ? 1 : 0;
 }
 
@@ -275,8 +328,7 @@ function place(p: StepPlanInput, out: StepPlan, dx: number, dz: number, cross: b
   if (p.Tswing > 0) {
     const wx = out.x - p.wx, wz = out.z - p.wz, wl = Math.sqrt(wx * wx + wz * wz);
     if (wl > 1e-6) {
-      const bk = p.reachBack !== 1 && wl > 1e-6 ? Math.max(0, -(wx * fx + wz * fz) / wl) : 0;
-      const rl = p.reachScale * (1 + (p.reachBack - 1) * bk) * reachLimit((wx * lx + wz * lz) * sg, wx * fx + wz * fz, p.Tswing, p.weakness, p.reachTable);
+      const rl = p.reachScale * reachLimit((wx * lx + wz * lz) * sg, wx * fx + wz * fz, p.Tswing, p.weakness, p.reachTable);
       if (wl > rl) {
         out.x = p.wx + wx * rl / wl; out.z = p.wz + wz * rl / wl;
         // never cross: keep the minimum width beside the stance foot
@@ -317,9 +369,12 @@ export const REACH_TABLE = Float64Array.of(
  * reachModel 0; pushes 30-75 in 8 directions, hits 60, shoves, double pushes, seeds 1-5, the round-14 candidate) -- the
  * level where the travel saturates; a percentile over all swings is diluted by the short commands. Backward at <= 0.29 s:
  * median 0.66 m, mean 0.65 (38 swings) with the assist against 0.57 / 0.55 (56) without it, a ratio of 1.16 (reachBack
- * 1.15 on REACH_TABLE was that ratio); 0.69 = 1.15 x 0.6 is used. At about 0.31 s the travel is 0.74-0.77 (9 swings), but
+ * 1.15 on REACH_TABLE, since removed, was that ratio); 0.69 = 1.15 x 0.6 is used. At about 0.31 s the travel is 0.74-0.77 (9 swings), but
  * a time-dependent row (0.66 / 0.75 / 0.75) cost push 100 backward pass 30 -> 20 of 30, so the row is flat. Backward-outward
  * long commands are too few (5, median 0.38) to re-measure: kept at 0.5. Other rows as REACH_TABLE.
+ * Re-measure (one command; prints the rows, cells with fewer than 8 long swings keep the current value):
+ *   npx tsx tests/integration/balance2/reachtable.ts --tune '<candidate JSON>'
+ * (round-15 candidate: backward 0.66 (38 swings) at 0.27 s, 0.74 (9) at 0.31 s; forward 0.81 (10) at 0.27 s, not adopted.)
  */
 export const REACH_TABLE_PITCH = Float64Array.of(
   0.63, 0.63, 0.63, // forward
