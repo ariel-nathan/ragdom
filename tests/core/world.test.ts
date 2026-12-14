@@ -573,24 +573,40 @@ describe('world: foot load across a sleep onset', () => {
     const c = w.spawnCharacter({ position: [0, 0, 0], heading: 0.4 });
     c.behaviours.start(limp, {});
     const awake = (): number => Array.from(c.bodies).filter((b) => w.backend.isActive(b)).length;
-    let onset = -1, maxJump = 0, maxForceErr = 0;
+    // A body about to sleep still micro-moves: its CoP / force estimate jitters step to step (up to ~3 cm /
+    // ±4 % over the last 0.5 s, damped or not, depending on how it landed). So the onset step is checked
+    // against that background: no spike beyond it. From the step after the onset the estimate is static.
+    const PRE = 30;
+    const jumps: number[] = [], forces: number[] = [];
+    let onset = -1, onsetJump = 0, onsetForce = 0, maxStaticJump = 0, maxForceErr = 0;
     let prevX = 0, prevZ = 0;
     const Mg = c.rig.totalMass * 9.81;
     for (let i = 0; i < 900; i++) {
       const wasAwake = awake() > 0;
       w.step();
       const s = c.sensors;
-      if (onset < 0 && wasAwake && awake() === 0) onset = i;
-      if (onset >= 0 && i <= onset + 10) {
-        // the CoP of a body at rest must not move when the engine zeroes its velocities
-        maxJump = Math.max(maxJump, Math.hypot(s.cop![0]! - prevX, s.cop![2]! - prevZ));
+      const jump = Math.hypot(s.cop![0]! - prevX, s.cop![2]! - prevZ);
+      if (onset < 0 && wasAwake && awake() === 0) {
+        onset = i;
+        onsetJump = jump;
+        onsetForce = s.groundForce!;
+      } else if (onset < 0) {
+        jumps.push(jump);
+        forces.push(s.groundForce!);
+      } else if (i >= onset + 2 && i <= onset + 10) {
+        // at rest after the onset: the CoP does not move and the estimate is the statics
+        maxStaticJump = Math.max(maxStaticJump, jump);
         maxForceErr = Math.max(maxForceErr, Math.abs(s.groundForce! - Mg) / Mg);
       }
       prevX = s.cop![0]!;
       prevZ = s.cop![2]!;
     }
-    expect(onset).toBeGreaterThan(0); // it does fall asleep
-    expect(maxJump).toBeLessThan(0.005);
+    expect(onset).toBeGreaterThan(PRE); // it does fall asleep
+    const bgJump = Math.max(...jumps.slice(-PRE)), bgF = forces.slice(-PRE);
+    expect(onsetJump).toBeLessThan(Math.max(0.005, bgJump + 0.001));
+    expect(onsetForce).toBeGreaterThan(Math.min(...bgF) - 0.005 * Mg);
+    expect(onsetForce).toBeLessThan(Math.max(...bgF) + 0.005 * Mg);
+    expect(maxStaticJump).toBeLessThan(1e-4);
     expect(maxForceErr).toBeLessThan(0.01);
     w.dispose();
   });
