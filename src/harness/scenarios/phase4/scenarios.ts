@@ -209,6 +209,12 @@ export function makePhase4(spec: Phase4Spec): AfterStepScenario {
         if (side) {
           handContactPoint(rig, side, st, 0, HP);
           ctx.track('handWound', Math.hypot(HP[0]! - HW[0]!, HP[1]! - HW[1]!, HP[2]! - HW[2]!));
+        } else if (dir.heldHand === 'both') {
+          // two hands side by side (armReach 'both': 7 cm each side of the wound): their midpoint covers it
+          handContactPoint(rig, 'left', st, 0, HP);
+          const lx = HP[0]!, ly = HP[1]!, lz = HP[2]!;
+          handContactPoint(rig, 'right', st, 0, HP);
+          ctx.track('handWound', Math.hypot(0.5 * (lx + HP[0]!) - HW[0]!, 0.5 * (ly + HP[1]!) - HW[1]!, 0.5 * (lz + HP[2]!) - HW[2]!));
         } else {
           // 'auto': the nearer hand
           handContactPoint(rig, 'left', st, 0, HP);

@@ -93,6 +93,9 @@ export interface InjuryDirectorOptions {
   /** Two-hand holds (default true): a heavy or arterial bleed on the neck, chest or abdomen gets both hands when both
    *  arms are free and capable (≥ 0.7); a second bleeding wound (steady or worse, severity ≥ 0.3) gets the other hand. */
   readonly twoHands?: boolean;
+  /** Seeded spread of the contact press per wound (config `seed`, wound id): press = 0.6 ± variation/2 (default 0).
+   *  Off by default: armReach's reach on some arm wounds has no margin for it yet (±0.05 costs arm-back 2/10). */
+  readonly reachVariation?: number;
   /** World time at which this director starts: the model clock (and every event's `time`) starts here (default 0). */
   readonly timeOrigin?: number;
   /** Spare an injured leg through the balance layer's favourLeft / favourRight: favour = min(favourMax, favourGain ×
@@ -189,7 +192,7 @@ export class InjuryDirector {
     this.model.time = options.timeOrigin ?? 0;
     this.opts = {
       reach: options.reach ?? true, reachDelay: options.reachDelay ?? 0.3, reachMinSeverity: options.reachMinSeverity ?? 0.1,
-      reachTimeout: options.reachTimeout ?? 3, reachLostGrace: options.reachLostGrace ?? 1, reachRetry: options.reachRetry ?? 2, timeOrigin: options.timeOrigin ?? 0, twoHands: options.twoHands ?? true,
+      reachTimeout: options.reachTimeout ?? 3, reachLostGrace: options.reachLostGrace ?? 1, reachRetry: options.reachRetry ?? 2, timeOrigin: options.timeOrigin ?? 0, twoHands: options.twoHands ?? true, reachVariation: options.reachVariation ?? 0,
       clutchGain: options.clutchGain ?? 16, clutchMin: options.clutchMin ?? 3, clutchMax: options.clutchMax ?? 20, guard: options.guard ?? true,
       legFavour: options.legFavour ?? true, favourMax: options.favourMax ?? 0.6, favourGain: options.favourGain ?? 1.5,
       collapse: options.collapse ?? (options.limpWhenUnconscious === false ? 'none' : 'falls'),
@@ -519,6 +522,8 @@ export class InjuryDirector {
     const z = best.zone, cls = best.bleeding ? m.classOf(this.rawRate(best)) : 'none';
     const both = this.opts.twoHands && okL && okR && (z === 'neck' || z === 'chest' || z === 'abdomen') && (cls === 'heavy' || cls === 'arterial')
       && L[LIMB_ARM_L]! >= 0.7 && L[LIMB_ARM_R]! >= 0.7 && !this.bothFailed.has(best.id)
+      // on the front (within 45° of straight ahead): a wound on the flank or the back gets one hand
+      && best.local[2]! > 0 && best.local[2]! >= Math.abs(best.local[0]!)
       // another bleeding wound gets the second hand instead (one hand each), unless this one is arterial
       && (cls === 'arterial' || !this.otherBleeder(best.id));
     let hand = both ? 'both' : okL && okR ? 'auto' : okL ? 'left' : okR ? 'right' : '';
@@ -544,7 +549,7 @@ export class InjuryDirector {
     if (this.reachLayer && this.reachWound === best.id && this.reachHand === hand) return;
     // seeded variation per wound (character seed × wound id): identical hits do not give identical holds
     const hostPress = (this.options.reachParams as { press?: number } | undefined)?.press;
-    const press = hostPress ?? 0.55 + 0.1 * this.vary(best.id);
+    const press = hostPress ?? 0.6 + this.opts.reachVariation * (this.vary(best.id) - 0.5);
     const p = { target: 'part', part: best.part, x: best.local[0], y: best.local[1], z: best.local[2], hand, press };
     if (this.reachLayer && this.reachLayer.status === 'running' && this.reachLayer.setParams) {
       this.model.setPressure(this.reachWound, false);
@@ -627,7 +632,7 @@ export class InjuryDirector {
     if (!best) { if (this.r2Layer) this.stopSecond(true); return; }
     if (this.r2Layer && this.r2Wound === best.id && this.r2Hand === other) return;
     if (this.r2Layer) this.stopSecond(true);
-    const press = (this.options.reachParams as { press?: number } | undefined)?.press ?? 0.55 + 0.1 * this.vary(best.id);
+    const press = (this.options.reachParams as { press?: number } | undefined)?.press ?? 0.6 + this.opts.reachVariation * (this.vary(best.id) - 0.5);
     this.r2Layer = this.character.behaviours.start(armReach, {
       speed: 1.6, ...(this.options.reachParams ?? {}), press, target: 'part', part: best.part, x: best.local[0], y: best.local[1], z: best.local[2], hand: other, trunk: 0,
     } as never, { priority: PRIORITY.upperBody + 5 });

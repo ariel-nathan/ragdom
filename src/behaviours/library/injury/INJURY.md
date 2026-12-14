@@ -142,6 +142,8 @@ wound that no longer bleeds fades on the same clock.
   and capable (≥ 0.7) and no other wound bleeds enough for a hand (an arterial one gets both regardless). Two hands
   press harder: the bleed × (1 − `pressureFactor2` 0.8) instead of × (1 − `pressureFactor` 0.6). The `pressure` event
   carries `hands` (1 or 2); `wound.pressureHands` reads it.
+- Only on the front (the entry within 45° of straight ahead: local z > 0 and z ≥ |x|). A flank, side-of-neck or back
+  wound gets one hand: two hands side by side there drift off the wound.
 - A thigh (or other limb) wound gets one hand while standing (a second costs balance). The second hand would join
   once seated / down; going down is the falls module's today, so it does not happen yet.
 - Two bleeding wounds (steady or worse, severity ≥ 0.3): one hand each, the worse first (`heldWound`), the other
@@ -153,7 +155,8 @@ wound that no longer bleeds fades on the same clock.
 - `injury.setHandsBusy(left, right)`: a busy hand (holding a weapon) is never sent to a wound. A hold on it moves to
   the other hand; a two-hand hold goes on with the hand already pressing, without lifting it. Falls (balanceLost) take
   both arms at once and the hold ends with `released`.
-- Variation: the contact press is 0.55–0.65 per wound, seeded (config `seed`, wound id).
+- Variation: option `reachVariation` (default 0) spreads the contact press per wound, seeded (config `seed`, wound id):
+  0.6 ± variation/2. Off by default: armReach has no margin for it on some arm wounds yet (±0.05 costs arm-back 2/10).
 - Today `hand: 'both'` in armReach puts the hands side by side, 7 cm each side of the wound. The stacked second hand
   (one hand over the other on the same spot) is the arms owner's; the director's call stays the same.
 
