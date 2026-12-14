@@ -3,6 +3,7 @@
  * and the character's state. Internal names stay in the developer drawer.
  */
 import type { Posture } from '../../src/sensors/types';
+import type { HitKind, InjuryStage } from '../../src/behaviours/library/injury/index';
 
 const PART_WORDS: Record<string, string> = {
   pelvis: 'hips',
@@ -51,19 +52,52 @@ export function strengthWord(impulse: number): string {
 }
 
 /**
- * What the pointer does to the character. Only `push` exists today. Hits and shots from the injury
- * work (src/behaviours/library/injury/) slot in here: add an entry, and the toolbar shows a tool
- * picker as soon as there is more than one (keys 'Q', 'W', ...). main.ts dispatches on `id`.
+ * What the pointer does to the character. Both tools use the same gesture: click a body part for a
+ * typical push / hit straight in from the camera, or drag to aim (direction) and set the strength
+ * (length). main.ts dispatches on `id`; the toolbar shows a picker when there is more than one.
  */
 export interface ToolDef {
-  readonly id: string;
+  readonly id: 'push' | 'hit';
   readonly label: string;
+  /** Keyboard shortcut (lower case). */
+  readonly key: string;
   readonly hint: string;
 }
 
 export const TOOLS: readonly ToolDef[] = [
-  { id: 'push', label: 'Push', hint: 'Drag a body part to push it — the longer the drag, the harder the push' },
+  { id: 'push', label: 'Push', key: 'p', hint: 'Drag a body part to push it — the longer the drag, the harder the push' },
+  { id: 'hit', label: 'Hit', key: 'h', hint: 'Click a body part to hit it right there — drag to aim and hit harder' },
 ];
+
+/** Weapon kinds of the Hit tool, in the order shown (ids are the injury module's HitKind). */
+export const KIND_WORDS: Record<HitKind, string> = { bullet: 'Bullet', blunt: 'Blunt', blade: 'Blade', blast: 'Blast' };
+
+/** How bad a hit is, from its severity 0..1. */
+export function severityWord(sev: number): string {
+  if (sev < 0.2) return 'graze';
+  if (sev < 0.45) return 'light';
+  if (sev < 0.75) return 'serious';
+  return 'severe';
+}
+
+/**
+ * Condition chips for the status line: the injury stage in plain words, then what is happening to the
+ * wounds. Unconscious and dead are shown in the state pill instead (they are what the body is doing).
+ */
+export function conditionWords(c: { stage: InjuryStage; bleeding: boolean; handOnWound: boolean; bandaged: boolean }): string[] {
+  const out: string[] = [];
+  switch (c.stage) {
+    case 'wounded': out.push('Wounded'); break;
+    case 'weakening': out.push('Weakening'); break;
+    case 'sinking': case 'downed': out.push('Going down'); break;
+    default: break;
+  }
+  if (c.stage === 'healthy' || c.stage === 'dead') return out;
+  if (c.bandaged) out.push('Bandaged');
+  else if (c.bleeding) out.push('Bleeding');
+  if (c.handOnWound) out.push('Hand on wound');
+  return out;
+}
 
 /** The character's state in plain words, with a tone for its colour. */
 export type StateTone = 'ok' | 'busy' | 'bad' | 'down' | 'idle';
@@ -86,9 +120,12 @@ export interface StateInputs {
   readonly balanceLost: boolean;
   /** Seconds since the last step was planned or a foot landed (Infinity if none). */
   readonly sinceStep: number;
+  readonly injuryStage?: InjuryStage;
 }
 
 export function characterState(s: StateInputs): CharacterState {
+  if (s.injuryStage === 'dead') return { label: 'Dead', tone: 'down' };
+  if (s.injuryStage === 'unconscious') return { label: 'Unconscious', tone: 'down' };
   if (LYING.includes(s.posture)) return { label: 'Down', tone: 'down' };
   if (LOW.includes(s.posture)) return { label: s.posture === 'kneeling' ? 'On its knees' : 'On the ground', tone: 'down' };
   if (s.balanceLost) return { label: 'Falling', tone: 'bad' };
