@@ -59,6 +59,7 @@ export function createControlFrame(jointCount: number): ControlFrame {
     torqueScale: new Float32Array(jointCount),
     dampingRatio: new Float32Array(jointCount),
     assists: createAssistBuffer(),
+    frictionScale: new Float32Array(jointCount + 1),
   };
   resetControlFrame(frame);
   return frame;
@@ -78,5 +79,6 @@ export function resetControlFrame(frame: ControlFrame): void {
   frame.toneScale.fill(1);
   frame.torqueScale.fill(1);
   frame.dampingRatio.fill(1);
+  frame.frictionScale?.fill(1);
   frame.assists.clear();
 }

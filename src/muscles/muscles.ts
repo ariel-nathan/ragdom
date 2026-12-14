@@ -6,6 +6,7 @@ import type { MuscleOptions, MuscleSystem } from './types.js';
 import { DEFAULT_END_RANGE_BAND_DEG, DEFAULT_END_RANGE_STIFFNESS, DEFAULT_PASSIVE_DAMPING, DEFAULT_PASSIVE_FRICTION } from './types.js';
 import type { PartContacts } from '../sensors/types.js';
 import { createEndRange } from './endRange.js';
+import { createGravityCompensation } from './gravityComp.js';
 import { GRAVITY, STATE_STRIDE } from '../core/types.js';
 
 /**
@@ -48,6 +49,25 @@ export function createMuscleSystem(
   const endRangeK = Math.max(0, options.endRangeStiffness ?? DEFAULT_END_RANGE_STIFFNESS);
   // off (the default): never built, never applied; the step is bit-identical to having no end-range code
   const endRange = endRangeK > 0 ? createEndRange(backend, rig, bodies, ((options.endRangeBandDeg ?? DEFAULT_END_RANGE_BAND_DEG) * Math.PI) / 180, endRangeK) : null;
+  // gravity-compensation feed-forward: off (the default) → never built, never applied
+  const gcOpt = options.gravityCompensation;
+  const gravity = gcOpt !== undefined && (gcOpt.scale ?? 1) > 0 ? createGravityCompensation(backend, rig, bodies, gcOpt) : null;
+  // per-part contact friction scale (ControlFrame.frictionScale): body friction = rig friction · scale²; nothing is
+  // sent while the scale stays 1
+  const P = rig.partCount;
+  const fricBase = new Float64Array(P);
+  for (let p = 0; p < P; p++) fricBase[p] = rig.def.parts[p]!.friction;
+  const fricScaleSent = new Float64Array(P).fill(1);
+  function applyFrictionScale(fs: Float32Array): void {
+    const n = fs.length < P ? fs.length : P;
+    for (let p = 0; p < n; p++) {
+      let v = fs[p]!;
+      if (!(v >= 0)) v = 1;
+      if (v === fricScaleSent[p]) continue;
+      fricScaleSent[p] = v;
+      backend.setFriction(bodies[p]!, fricBase[p]! * v * v);
+    }
+  }
   const jParent = new Int32Array(J);
   for (let j = 0; j < J; j++) {
     fric0[j] = passive * rig.jointMaxTorque[j]!;
@@ -86,6 +106,8 @@ export function createMuscleSystem(
     targets,
     drives,
     endRangeTorque: endRange ? endRange.torque : new Float64Array(J),
+    gravityTorque: gravity ? gravity.magnitude : undefined,
+    gravitySupport: () => (gravity ? gravity.support : 0),
     assistForce: 0,
     assistTorque: 0,
 
@@ -137,8 +159,10 @@ export function createMuscleSystem(
           drives[k3 + 2] = rig.jointMaxTorque[j]! * Math.max(0, frame.torqueScale[j]!);
         }
       }
+      if (gravity !== null && states !== undefined) gravity.apply(frame, states, contacts, dt ?? 0, drives, minTone);
       backend.setJointTargets(joints, targets);
       backend.setJointDrives(joints, drives);
+      if (frame.frictionScale !== undefined) applyFrictionScale(frame.frictionScale);
       if (states !== undefined) {
         updatePassiveDamping(states);
         if (endRange !== null && dt !== undefined && dt > 0) {
@@ -183,6 +207,12 @@ export function createMuscleSystem(
       sys.assistForce = 0;
       sys.assistTorque = 0;
       setFriction();
+      gravity?.reset();
+      for (let p = 0; p < P; p++) {
+        if (fricScaleSent[p] === 1) continue;
+        fricScaleSent[p] = 1;
+        backend.setFriction(bodies[p]!, fricBase[p]!);
+      }
     },
   };
   return sys;
