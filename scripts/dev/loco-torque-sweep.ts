@@ -9,13 +9,14 @@ const joint = arg('joint', 'ankle') as 'ankle' | 'hip';
 const limits = arg('limits', '120,150,180,220').split(',').map(Number);
 const seeds = arg('seeds', '1,2,3').split(',').map(Number);
 const rungs = arg('rungs', '0.8,1.0,1.2,1.4').split(',');
+const extra = JSON.parse(arg('params', '{}'));
 for (const r of rungs) {
-  const spec = LOCO_SCENARIOS.find((s) => s.name === `loco-stair-${r}`)!;
+  const spec = LOCO_SCENARIOS.find((s) => s.name === `loco-stair-${r}` || s.name === `loco-rung-${r}`)!;
   for (const L of limits) {
     const surv: string[] = [];
     const pk = { ffA: 0, ffH: 0, apA: 0, apH: 0 };
     for (const seed of seeds) {
-      const run = await runLocomotion(spec, seed, { recoverHandOver: 0 }, { [joint]: L });
+      const run = await runLocomotion(spec, seed, { recoverHandOver: 0, ...extra }, { [joint]: L });
       let fell = Infinity;
       for (let i = 0; i < run.n; i++) if (run.data[i * COLS + 17]! > 0 || run.data[i * COLS + 7]! < 0.6) { fell = run.data[i * COLS]!; break; }
       surv.push(fell === Infinity ? '30+' : (fell - 1).toFixed(1));
