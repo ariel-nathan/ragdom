@@ -24,6 +24,7 @@ import { KIND_WORDS, TOOLS, partWord, severityWord, strengthWord } from './words
 import { WoundMarkers } from './woundMarkers';
 import { setWoundsShown, woundsShown } from './woundsPref';
 import { View } from './view';
+import { installBodySkins } from './skin/index';
 import { ReplayApp, installDropTarget, liveUrl, loadRecording } from './replay';
 import type { LoadedRecording, ReplaySource } from './replay';
 
@@ -67,6 +68,7 @@ async function enterReplay(canvas: HTMLCanvasElement, view: View, source: Replay
 /** `?replay=<url>`: no live sim at all. */
 async function runReplayOnly(canvas: HTMLCanvasElement, url: string): Promise<void> {
   const view = new View(canvas);
+  installBodySkins(view);
   window.addEventListener('pagehide', () => view.dispose());
   installDropTarget((file) => { enterReplay(canvas, view, { file }).catch((e) => showBannerText('Could not load recording', String(e instanceof Error ? e.message : e))); });
   try {
@@ -181,6 +183,7 @@ async function main(): Promise<void> {
   const behaviours = new BehavioursPanel(() => session, () => selected);
 
   const view = new View(canvas);
+  installBodySkins(view);
   const overlays = new Overlays(view.scene);
   const loop = new Loop(session.world);
   const markers = new FootMarkers(view.scene);
