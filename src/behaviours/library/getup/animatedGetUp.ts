@@ -258,7 +258,7 @@ export class AnimatedGetUp {
     pl.normal[0] = nx; pl.normal[1] = ny; pl.normal[2] = nz;
     pl.disabledArm = disabledArm;
     pl.holdAt = Number.POSITIVE_INFINITY;
-    let chosen: GetUpCandidate | null = null;
+    let chosen: GetUpCandidate | null = null, rank = -1;
     let block = { part: '', time: 0, clip: '' };
     const n = Math.min(p.maxCandidates, ranked.length);
     for (let k = 0; k < n; k++) {
@@ -267,7 +267,7 @@ export class AnimatedGetUp {
       pl.source = cand.source; pl.yaw = cand.yaw; pl.ox = cand.ox; pl.oz = cand.oz;
       pl.groundY = gy - (nx * (cand.ox - px) + nz * (cand.oz - pz)) / Math.max(0.2, ny);
       const sw = sweepClip(rig, this.world.backend, pl);
-      if (!sw.blocked) { chosen = cand; break; }
+      if (!sw.blocked) { chosen = cand; rank = k; break; }
       if (!block.clip) block = { part: sw.part, time: sw.time, clip: cand.source.name };
     }
     if (!chosen) {
@@ -284,7 +284,7 @@ export class AnimatedGetUp {
     this.stage = -1;
     this.counts.started++;
     this.startTime = this.world.time;
-    this.emit('getUpStart', { pose: this.lastPose, clip: chosen.source.name, cost: chosen.cost });
+    this.emit('getUpStart', { pose: this.lastPose, clip: chosen.source.name, cost: chosen.cost, rank, sweptBlocked: block.clip });
     a.playClip(this.player, this.hostAnim ? 'animate' : 'physics');
     this.state = 'playing';
   }

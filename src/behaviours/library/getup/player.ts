@@ -26,7 +26,7 @@ import type { RigInfo } from '../../../rig/types.js';
 import { writeJointDofs } from '../../anatomy.js';
 import { ArmSolver, ARM_DOFS } from '../../ik/armSolver.js';
 import { createLegIk, type LegIk } from '../../ik/leg.js';
-import { forwardKinematics } from '../../kinematics.js';
+import { forwardKinematics, jointWorldPosition } from '../../kinematics.js';
 import { mulInto, normalizeAt, rotateInto, slerpInto, smoothstep01 } from '../../quat.js';
 import type { KinematicClipProvider } from '../locomotion/animated/animatedLocomotion.js';
 import { measurePose } from '../falls/fall.js';
@@ -38,6 +38,10 @@ const DEBUG = typeof process !== 'undefined' && !!process.env?.GU_DEBUG;
 const DEG = Math.PI / 180;
 /** Hand centre height kept above the ground plane while it moves free (m). */
 const HAND_CLEAR = 0.05;
+/** A free hand / foot (and forearm / shin) is kept this far above the ground plane (m). */
+const LIFT_MARGIN = 0.003;
+/** Largest change of an arm DOF per step while the arm follows its blend path (rad). */
+const MAX_DQ = 0.07;
 const UP = Float64Array.of(0, 1, 0);
 const FWD = Float64Array.of(0, 0, 1);
 
@@ -56,7 +60,7 @@ export interface GetUpPlayerParams {
   timeScale: number;
 }
 
-export const GETUP_PLAYER_PARAMS: GetUpPlayerParams = { blendTime: 0.6, blendRate0: 0.25, releaseTime: 0.15, timeScale: 1 };
+export const GETUP_PLAYER_PARAMS: GetUpPlayerParams = { blendTime: 0.9, blendRate0: 0.25, releaseTime: 0.15, timeScale: 1 };
 
 /** Where and how to play: from select.ts. */
 export interface GetUpPlacement {
@@ -121,6 +125,11 @@ export class GetUpPlayer implements KinematicClipProvider {
   private readonly m0Rot = new Float64Array(4);
   private m0Pen = 0;
   private readonly m0Hand = new Float64Array(6);
+  private readonly m0Foot = new Float64Array(6);
+  private readonly m0FootQ = new Float64Array(8);
+  private readonly clipFoot = new Float64Array(6);
+  private readonly clipFootQ = new Float64Array(8);
+  private readonly legTmp = new Float32Array(12);
   // root of the clip pose in the world
   private readonly rootPos = new Float64Array(3);
   private readonly rootRot = new Float64Array(4);
@@ -142,14 +151,20 @@ export class GetUpPlayer implements KinematicClipProvider {
   private readonly q = new Float64Array(ARM_DOFS);
   private readonly qRef = new Float64Array(ARM_DOFS);
   private readonly qTmp = new Float64Array(ARM_DOFS);
+  private readonly qPrev = new Float64Array(ARM_DOFS);
   private readonly qW = new Float64Array(ARM_DOFS).fill(0.03);
   private readonly trapQ = [new Float64Array(ARM_DOFS), new Float64Array(ARM_DOFS)];
   private readonly ikPt = new Float64Array(3);
   private readonly ikQ = new Float64Array(4);
   private readonly kneeDir = new Float64Array(3);
+  private readonly jHip = new Float64Array(3);
+  private readonly jKnee = new Float64Array(3);
+  private readonly jAnkle = new Float64Array(3);
+  private readonly legJ: Int32Array;
   private readonly palm = new Float64Array(3);
   private readonly handP: [number, number];
   private readonly footP: [number, number];
+  private readonly shinP: [number, number];
   private readonly armJoints: [Int32Array, Int32Array];
   private readonly guard: Float32Array;
   private readonly trunkParts: Int32Array;
@@ -159,6 +174,7 @@ export class GetUpPlayer implements KinematicClipProvider {
   private readonly rayD: Vec3 = [0, -1, 0];
   private readonly filter: QueryFilter = { layers: ['world', 'prop'] };
   private trapped = 0;
+  private readonly shapes: ReturnType<typeof partShapes>;
   private started = false;
   private finished = false;
 
@@ -179,6 +195,8 @@ export class GetUpPlayer implements KinematicClipProvider {
     const pi = (n: string): number => rig.partIndex(n);
     this.handP = [pi('hand_l'), pi('hand_r')];
     this.footP = [pi('foot_l'), pi('foot_r')];
+    this.shinP = [pi('shin_l'), pi('shin_r')];
+    this.legJ = Int32Array.from(['hip_l', 'knee_l', 'ankle_l', 'hip_r', 'knee_r', 'ankle_r'].map((n) => rig.jointIndex(n)));
     const jn = (names: string[]): Int32Array => Int32Array.from(names.map((n) => rig.jointIndex(n)).filter((j) => j >= 0));
     this.armJoints = [jn(['clavicle_l', 'shoulder_l', 'elbow_l', 'wrist_l']), jn(['clavicle_r', 'shoulder_r', 'elbow_r', 'wrist_r'])];
     // guard pose of a disabled arm: upper arm at the side, forearm across the belly
@@ -191,7 +209,7 @@ export class GetUpPlayer implements KinematicClipProvider {
     for (let i = 0; i < P; i++) { const r = rig.partRegion[i]; if (r === 'pelvis' || r === 'spine') trunk.push(i); }
     this.trunkParts = Int32Array.from(trunk);
     this.armParts = [Int32Array.from([pi('upperarm_l'), pi('forearm_l'), pi('hand_l')]), Int32Array.from([pi('upperarm_r'), pi('forearm_r'), pi('hand_r')])];
-    partShapes(rig);
+    this.shapes = partShapes(rig);
   }
 
   get name(): string { return this.placement.source?.name ?? 'getUp'; }
@@ -246,6 +264,9 @@ export class GetUpPlayer implements KinematicClipProvider {
       }
       const ho = STATE_STRIDE * this.handP[a]!;
       this.m0Hand[3 * a] = states[ho]!; this.m0Hand[3 * a + 1] = states[ho + 1]!; this.m0Hand[3 * a + 2] = states[ho + 2]!;
+      const fo = STATE_STRIDE * this.footP[a]!;
+      for (let k = 0; k < 3; k++) this.m0Foot[3 * a + k] = states[fo + k]!;
+      for (let k = 0; k < 4; k++) this.m0FootQ[4 * a + k] = states[fo + 3 + k]!;
     }
     this.stats.trapped = this.trapped;
     // yaw quaternion
@@ -301,6 +322,7 @@ export class GetUpPlayer implements KinematicClipProvider {
     // ---- 4. ground fit
     const st = this.fkSt, n = pl.normal;
     forwardKinematics(rig, pose, this.rootPos, this.rootRot, st, PS);
+    if (lie < 1 && n[1]! < 0.9999) this.shearFeet(st, 1 - lie, gx, gz);
     let fit = Infinity, any = false;
     for (let c = 0; c < 6; c++) {
       if (smp.contact[c]! < 0.5) continue;
@@ -315,6 +337,7 @@ export class GetUpPlayer implements KinematicClipProvider {
     if (DEBUG && this.t > 0.36 && this.t < 0.47) console.log(`gu fit t=${this.t.toFixed(3)} fit=${fit.toFixed(4)} any=${any} locks=${this.lockOn.join('')}`);
     // ---- 5. contacts: lock, IK
     this.contacts(st, dt);
+    this.liftFree(st);
     // ---- 6. blend-in
     const pelX = st[PS * rig.pelvis]!, pelY = st[PS * rig.pelvis + 1]!, pelZ = st[PS * rig.pelvis + 2]!;
     let w = 1;
@@ -322,6 +345,11 @@ export class GetUpPlayer implements KinematicClipProvider {
       w = smoothstep01(ub);
       // the clip hand positions (targets of a trapped arm's second half)
       for (let a = 0; a < 2; a++) { const o = PS * this.handP[a]!; tv[3 * a] = st[o]!; tv[3 * a + 1] = st[o + 1]!; tv[3 * a + 2] = st[o + 2]!; }
+      for (let a = 0; a < 2; a++) {
+        const o = PS * this.footP[a]!;
+        for (let k = 0; k < 3; k++) this.clipFoot[3 * a + k] = st[o + k]!;
+        for (let k = 0; k < 4; k++) this.clipFootQ[4 * a + k] = st[o + 3 + k]!;
+      }
       for (let j = 0; j < J; j++) {
         const o = 4 * j;
         slerpInto(pose, o, this.m0Pose, o, pose, o, w);
@@ -335,6 +363,7 @@ export class GetUpPlayer implements KinematicClipProvider {
       bp[2] = this.m0Pos[2]! + (pelZ - this.m0Pos[2]!) * w;
       forwardKinematics(rig, pose, bp, br, st, PS);
       this.blendArms(st, ub, br);
+      this.blendLegs(st, ub, br);
     }
     // ---- 7. guard: no part below the ground plane (the measured start penetration allowed, fading with the blend)
     const allow = this.m0Pen * (1 - w);
@@ -368,11 +397,129 @@ export class GetUpPlayer implements KinematicClipProvider {
     return !done;
   }
 
+  /**
+   * The legs during the blend, as the arms: each foot follows a path from where it lay to the clip's foot (rotation slerped),
+   * lifted over the ground on an arc (0.1 m when either end is near the ground) and never with its origin below 6 cm above
+   * the plane, solved by the leg IK (knee kept in its current bend plane); faded in over the first 20 % of the blend and back
+   * into the clip pose over the last 30 %. A joint-space blend swings a foot through the floor when the legs lay folded.
+   */
+  private blendLegs(st: Float64Array, ub: number, rootRot: Float64Array): void {
+    const rig = this.rig, pp = this.ikPt, fq = this.ikQ, pose = this.pose, pel = PS * rig.pelvis, tmp = this.legTmp;
+    const back = smoothstep01((ub - 0.7) / 0.3);
+    const mix = 1 - smoothstep01(ub / 0.2) * (1 - back);
+    if (mix >= 1) return;
+    const u = smoothstep01(ub);
+    for (let side = 0; side < 2; side++) {
+      if (this.lockW[2 + side]! > 0) continue;
+      const sx = this.m0Foot[3 * side]!, sy = this.m0Foot[3 * side + 1]!, sz = this.m0Foot[3 * side + 2]!;
+      const ex = this.clipFoot[3 * side]!, ey = this.clipFoot[3 * side + 1]!, ez = this.clipFoot[3 * side + 2]!;
+      const gs = sy - this.planeY(sx, sz), ge = ey - this.planeY(ex, ez);
+      const lift = gs < 0.2 || ge < 0.2 ? 0.1 : 0;
+      pp[0] = sx + (ex - sx) * u; pp[2] = sz + (ez - sz) * u;
+      pp[1] = sy + (ey - sy) * u + lift * Math.sin(Math.PI * u);
+      const fl = this.planeY(pp[0]!, pp[2]!) + 0.06;
+      if (pp[1]! < fl && lift > 0) pp[1] = fl;
+      slerpInto(fq, 0, this.m0FootQ, 4 * side, this.clipFootQ, 4 * side, u);
+      // keep the blended pose of the three joints, solve, mix
+      const js = 3 * side;
+      for (let k = 0; k < 3; k++) { const o = 4 * this.legJ[js + k]!; for (let c = 0; c < 4; c++) tmp[4 * k + c] = pose[o + c]!; }
+      this.soleOf(side, pp, fq, this.tv);
+      this.kneeOf(st, side);
+      this.legs[side]!.solve(st, pel, st, pel + 3, this.tv, 0, fq, 0, this.kneeDir, 0, pose, true, 0.999);
+      if (mix > 0) for (let k = 0; k < 3; k++) { const o = 4 * this.legJ[js + k]!; slerpInto(pose, o, pose, o, tmp, 4 * k, mix); }
+    }
+    forwardKinematics(rig, pose, this.rootPosOf(st), rootRot, st, PS);
+  }
+
+  /**
+   * On a slope the upright phases of a clip (not tilted with the ground) stand on the plane through the root's ground point:
+   * each foot is moved up or down by the plane's height difference between under it and under the root (weight w = how
+   * upright the clip is), by the leg IK, so a foot behind the body on the uphill side does not go into the slope.
+   */
+  private shearFeet(st: Float64Array, w: number, gx: number, gz: number): void {
+    const rig = this.rig, pp = this.ikPt, fq = this.ikQ, pel = PS * rig.pelvis;
+    const y0 = this.planeY(gx, gz);
+    let any = false;
+    for (let side = 0; side < 2; side++) {
+      const o = PS * this.footP[side]!;
+      const dy = w * (this.planeY(st[o]!, st[o + 2]!) - y0);
+      if (Math.abs(dy) < 1e-4) continue;
+      for (let k = 0; k < 4; k++) fq[k] = st[o + 3 + k]!;
+      pp[0] = st[o]!; pp[1] = st[o + 1]! + dy; pp[2] = st[o + 2]!;
+      this.soleOf(side, pp, fq, this.tv);
+      this.kneeOf(st, side);
+      this.legs[side]!.solve(st, pel, st, pel + 3, this.tv, 0, fq, 0, this.kneeDir, 0, this.pose, true, 0.999);
+      any = true;
+    }
+    if (any) forwardKinematics(rig, this.pose, this.rootPosOf(st), this.rootRotOf(st), st, PS);
+  }
+
+  /**
+   * Free (unlocked) hands and feet whose end or distal segment (forearm, shin) would go below the ground plane are lifted
+   * clear by their IK (as the bake does on flat ground; here also for the slope, where the plane under an upright clip cuts
+   * into the uphill side). Keeps the guard from lifting the whole body.
+   */
+  private liftFree(st: Float64Array): void {
+    const rig = this.rig, pose = this.pose, n = this.placement.normal, pp = this.ikPt, ny = Math.max(0.2, n[1]!);
+    for (let e = 0; e < 4; e++) {
+      if (this.lockW[e]! > 0) continue;
+      const isHand = e < 2, side = e & 1;
+      const end = isHand ? this.handP[side]! : this.footP[side]!;
+      const mid = isHand ? this.armParts[side]![1]! : this.shinP[side]!;
+      const low = Math.min(this.clearance(st, end), this.clearance(st, mid));
+      if (low >= LIFT_MARGIN) continue;
+      const up = (LIFT_MARGIN - low) / ny, o = PS * end;
+      if (isHand) {
+        if (this.placement.disabledArm === side) continue;
+        const sv = this.arms[side]!;
+        pp[0] = st[o]!; pp[1] = st[o + 1]! + up; pp[2] = st[o + 2]!;
+        sv.readPose(pose, this.q);
+        this.qPrev.set(this.q);
+        sv.setTarget(st, pp, null, PS);
+        sv.solve(this.q, this.qPrev, this.qW, 10);
+        sv.writePose(this.q, pose);
+      } else {
+        const pel = PS * rig.pelvis, fq = this.ikQ;
+        for (let k = 0; k < 4; k++) fq[k] = st[o + 3 + k]!;
+        pp[0] = st[o]!; pp[1] = st[o + 1]! + up; pp[2] = st[o + 2]!;
+        this.soleOf(side, pp, fq, this.tv);
+        this.kneeOf(st, side);
+        this.legs[side]!.solve(st, pel, st, pel + 3, this.tv, 0, fq, 0, this.kneeDir, 0, pose, true, 0.999);
+      }
+      forwardKinematics(rig, pose, this.rootPosOf(st), this.rootRotOf(st), st, PS);
+    }
+  }
+
+  /**
+   * Knee direction for the leg IK: where the knee of the current pose points, away from the hip–ankle line (keeps the bend
+   * plane: a direction from the pelvis axes flips when the body lies); a straight leg uses the foot's forward axis.
+   */
+  private kneeOf(st: Float64Array, side: number): void {
+    const rig = this.rig, k = this.kneeDir, h = this.jHip, n = this.jKnee, a = this.jAnkle;
+    jointWorldPosition(rig, st, this.legJ[3 * side]!, h, PS);
+    jointWorldPosition(rig, st, this.legJ[3 * side + 1]!, n, PS);
+    jointWorldPosition(rig, st, this.legJ[3 * side + 2]!, a, PS);
+    k[0] = n[0]! - 0.5 * (h[0]! + a[0]!); k[1] = n[1]! - 0.5 * (h[1]! + a[1]!); k[2] = n[2]! - 0.5 * (h[2]! + a[2]!);
+    if (Math.hypot(k[0]!, k[1]!, k[2]!) < 0.02) rotateInto(k, 0, st, PS * this.footP[side]! + 3, FWD, 0);
+  }
+
   /** Signed clearance of part i above the ground plane, along its normal. */
   private clearance(st: Float64Array, i: number): number {
-    const o = PS * i, n = this.placement.normal;
+    // geom.ts partClearance, inlined on Float64Array targets (the generic helper boxes its doubles: ~50 B per call)
+    const o = PS * i, pl = this.placement, n = pl.normal, sh = this.shapes, d = 3 * i;
+    const nx = n[0]!, ny = n[1]!, nz = n[2]!;
     const x = st[o]!, z = st[o + 2]!;
-    return partClearance(this.rig, st, PS, i, x, this.planeY(x, z), z, n[0]!, n[1]!, n[2]!);
+    const py = pl.groundY - (nx * (x - pl.ox) + nz * (z - pl.oz)) / (ny > 0.2 ? ny : 0.2);
+    const c = ny * (st[o + 1]! - py);
+    const k = sh.kind[i]!;
+    if (k === 2) return c - sh.dims[d]!;
+    const qx = st[o + 3]!, qy = st[o + 4]!, qz = st[o + 5]!, qw = st[o + 6]!;
+    // n · (R e_y)
+    const dy = nx * (2 * (qx * qy - qw * qz)) + ny * (1 - 2 * (qx * qx + qz * qz)) + nz * (2 * (qy * qz + qw * qx));
+    if (k === 1) return c - sh.dims[d]! * Math.abs(dy) - sh.dims[d + 1]!;
+    const dx = nx * (1 - 2 * (qy * qy + qz * qz)) + ny * (2 * (qx * qy + qw * qz)) + nz * (2 * (qx * qz - qw * qy));
+    const dz = nx * (2 * (qx * qz + qw * qy)) + ny * (2 * (qy * qz - qw * qx)) + nz * (1 - 2 * (qx * qx + qy * qy));
+    return c - sh.dims[d]! * Math.abs(dx) - sh.dims[d + 1]! * Math.abs(dy) - sh.dims[d + 2]! * Math.abs(dz);
   }
 
   private shift(st: Float64Array, dy: number): void {
@@ -428,8 +575,7 @@ export class GetUpPlayer implements KinematicClipProvider {
       // the leg IK places the sole centre (lowest face centre of the foot box: origin + R·(0, −hy, 0))
       const leg = this.legs[side]!;
       this.soleOf(side, pp, pq, this.tv);
-      rotateInto(this.kneeDir, 0, st, pel + 3, FWD, 0);
-      this.kneeDir[1] = 0;
+      this.kneeOf(st, side);
       leg.solve(st, pel, st, pel + 3, this.tv, 0, pq, 0, this.kneeDir, 0, this.pose, true, 0.999);
     }
     // hands: after the legs (they do not move the trunk)
@@ -447,7 +593,7 @@ export class GetUpPlayer implements KinematicClipProvider {
       sv.readPose(pose, this.q);
       sv.setTarget(st, pp, this.palm, PS);
       this.qRef.set(this.q);
-      sv.solve(this.q, this.qRef, this.qW, 6);
+      sv.solve(this.q, this.qRef, this.qW, 12);
       sv.writePose(this.q, pose);
     }
     forwardKinematics(rig, pose, this.rootPosOf(st), this.rootRotOf(st), st, PS);
@@ -515,13 +661,21 @@ export class GetUpPlayer implements KinematicClipProvider {
       }
       const gy = this.planeY(pp[0]!, pp[2]!) + HAND_CLEAR;
       if (pp[1]! < gy) pp[1] = gy;
-      // reference: the blended arm pose; warm start: the last solution
+      // the blended arm pose (given back over the last 30 %); the solve stays near the last solution (no branch flips)
       sv.readPose(pose, this.qRef);
       const q = this.trapQ[a]!;
+      this.qPrev.set(q);
       sv.setTarget(st, pp, null, PS);
-      sv.solve(q, this.qRef, this.qW, 8);
-      if (back > 0) {
-        for (let k = 0; k < q.length; k++) this.qTmp[k] = q[k]! + (this.qRef[k]! - q[k]!) * back;
+      sv.solve(q, this.qPrev, this.qW, 8);
+      // rate limit (rad per step): the solver now and then jumps to another branch for a frame (measured up to 9 m/s)
+      for (let k = 0; k < q.length; k++) {
+        const d = q[k]! - this.qPrev[k]!;
+        if (d > MAX_DQ) q[k] = this.qPrev[k]! + MAX_DQ; else if (d < -MAX_DQ) q[k] = this.qPrev[k]! - MAX_DQ;
+      }
+      // the path takes over from the pose blend over the first 20 % (no jump at the start) and gives back over the last 30 %
+      const mix = 1 - smoothstep01(ub / 0.2) * (1 - back);
+      if (mix > 0) {
+        for (let k = 0; k < q.length; k++) this.qTmp[k] = q[k]! + (this.qRef[k]! - q[k]!) * mix;
         sv.writePose(this.qTmp, pose);
       } else sv.writePose(q, pose);
     }

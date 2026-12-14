@@ -150,7 +150,10 @@ export interface SweepResult {
  * Allocates a little (called once per get-up attempt and candidate).
  */
 export function sweepClip(
-  rig: RigInfo, cast: { sphereCast(origin: Vec3, radius: number, direction: Vec3, maxDistance: number, filter: QueryFilter | null, out: QueryHit): boolean },
+  rig: RigInfo, cast: {
+    sphereCast(origin: Vec3, radius: number, direction: Vec3, maxDistance: number, filter: QueryFilter | null, out: QueryHit): boolean;
+    raycast(origin: Vec3, direction: Vec3, maxDistance: number, filter: QueryFilter | null, out: QueryHit): boolean;
+  },
   pl: GetUpPlacement, groundCos = 0.6, sweepDt = 0.1,
 ): SweepResult {
   const P = rig.partCount, src = pl.source, sh = partShapes(rig);
@@ -169,7 +172,16 @@ export function sweepClip(
     return Math.max(0.02, 0.8 * r);
   };
   const planeY = (x: number, z: number): number => pl.groundY - (n[0]! * (x - pl.ox) + n[2]! * (z - pl.oz)) / Math.max(0.2, n[1]!);
+  // an end point is kept r + 1 cm above walkable ground under it (a ray from 0.25 m above, 0.6 m down): the clip's feet are
+  // placed on the real ground at play time, not on the plane (on a slope the plane cuts into the uphill side)
+  const ray: [number, number, number] = [0, 0, 0], down: [number, number, number] = [0, -1, 0];
+  const above = (x: number, y: number, z: number, r: number): number => {
+    ray[0] = x; ray[1] = y + 0.25; ray[2] = z;
+    if (cast.raycast(ray, down, 0.6, filter, hit) && hit.normal[1] >= groundCos) return Math.max(y, hit.point[1] + r + 0.01);
+    return y;
+  };
   const castSeg = (ax: number, ay: number, az: number, bx: number, by: number, bz: number, r: number): boolean => {
+    ay = above(ax, ay, az, r); by = above(bx, by, bz, r);
     const dx = bx - ax, dy = by - ay, dz = bz - az, L = Math.hypot(dx, dy, dz);
     if (L < 1e-4) return false;
     o3[0] = ax; o3[1] = ay; o3[2] = az; d3[0] = dx / L; d3[1] = dy / L; d3[2] = dz / L;
