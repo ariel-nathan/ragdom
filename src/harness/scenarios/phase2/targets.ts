@@ -219,6 +219,14 @@ export const MOTION = {
   swingDuration: { min: 0.15, max: 0.7 },
   /** Minimum surface gap (m) between left/right shin and foot capsules (negative = tolerated overlap). */
   legGapMin: -0.005,
+  /**
+   * Feet overlap: deepest plan-view overlap (m) of the two sole rectangles before balanceLost (the whole run when balance is never lost), counted while
+   * one sole is above the other by more than `feetOverlapHeight` (standing on the foot) or both feet carry load. Measured over the 1810-run B set:
+   * runs that never lose balance reach 3.6 mm at most; 71 of the 72 runs above 1 cm overlap only inside the fall (reported, not judged, as
+   * `feetOverlapFall`).
+   */
+  feetOverlap: 0.01,
+  feetOverlapHeight: 0.01,
   /** Step events must match foot reality: events without a lift-off, and lift-offs without an event. */
   phantomSteps: 0,
   unreportedSteps: 0,

@@ -30,7 +30,7 @@ interface AnalysisJson {
   unreportedSteps: number;
   assistNet?: boolean;
   assistInternal?: { forcePeakFraction: N; forceMeanFraction: N; torquePeak: N; torqueMean: N };
-  motion: { airTimeMin?: N; clearanceMin?: N; supportSlideP95: N; supportSlideOriginP95?: N; dragP95?: N; dragOriginP95?: N; legGapMin: N; pelvisVertAccPeak: N; trunkTiltPeakDeg: N; timeToStill: N; stepLengthMin: N; stepLengthMax: N; swingMin: N; swingMax: N };
+  motion: { airTimeMin?: N; clearanceMin?: N; supportSlideP95: N; supportSlideOriginP95?: N; dragP95?: N; dragOriginP95?: N; legGapMin: N; feetOverlap?: N; feetOverlapFall?: N; pelvisVertAccPeak: N; trunkTiltPeakDeg: N; timeToStill: N; stepLengthMin: N; stepLengthMax: N; swingMin: N; swingMax: N };
   assist: { forcePeakFraction: N; forceMeanFraction: N; torquePeak: N; torqueMean: N };
   behavioursMsMean: N;
   stepMsMean?: N;
@@ -322,6 +322,8 @@ export function aggregate(summary: SummaryJson, previous?: SummaryJson): Phase2R
     stat('smallest peak clearance', 'm', (a) => a.motion.clearanceMin),
     stat('longest swing', 's', (a) => a.motion.swingMax),
     stat('leg-leg min surface gap', 'm', (a) => a.motion.legGapMin),
+    stat('feet overlap before balanceLost (plan view, the check)', 'm', (a) => a.motion.feetOverlap ?? null),
+    stat('feet overlap from balanceLost on (information)', 'm', (a) => a.motion.feetOverlapFall ?? null),
     stat('pelvis vertical acceleration peak', 'm/s²', (a) => a.motion.pelvisVertAccPeak),
     stat('trunk tilt peak', 'deg', (a) => a.motion.trunkTiltPeakDeg),
     stat('time to still after the last push', 's', (a) => a.motion.timeToStill),

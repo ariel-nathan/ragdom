@@ -271,6 +271,10 @@ export interface RunAnalysis {
     readonly airTimeMin: number;
     readonly clearanceMin: number;
     readonly legGapMin: number;
+    /** Deepest plan-view sole overlap (m) before balanceLost (the check) / from it on (information) and the frame of the first; NaN without soles. */
+    readonly feetOverlap: number;
+    readonly feetOverlapFall: number;
+    readonly feetOverlapFrame: number;
     readonly pelvisVertAccPeak: number;
     readonly trunkTiltPeakDeg: number;
     readonly timeToStill: number;
@@ -290,6 +294,82 @@ export interface RunAnalysis {
 function pos(rec: Recording, index: number, i: number): V3 {
   const o = (i * rec.bodies.length + index) * POSE_STRIDE;
   return [rec.poses[o]!, rec.poses[o + 1]!, rec.poses[o + 2]!];
+}
+
+type V2 = [number, number];
+function polyArea(p: V2[]): number {
+  let a = 0;
+  for (let i = 0; i < p.length; i++) {
+    const q = p[(i + 1) % p.length]!;
+    a += p[i]![0] * q[1] - q[0] * p[i]![1];
+  }
+  return a / 2;
+}
+/** Penetration depth (m) of two convex quadrilaterals in plan view: the smallest edge-normal interval overlap (SAT); 0 when separated. */
+function planDepth(a: V2[], b: V2[]): number {
+  let depth = Number.POSITIVE_INFINITY;
+  for (const poly of [a, b]) {
+    for (let i = 0; i < 4; i++) {
+      const p = poly[i]!;
+      const q = poly[(i + 1) % 4]!;
+      let nx = q[1] - p[1];
+      let nz = p[0] - q[0];
+      const l = Math.hypot(nx, nz);
+      if (!(l > 0)) continue;
+      nx /= l;
+      nz /= l;
+      const pa = a.map((v) => v[0] * nx + v[1] * nz);
+      const pb = b.map((v) => v[0] * nx + v[1] * nz);
+      const ov = Math.min(Math.max(...pa), Math.max(...pb)) - Math.max(Math.min(...pa), Math.min(...pb));
+      if (ov <= 0) return 0;
+      depth = Math.min(depth, ov);
+    }
+  }
+  return Number.isFinite(depth) ? depth : 0;
+}
+/** Sole rectangle (plan view, ring order) of a foot body from soleCorners' (-,-) (-,+) (+,-) (+,+) corners. */
+function soleRing(c: number[]): V2[] {
+  return [[c[0]!, c[2]!], [c[3]!, c[5]!], [c[9]!, c[11]!], [c[6]!, c[8]!]];
+}
+void polyArea;
+
+/**
+ * Feet overlap: the deepest plan-view overlap (m) of the two sole rectangles, over frames from `from`, counted only while one sole is above the
+ * other (`MOTION.feetOverlapHeight`) or both feet carry load (`foot.load` >= LOAD.light each; every frame when the load tracks are missing).
+ * `before` is the maximum before `lostStep` (the whole run when balance is never lost, lostStep < 0), `after` the maximum from it on
+ * (information: a falling body tangles its feet). NaN without soles. Sensor tracks are aligned to the pose of the frame.
+ */
+export function feetOverlap(rec: Recording, from: number, lostStep: number): { readonly before: number; readonly after: number; readonly frame: number } {
+  let fi: number;
+  let fr: number;
+  try {
+    fi = bodyIndex(rec, 'foot_l');
+    fr = bodyIndex(rec, 'foot_r');
+  } catch {
+    return { before: Number.NaN, after: Number.NaN, frame: -1 };
+  }
+  const loadL = track(rec, 'footLoadL');
+  const loadR = track(rec, 'footLoadR');
+  let before = 0;
+  let after = 0;
+  let frame = -1;
+  let seen = false;
+  for (let i = Math.max(0, from); i < rec.steps; i++) {
+    const cl = soleCorners(rec, fi, i);
+    const cr = soleCorners(rec, fr, i);
+    if (!cl || !cr) continue;
+    seen = true;
+    const above = Math.abs((cl[1]! + cl[4]! + cl[7]! + cl[10]!) / 4 - (cr[1]! + cr[4]! + cr[7]! + cr[10]!) / 4) > MOTION.feetOverlapHeight;
+    const loaded = !loadL || !loadR || (loadL[i]! >= LOAD.light && loadR[i]! >= LOAD.light);
+    if (!above && !loaded) continue;
+    const d = planDepth(soleRing(cl), soleRing(cr));
+    if (lostStep >= 0 && i >= lostStep) after = Math.max(after, d);
+    else if (d > before) {
+      before = d;
+      frame = i;
+    }
+  }
+  return seen ? { before, after, frame } : { before: Number.NaN, after: Number.NaN, frame: -1 };
 }
 
 /** The four sole corners of body `fi` at sample `i` as [x0,y0,z0, ...] in world space, or null when the body is not a box. */
@@ -925,6 +1005,7 @@ export function analyseRun(rec: Recording, heightAt: (x: number, z: number) => n
     }
   }
   if (!Number.isFinite(legGap)) legGap = Number.NaN;
+  const feetOv = feetOverlap(rec, iFrom, lost ? lost.step : -1);
 
   // pelvis vertical acceleration (central difference), trunk tilt
   let accPeak = 0;
@@ -1019,6 +1100,9 @@ export function analyseRun(rec: Recording, heightAt: (x: number, z: number) => n
       airTimeMin: airs.length ? Math.min(...airs) : Number.NaN,
       clearanceMin: clears.length ? Math.min(...clears) : Number.NaN,
       legGapMin: legGap,
+      feetOverlap: feetOv.before,
+      feetOverlapFall: feetOv.after,
+      feetOverlapFrame: feetOv.frame,
       pelvisVertAccPeak: accPeak,
       trunkTiltPeakDeg: tiltPeak,
       timeToStill,

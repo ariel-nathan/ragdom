@@ -7,8 +7,8 @@ import type { Posture } from '../../src/sensors/types.js';
 import type { RecordedEvent } from '../../src/harness/index.js';
 import { ALL_SCENARIOS } from '../../src/harness/index.js';
 import { POSE_STRIDE } from '../../src/core/types.js';
-import { alignSensor, sensorLag, sensorPosture, sensorTrack, analyseRun, detectContactSteps, lowestAboveSurface, peakPartSpeed, percentile, segmentDistance } from '../../src/harness/scenarios/phase2/judge.js';
-import { directionVector, motionChecks, phase2Sanity, pushScenario, randomPushParams, recoveryChecks } from '../../src/harness/scenarios/phase2/scenarios.js';
+import { feetOverlap, alignSensor, sensorLag, sensorPosture, sensorTrack, analyseRun, detectContactSteps, lowestAboveSurface, peakPartSpeed, percentile, segmentDistance } from '../../src/harness/scenarios/phase2/judge.js';
+import { directionVector, feetChecks, motionChecks, phase2Sanity, pushScenario, randomPushParams, recoveryChecks } from '../../src/harness/scenarios/phase2/scenarios.js';
 import { PHASE2_SCENARIOS, SEEDS, compareSummaries, formatComparison, twoProportionZ, dirOfName, familyIdOf, filterSubset, impulseOfName } from '../../src/harness/scenarios/phase2/index.js';
 import { aggregate, familyTable, formatFamilyTable, renderHtml, stableCheckName } from '../../src/harness/scenarios/phase2/report.js';
 import { buildSummary } from '../../src/harness/report.js';
@@ -630,6 +630,48 @@ describe('judge: loaded slide needs ground contact', () => {
     }
     expect(analyseRun(rec, slope).motion.supportSlideP95).toBeGreaterThan(0.1);
     expect(analyseRun(rec).motion.supportSlideP95).toBeLessThan(0.1); // flat ground assumed: the rising foot looks airborne
+  });
+});
+
+describe('judge: feet overlap', () => {
+  const lift = { foot: 'l', t0: 1.4, t1: 1.8, dz: 0, lift: 0.065 } as const; // the left foot is held 6.5 cm up over the spot it started on
+  const lost = (t: number) => ({ t, type: 'balanceLost', data: { reason: 'test' } });
+  const run = (o: Partial<Parameters<typeof synth>[0]>, unloadedRight = false) => {
+    const rec = synth({ stillAt: 9, loads: true, ...o });
+    // with the right foot unloaded the level frames do not count: only the frames with the left foot above the right one do
+    const r = unloadedRight ? { ...rec, tracks: { ...rec.tracks, extra: { ...rec.tracks.extra, footLoadR: new Float32Array(rec.steps) } } } : rec;
+    return analyseRun(withMeta(r, META));
+  };
+  const failing = (a: ReturnType<typeof analyseRun>) => feetChecks(a).filter((c) => !c.pass && /feet overlap/.test(c.name));
+
+  it('side by side at the same height under the limit passes; deeper overlap while both carry load fails', () => {
+    // sole width 0.09: centres 0.085 apart overlap by 5 mm, 0.05 apart by 4 cm
+    const ok = run({ xL: 0.0425, xR: -0.0425 });
+    expect(ok.motion.feetOverlap).toBeCloseTo(0.005, 3);
+    expect(failing(ok)).toEqual([]);
+    const bad = run({ xL: 0.025, xR: -0.025 });
+    expect(bad.motion.feetOverlap).toBeCloseTo(0.04, 3);
+    expect(failing(bad).length).toBe(1);
+    // overlap with only one foot loaded and level is a touching foot, not counted
+    const rec = synth({ stillAt: 9, loads: true, xL: 0.025, xR: -0.025 });
+    const unloaded = { ...rec, tracks: { ...rec.tracks, extra: { ...rec.tracks.extra, footLoadR: new Float32Array(rec.steps) } } };
+    expect(feetOverlap(unloaded, 0, -1).before).toBe(0);
+  });
+  it('a foot above the other counts, before balanceLost it is the check and after it only information', () => {
+    const before = run({ xL: 0.02, xR: -0.02, moves: [lift], events: [lost(1.7)] }, true);
+    expect(before.motion.feetOverlap).toBeCloseTo(0.05, 2);
+    expect(before.motion.feetOverlapFrame).toBeGreaterThanOrEqual(frames(1.4));
+    expect(failing(before).length).toBe(1);
+    const after = run({ xL: 0.02, xR: -0.02, moves: [lift], events: [lost(1.3)] }, true);
+    expect(after.motion.feetOverlapFall).toBeGreaterThan(0.01);
+    expect(after.motion.feetOverlap).toBeLessThan(0.01);
+    expect(failing(after)).toEqual([]);
+    // the whole run is judged when balance is never lost
+    expect(failing(run({ xL: 0.02, xR: -0.02, moves: [lift] }, true)).length).toBe(1);
+  });
+  it('a recording without feet has no overlap value and no check', () => {
+    const rec = makeRecording({ steps: 20, dt: DT, bodies: [body('c0.pelvis')] });
+    expect(Number.isNaN(feetOverlap(rec, 0, -1).before)).toBe(true);
   });
 });
 

@@ -129,7 +129,7 @@ function make(spec: Spec): AfterStepScenario {
       restoreTune = undefined;
       const a = analyse(rec);
       const heightAt = (spec.terrain ?? flatTerrain)(STUB_WORLD).heightAt;
-      return [...phase2Sanity(rec, heightAt), ...spec.judge(rec, a), ...timingChecks(rec, a)];
+      return [...phase2Sanity(rec, heightAt), ...spec.judge(rec, a), ...feetChecks(a), ...timingChecks(rec, a)];
     },
   };
 }
@@ -165,6 +165,11 @@ export function timingChecks(rec: Recording, a: RunAnalysis): Check[] {
 // ---- reusable judgements -------------------------------------------------------------
 
 const mm = (x: number): string => `${(x * 1000).toFixed(0)} mm`;
+
+/** Feet overlap (every run, stepping or not): see MOTION.feetOverlap. The overlap from balanceLost on is information only (RunAnalysis.motion.feetOverlapFall). */
+export function feetChecks(a: RunAnalysis): Check[] {
+  return Number.isFinite(a.motion.feetOverlap) ? [expectAtMost('feet overlap (max plan-view sole overlap before balanceLost)', a.motion.feetOverlap, MOTION.feetOverlap, 'm')] : [];
+}
 
 /** Motion-quality checks for runs that stepped. Only checks with data are emitted. */
 export function motionChecks(a: RunAnalysis): Check[] {
