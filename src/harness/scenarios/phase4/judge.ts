@@ -9,7 +9,7 @@ import { ZONE_SPECS, KIND_SPECS } from '../../../behaviours/library/injury/zones
 import { expectAtLeast, expectAtMost, expectEqual, expectTrue } from '../../checks.js';
 import { countNonFinite, countNonFinitePoses } from '../../metrics.js';
 import type { Check, RecordedEvent, Recording } from '../../types.js';
-import { ARTERIAL, BLEED, CLUTCH, HOLD_LONG, HOLD_STEP, REACT, travelOf } from './targets.js';
+import { ARTERIAL, BLEED, CLUTCH, LEG_GONE, TWO_HAND, HOLD_LONG, HOLD_STEP, REACT, travelOf } from './targets.js';
 import type { Phase4Spec } from './scenarios.js';
 
 const info = (name: string, value: number, unit = ''): Check => ({ name: `info: ${name}`, pass: true, value, limit: Number.NaN, unit, op: '==' });
@@ -292,6 +292,120 @@ function heldUntilDown(rec: Recording, spec: Phase4Spec): Check[] {
   ];
 }
 
+function twoHandChecks(rec: Recording, spec: Phase4Spec): Check[] {
+  const out: Check[] = [];
+  const T = TWO_HAND, H = stepOf(spec.hits[0]!.t);
+  const hand = rec.events.filter((e) => e.type === 'inj:hand' && e.step >= H);
+  const share = (tr: string, a: number, b: number): number => { const v = track(rec, tr); let on = 0, k = 0; for (let i = a; i < b; i++) { k++; if (v[i]! > 0) on++; } return k > 0 ? on / k : 0; };
+  const shareAt = (tr: string, a: number, b: number, min: number): number => { const v = track(rec, tr); let on = 0, k = 0; for (let i = a; i < b; i++) { k++; if (v[i]! >= min) on++; } return k > 0 ? on / k : 0; };
+  const firstReach = hand.find((e) => e.data?.state === 'reached');
+  switch (spec.expect) {
+    case 'both': {
+      const start = hand.find((e) => e.data?.state === 'start');
+      out.push(expectEqual('two hands: the first hold is with both hands', start?.data?.hand === 'both' ? 1 : 0, 1, ''));
+      const rl = hand.find((e) => e.data?.state === 'reached' && e.data?.hand === 'left'), rr = hand.find((e) => e.data?.state === 'reached' && e.data?.hand === 'right');
+      const tBoth = rl && rr ? (Math.max(rl.step, rr.step) - H) * FIXED_DT : Number.NaN;
+      out.push(info('two hands: both on the wound at', tBoth, 's'));
+      out.push(expectAtMost('two hands: both hands reached within', Number.isFinite(tBoth) ? tBoth : 1e9, T.bothWithin, 's'));
+      if (firstReach) {
+        out.push(expectAtLeast('two hands: share of frames pressing, first contact to the end', share('pressure', firstReach.step, rec.steps), T.pressShareMin, ''));
+        out.push(info('two hands: share of frames with both hands pressing', shareAt('pressHands', firstReach.step, rec.steps, 2)));
+      }
+      break;
+    }
+    case 'single': {
+      out.push(expectEqual('one hand: no two-hand hold on a standing thigh wound', hand.some((e) => e.data?.hand === 'both') ? 1 : 0, 0, ''));
+      if (firstReach) out.push(expectAtLeast('one hand: share of frames pressing, first contact to the end', share('pressure', firstReach.step, rec.steps), T.pressShareMin, ''));
+      else out.push(expectTrue('one hand: reached', false));
+      break;
+    }
+    case 'split': {
+      const reached = hand.filter((e) => e.data?.state === 'reached');
+      const byWound = new Map<number, RecordedEvent>();
+      for (const e of reached) { const id = Number(e.data?.woundId); if (!byWound.has(id)) byWound.set(id, e); }
+      const firsts = [...byWound.values()];
+      const hands = new Set(firsts.map((e) => String(e.data?.hand)));
+      const t2 = firsts.length >= 2 ? (Math.max(...firsts.map((e) => e.step)) - H) * FIXED_DT : Number.NaN;
+      out.push(info('split: both wounds held at', t2, 's'));
+      out.push(expectEqual('split: two wounds, one hand each (wounds reached by different hands)', firsts.length >= 2 && hands.size >= 2 ? 1 : 0, 1, ''));
+      out.push(expectAtMost('split: both wounds reached within', Number.isFinite(t2) ? t2 : 1e9, T.splitWithin, 's'));
+      if (firsts.length >= 2) {
+        const a = Math.max(...firsts.map((e) => e.step));
+        out.push(expectAtLeast('split: first wound pressed, from both held to the end', share('pressure', a, rec.steps), T.pressShareMin, ''));
+        out.push(expectAtLeast('split: second wound pressed, from both held to the end', share('pressure2', a, rec.steps), T.pressShareMin, ''));
+      }
+      const maxR = Math.max(0, ...[...new Set(reached.map((e) => Number(e.data?.woundId)))].map((id) => reached.filter((e) => Number(e.data?.woundId) === id).length));
+      out.push(expectAtMost('split: no flipping (most reached events on one wound)', maxR, HOLD_LONG.reachedPerWoundMax, ''));
+      break;
+    }
+    case 'gut': {
+      const start = hand.find((e) => e.data?.state === 'start');
+      out.push(expectEqual('gut: doubled over (a both-hands guard, no reach)', start?.data?.hand === 'both' ? 1 : 0, 1, ''));
+      out.push(expectEqual('gut: no reach layer started', rec.events.filter((e) => e.source.includes('armReach') && e.type === 'started').length, 0, 'layers'));
+      const letGo = hand.find((e) => e.data?.state === 'letGo');
+      out.push(expectTrue('gut: eases off (a letGo event)', !!letGo));
+      for (const tr of ['shFL', 'shFR'] as const) {
+        const v = track(rec, tr), base = v[H - 1]!;
+        let peak = -1e9;
+        for (let i = H + 30; i < Math.min(rec.steps, H + 240); i++) peak = Math.max(peak, v[i]! - base);
+        out.push(expectAtLeast(`gut: ${tr === 'shFL' ? 'left' : 'right'} arm brought across the belly (shoulder flexion gain)`, peak, T.gutFlexMin, 'deg'));
+      }
+      break;
+    }
+    case 'busy': {
+      const B = stepOf(spec.busy!.t);
+      const leftAfter = hand.filter((e) => e.step > B + 1 && e.data?.hand === 'left' && (e.data?.state === 'reached' || e.data?.state === 'start')).length;
+      out.push(expectEqual('busy: the busy (left) hand is not sent to the wound after it is needed', leftAfter, 0, 'events'));
+      out.push(expectAtLeast('busy: pressure kept from the moment the hand is needed to the end', share('pressure', B, rec.steps), 0.9, ''));
+      break;
+    }
+    case 'fall': {
+      const lost = rec.events.find((e) => e.type === 'balanceLost' && e.step >= stepOf(spec.hits[1]!.t));
+      out.push(info('fall: balance lost at', lost ? (lost.step - H) * FIXED_DT : Number.NaN, 's'));
+      if (!lost) { out.push(info('fall: the shove did not take the balance (nothing to judge)', 0)); break; }
+      const rel = hand.find((e) => e.data?.state === 'released' && e.step >= lost.step);
+      out.push(expectAtMost('fall: hands released within 0.1 s of balanceLost', rel ? (rel.step - lost.step) * FIXED_DT : 1e9, 0.1, 's'));
+      out.push(expectEqual('fall: no pressure after the release', rel ? share('pressure', rel.step + 1, rec.steps) : 1, 0, ''));
+      break;
+    }
+  }
+  return out;
+}
+
+function legGoneChecks(rec: Recording, spec: Phase4Spec): Check[] {
+  const out: Check[] = [];
+  const H = stepOf(spec.hits[0]!.t);
+  const leg = spec.hits[0]!.part.endsWith('_l') ? 'legL' : 'legR';
+  const lg = injEvents(rec, 'legGone');
+  const stagger = lg.find((e) => e.data?.phase === 'stagger');
+  const descent = lg.find((e) => e.data?.phase === 'descent');
+  const cancelled = lg.find((e) => e.data?.phase === 'cancelled');
+  const lost = rec.events.find((e) => e.type === 'balanceLost' && e.step >= H);
+  out.push(expectAtMost('leg gone: stagger starts within 0.05 s of the hit', stagger ? (stagger.step - H) * FIXED_DT : 1e9, 0.05, 's'));
+  out.push(expectEqual('leg gone: on the struck leg', stagger?.data?.limb === leg ? 1 : 0, 1, ''));
+  const delay = Number(stagger?.data?.delay ?? Number.NaN);
+  out.push(info('leg gone: seeded delay', delay, 's'));
+  out.push(expectTrue('leg gone: delay within the range', delay >= LEG_GONE.delayMin && delay <= LEG_GONE.delayMax));
+  out.push(info('leg gone: balance lost before the descent (startFall instead)', lost && (!descent || lost.step < descent.step) ? 1 : 0));
+  out.push(expectTrue('leg gone: controlled descent (not cut short by balanceLost)', !!descent && !cancelled));
+  if (stagger && descent) {
+    out.push(expectAtMost('leg gone: descent after the delay (error)', Math.abs((descent.step - stagger.step) * FIXED_DT - delay), LEG_GONE.tol, 's'));
+    const fs = rec.events.find((e) => e.type === 'fallStart' && e.step >= descent.step - 1);
+    out.push(expectTrue('leg gone: the fall layer starts with the descent (fallStart)', !!fs && fs.step - descent.step <= 2));
+    // weight on the good leg over the second half of the stagger
+    const lL = track(rec, 'loadL'), lR = track(rec, 'loadR');
+    let good = 0, all = 0;
+    for (let i = Math.round((stagger.step + descent.step) / 2); i < descent.step; i++) { const l = lL[i]!, r = lR[i]!; all += l + r; good += leg === 'legL' ? r : l; }
+    out.push(expectAtLeast('leg gone: good leg\'s share of the foot load, second half of the stagger', all > 0 ? good / all : 0, LEG_GONE.goodLoadMin, ''));
+    const starts = injEvents(rec, 'hand').filter((e) => e.data?.state === 'start' && e.step > stagger.step && e.step < descent.step).length;
+    out.push(expectEqual('leg gone: no hand sets off during the stagger', starts, 0, 'starts'));
+  }
+  const py = track(rec, 'pelvisY');
+  out.push(expectAtMost('leg gone: down at the end (pelvis height)', py[rec.steps - 1]!, LEG_GONE.downPelvisMax, 'm'));
+  out.push(info('leg gone: peak head speed after the stagger', maxOver(rec.steps, stagger ? stagger.step : H, rec.steps, (i) => track(rec, 'headSpd')[i]!), 'm/s'));
+  return out;
+}
+
 function finalPassive(rec: Recording): Check[] {
   const n = rec.steps, a = n - 60;
   const tone = track(rec, 'maxTone'), bs = track(rec, 'bodySpeed');
@@ -322,6 +436,12 @@ export function judge(rec: Recording, spec: Phase4Spec): Check[] {
       out.push(expectAtLeast('hold while stepping: share of frames pressing, from the shove to the end', k > 0 ? on / k : 0, HOLD_STEP.pressureShareMin, ''));
       break;
     }
+    case 'twoHand':
+      out.push(...twoHandChecks(rec, spec));
+      break;
+    case 'legGone':
+      out.push(...legGoneChecks(rec, spec));
+      break;
     case 'arterial': {
       const H = stepOf(spec.hits[0]!.t);
       const wound = injEvents(rec, 'wound')[0];

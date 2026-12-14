@@ -23,7 +23,7 @@ import type { Recording, ScenarioContext } from '../../types.js';
 import { metaAt0, setMeta } from '../kit.js';
 import { flatTerrain } from '../terrain.js';
 import { holdSpawnPose, spawnOnTerrain } from '../terrainSpawn.js';
-import { ARTERIAL, BLEED, CLUTCH, FLESH, FROM, HIT_TIME, HOLD_LONG, HOLD_STEP, INSTANT, KNOCKOUT, REACT, REACT_IMPULSES, REACT_PARTS, TORSO_OFFSET, travelOf, ZONE_CASES, ZONE_IMPULSE, type From } from './targets.js';
+import { ARTERIAL, BLEED, CLUTCH, LEG_GONE, TWO_HAND, FLESH, FROM, HIT_TIME, HOLD_LONG, HOLD_STEP, INSTANT, KNOCKOUT, REACT, REACT_IMPULSES, REACT_PARTS, TORSO_OFFSET, travelOf, ZONE_CASES, ZONE_IMPULSE, type From } from './targets.js';
 import { judge } from './judge.js';
 
 export interface HitSpec {
@@ -43,7 +43,7 @@ export interface HitSpec {
   readonly push?: boolean;
 }
 
-export type Phase4Kind = 'react' | 'zone' | 'bleed' | 'knockout' | 'instant' | 'flesh' | 'repeat' | 'holdStep' | 'holdLong' | 'clutch' | 'arterial';
+export type Phase4Kind = 'react' | 'zone' | 'bleed' | 'knockout' | 'instant' | 'flesh' | 'repeat' | 'holdStep' | 'holdLong' | 'clutch' | 'arterial' | 'twoHand' | 'legGone';
 
 export interface Phase4Spec {
   readonly name: string;
@@ -55,6 +55,10 @@ export interface Phase4Spec {
   readonly label?: string;
   /** 'viewer': the playground's default character (bodyBalance A, armsCounterbalance 'natural') instead of bodyBalanceB alone. */
   readonly setup?: 'viewer' | 'viewerB';
+  /** kind 'twoHand': what is expected (see TWO_HAND). */
+  readonly expect?: 'both' | 'single' | 'split' | 'gut' | 'busy' | 'fall';
+  /** Host hands busy from t (s): [left, right]. */
+  readonly busy?: { readonly t: number; readonly left: boolean; readonly right: boolean };
   /** kind 'arterial': whether the hit point should open an artery. */
   readonly expectArterial?: boolean;
   /** An arm wound held by the other hand: judged with HOLD_LONG.armPressureShareMin. */
@@ -196,6 +200,7 @@ export function makePhase4(spec: Phase4Spec): AfterStepScenario {
       trackJoints(ctx);
       ctx.track('loadL', c.sensors.footL.load); ctx.track('loadR', c.sensors.footR.load);
       ctx.track('contactL', c.sensors.footL.contact ? 1 : 0); ctx.track('contactR', c.sensors.footR.contact ? 1 : 0);
+      if (spec.busy && ctx.step === Math.round(spec.busy.t / FIXED_DT)) dir.setHandsBusy(spec.busy.left, spec.busy.right);
       const held = dir.heldWound;
       const w = held >= 0 ? dir.wounds.find((x) => x.id === held) : undefined;
       if (w && dir.heldHand !== '') {
@@ -204,6 +209,12 @@ export function makePhase4(spec: Phase4Spec): AfterStepScenario {
         if (side) {
           handContactPoint(rig, side, st, 0, HP);
           ctx.track('handWound', Math.hypot(HP[0]! - HW[0]!, HP[1]! - HW[1]!, HP[2]! - HW[2]!));
+        } else if (dir.heldHand === 'both') {
+          // two hands side by side (armReach 'both': 7 cm each side of the wound): their midpoint covers it
+          handContactPoint(rig, 'left', st, 0, HP);
+          const lx = HP[0]!, ly = HP[1]!, lz = HP[2]!;
+          handContactPoint(rig, 'right', st, 0, HP);
+          ctx.track('handWound', Math.hypot(0.5 * (lx + HP[0]!) - HW[0]!, 0.5 * (ly + HP[1]!) - HW[1]!, 0.5 * (lz + HP[2]!) - HW[2]!));
         } else {
           // 'auto': the nearer hand
           handContactPoint(rig, 'left', st, 0, HP);
@@ -213,6 +224,9 @@ export function makePhase4(spec: Phase4Spec): AfterStepScenario {
         }
       } else ctx.track('handWound', Number.NaN);
       ctx.track('pressure', w && w.pressure ? 1 : 0);
+      ctx.track('pressHands', w ? w.pressureHands : 0);
+      const w2 = dir.secondWound >= 0 ? dir.wounds.find((x) => x.id === dir.secondWound) : undefined;
+      ctx.track('pressure2', w2 && w2.pressure ? 1 : 0);
       const m = dir.model;
       ctx.track('stage', m.stage); ctx.track('consc', m.consciousness); ctx.track('loss', m.bloodLoss); ctx.track('strength', m.strength);
       ctx.track('pelvisY', st[STATE_STRIDE * rig.pelvis + 1]!); ctx.track('headY', st[STATE_STRIDE * rig.head + 1]!);
@@ -286,6 +300,27 @@ export function buildPhase4Specs(): Phase4Spec[] {
       ...(viewer ? { setup: 'viewerB' as const, config: { timeScale: 10 } } : {}),
     });
   }
+  // two-hand holds
+  {
+    const T = TWO_HAND, torso = { offset: TORSO_OFFSET };
+    const add = (name: string, expect: NonNullable<Phase4Spec['expect']>, description: string, hits: HitSpec[], extra: Partial<Phase4Spec> = {}): void => {
+      out.push({ name: `p4-two-${name}`, kind: 'twoHand', label: name, expect, description, duration: HIT_TIME + T.after, hits, ...extra });
+    };
+    add('chest-heavy', 'both', `${T.heavy} N·s bullet on the chest (heavy bleed, midline): both hands, stacked; pressure held.`,
+      [{ t: HIT_TIME, part: 'spine_upper', from: 'front', impulse: T.heavy, kind: 'bullet', ...torso }]);
+    add('thigh-heavy', 'single', `${T.heavy} N·s bullet on the outer thigh (heavy, standing): one hand only (a second costs balance).`,
+      [{ t: HIT_TIME, part: 'thigh_l', from: 'front', impulse: T.heavy, kind: 'bullet', local: [0.07, 0.06, 0] }]);
+    add('split', 'split', `${T.light} N·s bullets on the abdomen and the chest: one hand on each.`,
+      [{ t: HIT_TIME, part: 'spine_lower', from: 'front', impulse: T.light, kind: 'bullet', ...torso },
+       { t: HIT_TIME + 0.4, part: 'spine_upper', from: 'front', impulse: T.light, kind: 'bullet', offset: -TORSO_OFFSET }]);
+    add('gut-blunt', 'gut', `${T.gut} N·s blunt blow to the abdomen (no bleed): doubled over, both forearms across the belly, then it eases.`,
+      [{ t: HIT_TIME, part: 'spine_lower', from: 'front', impulse: T.gut, kind: 'blunt', ...torso }]);
+    add('chest-busy', 'busy', `${T.heavy} N·s chest bullet, both hands on it; at ${T.busyAt} s the left hand is needed (host handsBusy): the right keeps pressing.`,
+      [{ t: HIT_TIME, part: 'spine_upper', from: 'front', impulse: T.heavy, kind: 'bullet', ...torso }], { busy: { t: T.busyAt, left: true, right: false } });
+    add('chest-fall', 'fall', `${T.heavy} N·s chest bullet, then a ${T.shove} N·s shove that takes the balance: the hands leave the wound at balanceLost.`,
+      [{ t: HIT_TIME, part: 'spine_upper', from: 'front', impulse: T.heavy, kind: 'bullet', ...torso },
+       { t: T.shoveAt, part: 'pelvis', from: 'back', impulse: T.shove, kind: 'blunt', push: true }]);
+  }
   // arterial or not, decided by where on the part the bullet lands
   for (const k of ARTERIAL.cases) {
     out.push({
@@ -338,6 +373,14 @@ export function buildPhase4Specs(): Phase4Spec[] {
     config: { timeScale: BLEED.timeScale, pressureFactor: 0 },
     hits: [{ t: HIT_TIME, part: BLEED.part, from: 'front', impulse: BLEED.impulse, kind: 'bullet', damage: BLEED.damage }],
   });
+  for (const side of ['l', 'r'] as const) {
+    out.push({
+      name: `p4-leggone-shin-${side}`, kind: 'legGone', label: 'shin',
+      description: `${LEG_GONE.impulse} N·s bullet on the ${side === 'l' ? 'left' : 'right'} shin, damage ${LEG_GONE.damage} (leg capability 0): staggers on the other leg ${LEG_GONE.delayMin}–${LEG_GONE.delayMax} s (seeded), then a controlled descent.`,
+      duration: HIT_TIME + LEG_GONE.after,
+      hits: [{ t: HIT_TIME, part: `shin_${side}`, from: 'front', impulse: LEG_GONE.impulse, kind: 'bullet', damage: LEG_GONE.damage, zone: 'shin' }],
+    });
+  }
   out.push({
     name: 'p4-knockout-head', kind: 'knockout', label: 'head',
     description: `${KNOCKOUT.impulse} N·s blunt on the head from the front: unconscious from the hit step, neck yields, goes passive.`,
