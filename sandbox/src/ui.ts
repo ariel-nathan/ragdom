@@ -9,7 +9,8 @@
 import type { Check } from '../../src/harness/types';
 import { formatCheck } from '../../src/harness/report';
 import type { OverlayFlags } from './overlays';
-import { TOOLS, groundWord, type CharacterState } from './words';
+import { KIND_WORDS, TOOLS, groundWord, type CharacterState, type ToolDef } from './words';
+import { HIT_KINDS, KIND_SPECS, type HitKind } from '../../src/behaviours/library/injury/index';
 
 function el<T extends HTMLElement>(id: string): T {
   const e = document.getElementById(id);
@@ -18,7 +19,7 @@ function el<T extends HTMLElement>(id: string): T {
 }
 
 const STORE_KEY = 'sinew.playground';
-interface Stored { dev?: boolean; overlays?: Partial<OverlayFlags & { steps: boolean }>; pushed?: boolean }
+interface Stored { arms?: string; dev?: boolean; overlays?: Partial<OverlayFlags & { steps: boolean }>; pushed?: boolean }
 function load(): Stored {
   try { return JSON.parse(localStorage.getItem(STORE_KEY) ?? '{}') as Stored; } catch { return {}; }
 }
@@ -45,7 +46,12 @@ export interface UiHandlers {
   onRunScenario(name: string, seed: number): void;
   onTerrain(preset: string): void;
   onBalance(choice: string): void;
-  onTool?(id: string): void;
+  onTool?(id: ToolDef['id']): void;
+  onBandage(): void;
+  onHeal(): void;
+  onBleedTimeScale(x: number): void;
+  onFreezeInjury(on: boolean): void;
+  onArms(choice: string): void;
 }
 
 export interface HudData {
@@ -58,6 +64,7 @@ export interface HudData {
   timings: string;
   diagnostics: string;
   events: string;
+  injury: string;
 }
 
 /** Non-default settings named next to the state, so nobody watches a different setup by accident. */
@@ -65,6 +72,7 @@ export interface Flags {
   paused: boolean;
   speed: number;
   balance: string; // 'A' | 'B' | '0'
+  arms: string; // 'natural' | 'classic' | 'off'
   tone: number;
   pinned: boolean;
 }
@@ -94,7 +102,12 @@ export class Ui {
   private lastState = '';
   private lastConditions = '';
   private lastFlags = '';
-  tool = TOOLS[0]!.id;
+  tool: ToolDef['id'] = TOOLS[0]!.id;
+  /** Weapon of the Hit tool. */
+  kind: HitKind = 'bullet';
+  private readonly injuryRow = el<HTMLElement>('injury');
+  private readonly bloodFill = el<HTMLElement>('blood-fill');
+  private lastInjury = '';
 
   constructor(handlers: UiHandlers, scenarios: readonly { name: string; description: string }[], terrains: readonly string[] = [], currentTerrain = 'flat', currentBalance = 'B', openDev = false) {
     const click = (id: string, fn: () => void): void => {
@@ -116,6 +129,7 @@ export class Ui {
     const tools = el('tools');
     if (TOOLS.length > 1) {
       tools.hidden = false;
+      el('tools-sep').hidden = false;
       tools.replaceChildren(...TOOLS.map((t) => {
         const b = document.createElement('button');
         b.textContent = t.label;
@@ -125,6 +139,21 @@ export class Ui {
       }));
       this.setTool(this.tool);
     }
+    const kinds = el('kinds');
+    kinds.replaceChildren(...HIT_KINDS.map((k) => {
+      const b = document.createElement('button');
+      b.textContent = KIND_WORDS[k];
+      b.dataset.kind = k;
+      b.addEventListener('click', () => { this.setKind(k); b.blur(); });
+      return b;
+    }));
+    this.setKind(this.kind);
+    click('btn-bandage', () => handlers.onBandage());
+    click('btn-heal', () => handlers.onHeal());
+    const bleed = el<HTMLInputElement>('rng-bleed');
+    bleed.addEventListener('input', () => { el('val-bleed').textContent = bleed.value; handlers.onBleedTimeScale(Number(bleed.value)); });
+    const freeze = el<HTMLInputElement>('chk-freeze');
+    freeze.addEventListener('change', () => { handlers.onFreezeInjury(freeze.checked); freeze.blur(); });
 
     // --- corner: help and developer ---
     click('btn-help', () => this.toggleHelp());
@@ -160,6 +189,8 @@ export class Ui {
     const steps = el<HTMLInputElement>('chk-ov-steps');
     steps.checked = ov.steps ?? false;
     steps.addEventListener('change', () => { handlers.onFootsteps(steps.checked); save({ overlays: { ...load().overlays, steps: steps.checked } }); steps.blur(); });
+    const arms = el<HTMLSelectElement>('sel-arms');
+    arms.addEventListener('change', () => { save({ arms: arms.value }); handlers.onArms(arms.value); arms.blur(); });
     const bal = el<HTMLSelectElement>('sel-balance');
     bal.value = currentBalance;
     bal.addEventListener('change', () => { handlers.onBalance(bal.value); bal.blur(); });
@@ -172,6 +203,15 @@ export class Ui {
   get overlayChoice(): { flags: OverlayFlags; steps: boolean } {
     const on = (id: string): boolean => el<HTMLInputElement>(id).checked;
     return { flags: { com: on('chk-ov-com'), capture: on('chk-ov-capture'), support: on('chk-ov-support'), feet: on('chk-ov-feet') }, steps: on('chk-ov-steps') };
+  }
+
+  /** Arms choice remembered from the last visit (undefined if none). */
+  get storedArms(): string | undefined {
+    return load().arms;
+  }
+
+  setArms(choice: string): void {
+    el<HTMLSelectElement>('sel-arms').value = choice;
   }
 
   // ---- push strength ----------------------------------------------------------------------------------------
@@ -195,6 +235,47 @@ export class Ui {
   /** Share (0..1) of the strongest drag that a click corresponds to (arrow length before a drag). */
   get clickShare(): number {
     return Math.sqrt(Math.min(1, this.clickImpulse / Number(this.maxPushRng.value)));
+  }
+
+  // ---- hit strength --------------------------------------------------------------------------------------------
+
+  /**
+   * Impulse (N·s) of a hit of the current kind, scaled to the kind's reference impulse (the one that gives
+   * severity 1): a click is half of it (a serious wound), a drag goes from a tenth to one and a half times
+   * (quadratic in the drag strength t). The developer override wins.
+   */
+  hitImpulse(t: number | undefined): number {
+    const o = el<HTMLInputElement>('inp-hit-impulse').value.trim();
+    if (o !== '' && Number.isFinite(Number(o))) return Math.max(0, Number(o));
+    const ref = KIND_SPECS[this.kind].refImpulse;
+    const j = t === undefined ? 0.5 * ref : Math.max(0.1 * ref, 1.5 * ref * t * t);
+    return Math.round(j * 10) / 10;
+  }
+
+  /** Developer severity override (0..1), or undefined. */
+  get hitDamage(): number | undefined {
+    const o = el<HTMLInputElement>('inp-hit-damage').value.trim();
+    return o !== '' && Number.isFinite(Number(o)) ? Math.min(1, Math.max(0, Number(o))) : undefined;
+  }
+
+  /** Severity the module will give a hit of `impulse` with the current kind (its rule: impulse / reference, capped). */
+  severityOf(impulse: number): number {
+    return this.hitDamage ?? Math.min(1, impulse / KIND_SPECS[this.kind].refImpulse);
+  }
+
+  setKind(k: HitKind): void {
+    this.kind = k;
+    for (const b of el('kinds').querySelectorAll<HTMLButtonElement>('button')) b.classList.toggle('on', b.dataset.kind === k);
+  }
+
+  /** Blood indicator and recovery buttons: shown only once hurt. `blood` is the share of a fatal loss. */
+  setInjury(show: boolean, blood: number): void {
+    const key = show ? (Math.round(blood * 200) / 200).toFixed(3) : '-';
+    if (key === this.lastInjury) return;
+    this.lastInjury = key;
+    this.injuryRow.hidden = !show;
+    this.bloodFill.style.width = `${(100 * blood).toFixed(1)}%`;
+    this.bloodFill.className = blood >= 0.64 ? 'bad' : blood >= 0.3 ? 'warn' : '';
   }
 
   // ---- state ----------------------------------------------------------------------------------------------------
@@ -221,6 +302,8 @@ export class Ui {
     if (sp) out.push([sp, 'flag']);
     if (f.balance === 'A') out.push(['Old balance controller', 'warn', 'Developer > Balance: the previous implementation (bodyBalance) is running']);
     if (f.balance === '0') out.push(['Balance off', 'warn', 'Developer > Balance is off']);
+    if (f.balance !== '0' && f.arms === 'classic') out.push(['Old arms', 'warn', 'Developer > Arms: held (old), the classic armsCounterbalance']);
+    if (f.balance !== '0' && f.arms === 'off') out.push(['Arms layer off', 'warn', 'Developer > Arms: off (the balance holds the arms)']);
     if (f.tone !== 1) out.push([`Muscle tone ${f.tone.toFixed(2)}`, 'warn']);
     if (f.pinned) out.push(['Pelvis pinned', 'warn']);
     const key = out.map((o) => o[0]).join('|');
@@ -248,8 +331,9 @@ export class Ui {
     for (const b of this.speedBtns) b.classList.toggle('on', Number(b.dataset.speed) === scale);
   }
 
-  setTool(id: string): void {
+  setTool(id: ToolDef['id']): void {
     this.tool = id;
+    el('subbar').hidden = id !== 'hit';
     for (const b of el('tools').querySelectorAll<HTMLButtonElement>('button')) b.classList.toggle('on', b.dataset.tool === id);
     const t = TOOLS.find((x) => x.id === id);
     if (t) this.hint.textContent = t.hint;
@@ -329,6 +413,7 @@ export class Ui {
     el('hud-timings').textContent = d.timings;
     el('hud-diag').textContent = d.diagnostics;
     el('hud-events').textContent = d.events;
+    el('hud-injury').textContent = d.injury;
   }
 
   showTooltip(text: string, x: number, y: number): void {
