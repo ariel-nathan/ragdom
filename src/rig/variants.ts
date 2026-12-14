@@ -38,7 +38,12 @@
  *    Peak torque is NOT doubled (in series every joint carries the full torque).
  *    Control: behaviours keep writing today's two joints (the leaders); the muscle layer gives each joint
  *    of a pair half of the bend asked of the pair (sqrt(D_leader · D_follower)) and the follower the
- *    leader's tone / damping / scales (muscles.ts splitSpine). Gravity feed-forward at a leader joint
+ *    leader's tone / damping / scales (muscles.ts splitSpine). Under load the follower is then slaved to the leader's
+ *    measured angle (muscles.ts slaveFollowers; stiffness 16× the leader's drive, its own peak torque), so the two halves
+ *    bend equally and the pair behaves like today's joint seen from outside: bend = M / k on the pair's total angle, the
+ *    leader yields at today's peak torque, and both halves reach their half limits together (today's full range).
+ *    With independent springs the lower joint, which carries the larger moment under a push or a landing, hit its half
+ *    limit and its cap first and the pair bent less than today's joint. Gravity feed-forward at a leader joint
  *    (balance2/dynamics addGravityS / addGravityA) adds the follower's own gravity torque.
  *
  * Selecting it: `world.spawnCharacter({ definition: createHumanoid({ spineSegments: 4 }) })`, or process-wide

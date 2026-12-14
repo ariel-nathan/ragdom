@@ -91,10 +91,9 @@ export function createMuscleSystem(
     jParent[j] = rig.partParent[rig.jointChild[j]!]!;
   }
 
-  // EXPERIMENT knobs (removed before commit)
-  const envN = (n: string, d: number): number => { const v = (globalThis as any).process?.env?.[n]; return v === undefined ? d : Number(v); };
-  const FK = envN('S4_FK', 16), FC = envN('S4_FC', 1), FP = envN('S4_FP', 0), FLIMP = envN('S4_FLIMP', 0), FOFF = envN('S4_FOFF', 0), FT = envN('S4_FT', 1), LD = envN('S4_LD', 1), FD = envN('S4_FD', 1);
-  // per pair: leader's parent / child part, follower's child part; pre / post rest-frame quaternions
+  // spine4 variant, pair model: each follower is slaved to its leader's MEASURED angle (slaveFollowers), so a pair bends
+  // as two equal halves of today's joint under any load. Per pair: the leader's parent / child part and the rest-frame
+  // quaternions pre / post that map the leader's measured relative rotation onto the follower's joint target.
   const npair = pairL.length;
   const pairPP = new Int32Array(npair), pairPC = new Int32Array(npair);
   const pairPre = new Float64Array(npair * 4), pairPost = new Float64Array(npair * 4);
@@ -103,16 +102,27 @@ export function createMuscleSystem(
     const l = pairL[i]!, f = pairF[i]!;
     pairPC[i] = rig.jointChild[l]!;
     pairPP[i] = rig.partParent[pairPC[i]!]!;
-    // pre = rp0inv_f · conj(rp0inv_l) ; post = conj(rc0_l) · rc0_f
+    // target_f = Rp0_f⁻¹ · D_l · Rc0_f with D_l = Rp0_l · (Rp⁻¹ Rc) · Rc0_l⁻¹: pre = rp0inv_f · conj(rp0inv_l), post = conj(rc0_l) · rc0_f
     qmulInto(rp0inv, 4 * f, -rp0inv[4 * l]!, -rp0inv[4 * l + 1]!, -rp0inv[4 * l + 2]!, rp0inv[4 * l + 3]!, pairPre, 4 * i);
     qa[0] = -rc0[4 * l]!; qa[1] = -rc0[4 * l + 1]!; qa[2] = -rc0[4 * l + 2]!; qa[3] = rc0[4 * l + 3]!;
     qmulInto(qa, 0, rc0[4 * f]!, rc0[4 * f + 1]!, rc0[4 * f + 2]!, rc0[4 * f + 3]!, pairPost, 4 * i);
   }
-  function slaveFollowers(states: Float32Array, dtP: number): void {
-    if (FOFF) return;
+  /**
+   * Pair model of the split spine (rig/variants.ts): with its own spring the follower deflects by M_u / k_f while the leader
+   * deflects by M_l / k_l; the moment at the upper joint M_u is smaller than at the lower one M_l under any load that is not a
+   * pure torque on the top body (a push, a landing, gravity), so the leader reached its HALF limit and its torque cap first
+   * and the pair bent less than today's joint (e.g. at a landing −10° / −2° where today's lumbar bends −16°). Here the
+   * follower tracks the leader's measured angle (stiffly, FOLLOW_STIFFNESS × the leader's drive stiffness, so it follows the
+   * tone), so θ_follower = θ_leader under load: the pair's total bend is 2 θ_leader, and the leader (2× today's stiffness on
+   * half the target, today's peak torque) then gives exactly today's joint law on the pair's total angle: bend = M_l / k,
+   * yield at today's peak torque, both halves reaching their half limits together (today's full range). The follower's cap
+   * is its own peak torque (today's, not scaled: it only holds the share). While the leader's motor is off (limp) the
+   * follower is off too (a limp pair, as before; the sleep policy still sees every motor off). Allocation-free.
+   */
+  function slaveFollowers(states: Float32Array): void {
     for (let i = 0; i < npair; i++) {
       const l = pairL[i]!, f = pairF[i]!;
-      if (drives[3 * l]! === 0 && !FLIMP) continue;
+      if (drives[3 * l]! === 0) continue;
       const a = pairPP[i]! * STATE_STRIDE + 3, b = pairPC[i]! * STATE_STRIDE + 3;
       // q = Rp⁻¹ · Rc (measured leader relative rotation)
       const px = -states[a]!, py = -states[a + 1]!, pz = -states[a + 2]!, pw = states[a + 3]!;
@@ -121,24 +131,6 @@ export function createMuscleSystem(
       qa[1] = pw * cy - px * cz + py * cw + pz * cx;
       qa[2] = pw * cz + px * cy - py * cx + pz * cw;
       qa[3] = pw * cw - px * cx - py * cy - pz * cz;
-      if (FP > 0 && dtP > 0) {
-        // predict over FP·dt: q ← exp(½ h Rp⁻¹(ω_c − ω_p)) · q
-        const va = pairPP[i]! * STATE_STRIDE + 10, vb = pairPC[i]! * STATE_STRIDE + 10;
-        const wx = states[vb]! - states[va]!, wy = states[vb + 1]! - states[va + 1]!, wz = states[vb + 2]! - states[va + 2]!;
-        // rotate by Rp⁻¹ (conjugate of parent rotation: (px,py,pz,pw) already holds the conjugate)
-        const tx = 2 * (py * wz - pz * wy), ty = 2 * (pz * wx - px * wz), tz = 2 * (px * wy - py * wx);
-        const lx = wx + pw * tx + (py * tz - pz * ty), ly = wy + pw * ty + (pz * tx - px * tz), lz = wz + pw * tz + (px * ty - py * tx);
-        const h = FP * dtP, ang = Math.sqrt(lx * lx + ly * ly + lz * lz) * h;
-        if (ang > 1e-9) {
-          const s = Math.sin(ang / 2) / (ang / h);
-          const ex = lx * s, ey = ly * s, ez = lz * s, ew = Math.cos(ang / 2);
-          const x0 = qa[0]!, y0 = qa[1]!, z0 = qa[2]!, w0 = qa[3]!;
-          qa[0] = ew * x0 + ex * w0 + ey * z0 - ez * y0;
-          qa[1] = ew * y0 - ex * z0 + ey * w0 + ez * x0;
-          qa[2] = ew * z0 + ex * y0 - ey * x0 + ez * w0;
-          qa[3] = ew * w0 - ex * x0 - ey * y0 - ez * z0;
-        }
-      }
       // target_f = pre · q · post
       qmulInto(pairPre, 4 * i, qa[0]!, qa[1]!, qa[2]!, qa[3]!, qb, 0);
       qmulInto(qb, 0, pairPost[4 * i]!, pairPost[4 * i + 1]!, pairPost[4 * i + 2]!, pairPost[4 * i + 3]!, qa, 0);
@@ -148,11 +140,10 @@ export function createMuscleSystem(
       if (w < 0) { x = -x; y = -y; z = -z; w = -w; }
       const k4 = 4 * f;
       targets[k4] = x; targets[k4 + 1] = y; targets[k4 + 2] = z; targets[k4 + 3] = w;
-      const kS = (FT ? drives[3 * l]! : rig.jointStiffness[f]!) * FK;
+      const kS = drives[3 * l]! * FOLLOW_STIFFNESS;
       drives[3 * f] = kS;
-      drives[3 * f + 1] = 2 * FD * Math.sqrt(kS * rig.jointChainInertia[f]!);
-      drives[3 * l + 1] = drives[3 * l + 1]! * LD;
-      drives[3 * f + 2] = rig.jointMaxTorque[f]! * FC;
+      drives[3 * f + 1] = 2 * FOLLOW_DAMPING * Math.sqrt(kS * rig.jointChainInertia[f]!);
+      drives[3 * f + 2] = rig.jointMaxTorque[f]!;
     }
   }
 
@@ -246,7 +237,7 @@ export function createMuscleSystem(
       }
       if (inertia !== null && states !== undefined) inertia.apply(frame, states, contacts, dt ?? 0, drives);
       if (gravity !== null && states !== undefined) gravity.apply(frame, states, contacts, dt ?? 0, drives, minTone);
-      if (pairL.length > 0 && states !== undefined) slaveFollowers(states, dt ?? 0);
+      if (pairL.length > 0 && states !== undefined) slaveFollowers(states);
       backend.setJointTargets(joints, targets);
       backend.setJointDrives(joints, drives);
       if (frame.frictionScale !== undefined) applyFrictionScale(frame.frictionScale);
@@ -344,6 +335,12 @@ function splitSpine(frame: ControlFrame, pairL: Int32Array, pairF: Int32Array): 
     if (gs !== undefined) gs[f] = gs[l]!;
   }
 }
+
+/** Split-spine follower drive: stiffness = FOLLOW_STIFFNESS × the leader's drive stiffness (16: the pair's static bend
+ *  matches today's joint within 0.5 % on the bench, scripts/dev/s4-bench.ts); damping ratio FOLLOW_DAMPING about the
+ *  follower's chain inertia. */
+const FOLLOW_STIFFNESS = 16;
+const FOLLOW_DAMPING = 2;
 
 /** out[o..o+3] = a[ai..ai+3] · (bx, by, bz, bw) (xyzw). `out` may not alias `a` at the same offset. */
 function qmulInto(a: ArrayLike<number>, ai: number, bx: number, by: number, bz: number, bw: number, out: Float64Array, o: number): void {
