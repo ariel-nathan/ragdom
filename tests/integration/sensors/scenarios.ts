@@ -110,6 +110,8 @@ export type LyingTruth = 'prone' | 'supine' | 'side_l' | 'side_r' | 'seated' | '
  * up = +Y, forward = +Z), the pelvis height and the COM height above the ground plane y = 0.
  * Lying = torso within 60° of horizontal AND pelvis below 0.2 × stature AND COM below 0.25 ×
  * stature (physical definition of the brief; same numbers as the sensor's documented classes).
+ * The torso angle is taken against the line from the feet to the head when that line is within 35° of
+ * horizontal (a body lying along stairs or a slope; ~0 correction on flat ground).
  * Torso within 60° of vertical with the pelvis below 0.2 × stature = 'seated'.
  * Which side is down = the anatomical axis pointing most steeply down; 'ambiguous' when the two
  * steepest candidates are within 0.1 (≈ 6°) of each other (a 45° roll has no right answer).
@@ -130,7 +132,13 @@ export function lyingTruth(c: Character, states: Float32Array): { truth: LyingTr
   const pelvisY = states[rig.pelvis * STATE_STRIDE + 1]!;
   const H = rig.def.stature;
   if (up > 0.5 && pelvisY < 0.2 * H) return { truth: 'seated', up, fwdY, leftY }; // torso up, pelvis on the floor
-  if (!(Math.abs(up) < 0.5 && pelvisY < 0.2 * H && com < 0.25 * H)) return { truth: 'notLying', up, fwdY, leftY };
+  // Lying along an incline (stairs, slope): uprightness against the line from the feet to the head when
+  // that line is within 35° of horizontal (part centres only; on flat ground the correction is ~0).
+  const ho = rig.head * STATE_STRIDE, fl = rig.footL * STATE_STRIDE, fr = rig.footR * STATE_STRIDE;
+  const fx = (states[fl]! + states[fr]!) / 2, fy = (states[fl + 1]! + states[fr + 1]!) / 2, fz = (states[fl + 2]! + states[fr + 2]!) / 2;
+  const incline = Math.atan2(states[ho + 1]! - fy, Math.hypot(states[ho]! - fx, states[ho + 2]! - fz));
+  const upL = Math.abs(incline) <= (35 * Math.PI) / 180 ? Math.sin(Math.asin(Math.max(-1, Math.min(1, up))) - incline) : up;
+  if (!(Math.abs(upL) < 0.5 && pelvisY < 0.2 * H && com < 0.25 * H)) return { truth: 'notLying', up, fwdY, leftY };
   const cands: [LyingTruth, number][] = [['prone', -fwdY], ['supine', fwdY], ['side_l', -leftY], ['side_r', leftY]];
   cands.sort((a, b) => b[1] - a[1]);
   const truth = cands[0]![1] - cands[1]![1] < 0.1 ? 'ambiguous' : cands[0]![0];

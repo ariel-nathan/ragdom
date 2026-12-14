@@ -173,6 +173,14 @@ export const LYING_MAX_PELVIS_HEIGHT = 0.2;
 /** ... and the COM below 0.25 × stature (0.45 m; lying ≈ 0.1–0.28 m). */
 export const LYING_MAX_COM_HEIGHT = 0.25;
 /**
+ * Lying on an incline (stairs, a slope): while the head and a foot both touch the world, the trunk's
+ * uprightness is measured against the incline the body spans (the line from the feet to the head)
+ * instead of world up, when that incline is within this angle of horizontal (radians, 35°). A body
+ * draped head-down along a staircase (head on the floor, feet three steps up, trunk 35° head-down)
+ * is lying prone, not on all fours; standing, kneeling and all fours never have the head touching.
+ */
+export const LYING_MAX_INCLINE = (35 * Math.PI) / 180;
+/**
  * While lying, switching between prone / supine / side requires the new
  * "down" axis to beat the current one by 0.15 in its vertical component
  * (≈ 9° past the 45° diagonal), on top of the dwell time.
