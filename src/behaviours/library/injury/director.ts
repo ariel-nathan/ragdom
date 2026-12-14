@@ -28,7 +28,7 @@ import { limp } from '../limp.js';
 import { bodyBalanceB, SINK_RATE } from '../balance2/index.js';
 import { startDescent, startFall } from '../falls/index.js';
 import { createHitReactionDef, createInjuryConditionDef, InjuryBodyState, S_ARM_IN_L, S_CONSC, S_GUARD_F, S_GUARD_L, S_NECK, S_STRENGTH, S_STUN, S_TRUNK, S_BUCKLE_L, S_LEG_LOOSE, S_LIFT_L, S_LIFT_R, S_LIFT_LOOSE } from './layers.js';
-import { InjuryModel, STAGE_DEAD, STAGE_SINKING, STAGE_UNCONSCIOUS, type InjuryConfig, type InjuryEvent, type InjuryStage, type Wound } from './model.js';
+import { InjuryModel, STAGE_DEAD, STAGE_SINKING, STAGE_UNCONSCIOUS, type BleedClass, type InjuryConfig, type InjuryEvent, type InjuryStage, type Wound } from './model.js';
 import { JOINT_SLOT_RIG, KIND_SPECS, LIMB_ARM_L, LIMB_ARM_R, zoneOf, ZONE_SPECS, type DamageType, type HitKind, type Zone } from './zones.js';
 
 /** What the director needs of a walking controller (locomotion's CharacterController satisfies it; injury does not
@@ -132,14 +132,27 @@ export interface InjuryDirectorOptions {
   readonly legGoneCap?: number;
   readonly legGoneDelayMin?: number;
   readonly legGoneDelayMax?: number;
-  /** legGone stands on the good leg with the dead foot lifted (bodyBalanceB `liftLeg`, when the balance has it) for a
-   *  seeded legGoneLiftDelayMin..legGoneLiftDelayMax s (default 1.6..2.2) instead of legGoneDelayMin..Max (after a hit
-   *  the foot leaves the ground ≈ 1.0-1.1 s after the command), then sets the foot down and descends over the good leg.
-   *  When single support fails the balance gives up (balanceLost 'singleSupport') and the fall starts there. Default false:
-   *  a 12-15 N·s hit fails single support before the foot is up (phase 3 woundedDir 59 -> 49/60, p4-leggone 20 -> 0/20). */
+  /** legGone lifts the dead foot (bodyBalanceB `liftLeg`, when the balance has it) once the hit's transient has passed:
+   *  both feet down, the horizontal COM speed under legGoneLiftQuietSpeed (m/s, default 0.05) and the capture point
+   *  slower than legGoneLiftQuietCp (m/s, default 0.07) for legGoneLiftQuietTime s (default 2 steps). The body then stands on the good leg with the foot up for a seeded legGoneLiftDelayMin..Max s from
+   *  the command (default 1.6..2.2; the foot leaves the ground ≈ 1.0-1.1 s after it), sets it down and descends over the
+   *  good leg (a legGone 'lift' event, `delay` the hold). The lift may start until legGoneLiftWait s after the stagger
+   *  start, or the seeded legGoneDelay if that is later (default 0: within the stagger as without the lift); not quiet by
+   *  then: no lift, the descent comes at that moment (with the default, exactly as without the lift). When single
+   *  support fails the balance gives up (balanceLost 'singleSupport') and the fall starts there. Default true; light hits
+   *  only (legGoneLiftMaxImpulse). See INJURY.md for the measurements. */
   readonly legGoneLift?: boolean;
   readonly legGoneLiftDelayMin?: number;
   readonly legGoneLiftDelayMax?: number;
+  readonly legGoneLiftQuietSpeed?: number;
+  readonly legGoneLiftQuietCp?: number;
+  readonly legGoneLiftQuietTime?: number;
+  readonly legGoneLiftWait?: number;
+  /** Lift only when no wound on the gone leg came from a hit above this impulse (N·s, default 5). Measured on shin hits
+   *  (damage 1, seeds 1-10, both legs): up to 5 N·s the foot comes up every time; from 8 N·s single support fails while
+   *  the weight goes over to the good leg, the foot never up, whether the lift is commanded at once or after the
+   *  transient (a low shin hit at 12 N·s moves the COM only 0.04 m/s and still fails). */
+  readonly legGoneLiftMaxImpulse?: number;
   /** Share of a lifted foot's ankle looseness once the foot is off the ground (0 held .. 1 fully loose; default 1). While
    *  the foot is still down the ankle is held: loose there, the body rolls onto that side and the weight shift fails. */
   readonly legGoneLiftLoose?: number;
@@ -252,6 +265,17 @@ export class InjuryDirector {
   private legGoneLimb = -1;
   private legGoneEnd = 0;
   private legGoneDelay = 0;
+  /** The lift is waiting for the transient to pass; quiet since quietFrom (model time) while quietOn; the stagger's
+   *  worst wound (seed of the hold). */
+  private liftPending = false;
+  private quietOn = false;
+  private quietFrom = 0;
+  private legGoneWid = 0;
+  /** Capture point (x, z) and model time of the last pending step (its speed); cpHave once there is one. */
+  private cpHave = false;
+  private cpX = 0;
+  private cpZ = 0;
+  private cpT = 0;
   /** The gone leg of the last legGone descent (limb index), and the side the last descent went down to. */
   private legGoneSide = -1;
   /** liftLeg last sent to the balance (0 none) and that layer's id. */
@@ -269,7 +293,8 @@ export class InjuryDirector {
       reachTimeout: options.reachTimeout ?? 3, reachLostGrace: options.reachLostGrace ?? 1, reachRetry: options.reachRetry ?? 2, timeOrigin: options.timeOrigin ?? 0, twoHands: options.twoHands ?? true, reachVariation: options.reachVariation ?? 0,
       legGone: options.legGone ?? true, woundedBalance: options.woundedBalance ?? true, woundedStaggerFatigue: options.woundedStaggerFatigue ?? 0.15,
       woundedHipsLow: options.woundedHipsLow ?? 0.8, woundedFatigue: options.woundedFatigue ?? 'scaled', healthyStaggerFatigue: options.healthyStaggerFatigue ?? 0,
-      healthyHipsLow: options.healthyHipsLow ?? 0, legGoneCap: options.legGoneCap ?? 0.15, legGoneDelayMin: options.legGoneDelayMin ?? 0.5, legGoneDelayMax: options.legGoneDelayMax ?? 1, legGoneLift: options.legGoneLift ?? false, legGoneLiftDelayMin: options.legGoneLiftDelayMin ?? 1.6, legGoneLiftDelayMax: options.legGoneLiftDelayMax ?? 2.2, legGoneLiftLoose: options.legGoneLiftLoose ?? 1, looseLegs: options.looseLegs ?? true,
+      healthyHipsLow: options.healthyHipsLow ?? 0, legGoneCap: options.legGoneCap ?? 0.15, legGoneDelayMin: options.legGoneDelayMin ?? 0.5, legGoneDelayMax: options.legGoneDelayMax ?? 1, legGoneLift: options.legGoneLift ?? true, legGoneLiftDelayMin: options.legGoneLiftDelayMin ?? 1.6, legGoneLiftDelayMax: options.legGoneLiftDelayMax ?? 2.2, legGoneLiftLoose: options.legGoneLiftLoose ?? 1,
+      legGoneLiftQuietSpeed: options.legGoneLiftQuietSpeed ?? 0.05, legGoneLiftQuietCp: options.legGoneLiftQuietCp ?? 0.07, legGoneLiftQuietTime: options.legGoneLiftQuietTime ?? 2 / 60, legGoneLiftWait: options.legGoneLiftWait ?? 0, legGoneLiftMaxImpulse: options.legGoneLiftMaxImpulse ?? 5, looseLegs: options.looseLegs ?? true,
       clutchGain: options.clutchGain ?? 16, clutchMin: options.clutchMin ?? 3, clutchMax: options.clutchMax ?? 20, guard: options.guard ?? true,
       legFavour: options.legFavour ?? true, favourMax: options.favourMax ?? 0.6, favourGain: options.favourGain ?? 1.5,
       collapse: options.collapse ?? (options.limpWhenUnconscious === false ? 'none' : 'falls'),
@@ -371,7 +396,7 @@ export class InjuryDirector {
     this.manageBalanceGuard();
     this.state.S[S_LEG_LOOSE] = this.legLooseGate(); // a fall started this step
     const cb = this.options.onEvent;
-    if (cb) for (const e of this.events) cb(e);
+    if (cb) for (let i = 0; i < this.events.length; i++) cb(this.events[i]!);
   }
 
   /** Host: bandage (all wounds, or one). */
@@ -531,17 +556,23 @@ export class InjuryDirector {
     this.stopReach();
   }
 
-  /** Unpressed bleed rate of a wound (L/s): what it would bleed without the hand. */
-  private rawRate(w: Wound): number {
+  /** Bleed class of a wound's unpressed rate (what it would bleed without the hand; 'none' when not bleeding): the
+   *  model's classOf written out. The unpressed rate itself is written out where it is used (a method returning a double
+   *  boxed it on every call). */
+  private rawClass(w: Wound): BleedClass {
+    if (!w.bleeding) return 'none';
     const c = this.model.config;
-    return w.pressure ? w.bleedRate / (1 - (w.pressureHands >= 2 ? c.pressureFactor2 : c.pressureFactor)) : w.bleedRate;
+    const rate = w.pressure ? w.bleedRate / (1 - (w.pressureHands >= 2 ? c.pressureFactor2 : c.pressureFactor)) : w.bleedRate;
+    if (!(rate > 0)) return 'none';
+    const ml = (1000 * rate) / c.timeScale;
+    return ml < c.trickleMax ? 'trickle' : ml < c.steadyMax ? 'steady' : ml < c.heavyMax ? 'heavy' : 'arterial';
   }
 
   /** The hold follows the bleed class (unpressed): steady or worse is pressed while it bleeds; a trickle or none is a
    *  pain clutch (held a while, then let go). Blunt seep under bluntBleedMin does not bleed at all. */
   private pressWorthy(w: Wound): boolean {
     if (!w.bleeding) return false;
-    const c = this.model.classOf(this.rawRate(w));
+    const c = this.rawClass(w);
     return c === 'steady' || c === 'heavy' || c === 'arterial';
   }
 
@@ -593,9 +624,11 @@ export class InjuryDirector {
     if (this.legGoneLimb >= 0) { if (this.reachLayer) { const w = this.reachWound; this.stopReach(); this.handEvent(w, this.reachHand, 'released'); } return; }
     if (m.stage >= STAGE_UNCONSCIOUS) { if (this.reachLayer) { const w = this.reachWound; this.stopReach(); this.handEvent(w, this.reachHand, 'released'); } return; }
     let best: Wound | null = null, bestScore = 0;
-    for (const w of m.wounds) {
+    const mw = m.wounds;
+    for (let i = 0; i < mw.length; i++) {
+      const w = mw[i]!;
       // a heavy / arterial bleed is clamped sooner (reachDelay capped by class)
-      const cls = w.bleeding ? m.classOf(this.rawRate(w)) : 'none';
+      const cls = this.rawClass(w);
       const delay = cls === 'arterial' ? Math.min(URGENT_DELAY_ARTERIAL, this.opts.reachDelay) : cls === 'heavy' ? Math.min(URGENT_DELAY_HEAVY, this.opts.reachDelay) : this.opts.reachDelay;
       if (this.unreachable.has(w.id) || w.severity < this.opts.reachMinSeverity || m.time < w.time + delay) continue;
       if (!this.pressWorthy(w) && this.clutchDone.has(w.id)) continue; // a bruise / trickle already clutched and let go
@@ -604,7 +637,7 @@ export class InjuryDirector {
       if (ra !== undefined) { if (m.time < ra) continue; this.retryAt.delete(w.id); this.failedHands.delete(w.id); }
       // judged on the rate the wound would bleed WITHOUT the hand: the held wound's own pressure must not make the other
       // one look worse (that flipped the hand between two torso wounds every ~35 steps, pressing one frame in 35)
-      const raw = this.rawRate(w);
+      const pc = m.config, raw = w.pressure ? w.bleedRate / (1 - (w.pressureHands >= 2 ? pc.pressureFactor2 : pc.pressureFactor)) : w.bleedRate;
       let score = 1000 * raw + w.severity;
       // hysteresis: the wound being held keeps the hand unless another bleeds clearly more
       if (w.id === this.reachWound && this.reachLayer) score *= SWITCH_RATIO;
@@ -617,7 +650,7 @@ export class InjuryDirector {
     const okL = !this.busyL && L[LIMB_ARM_L]! >= 0.3 && best.limb !== LIMB_ARM_L && (failed & 1) === 0;
     const okR = !this.busyR && L[LIMB_ARM_R]! >= 0.3 && best.limb !== LIMB_ARM_R && (failed & 2) === 0;
     // both hands stacked: a heavy / arterial bleed on the midline, both arms free and capable
-    const z = best.zone, cls = best.bleeding ? m.classOf(this.rawRate(best)) : 'none';
+    const z = best.zone, cls = this.rawClass(best);
     const both = this.opts.twoHands && okL && okR && (z === 'neck' || z === 'chest' || z === 'abdomen') && (cls === 'heavy' || cls === 'arterial')
       && L[LIMB_ARM_L]! >= 0.7 && L[LIMB_ARM_R]! >= 0.7 && !this.bothFailed.has(best.id)
       // on the front (within 45° of straight ahead): a wound on the flank or the back gets one hand
@@ -650,7 +683,7 @@ export class InjuryDirector {
     const hostPress = (this.options.reachParams as { press?: number } | undefined)?.press;
     const press = hostPress ?? 0.6 + this.opts.reachVariation * (this.vary(best.id) - 0.5);
     // two hands on the chest or belly: stacked (one on the wound, the other palm on its back, pressing through it); on the
-    // neck side by side (armReach stack on the throat goes 7-17 mm into the neck: its owner's, not ready)
+    // neck side by side (stacked on the throat measured worse: p4-zone-neck-front 10 -> 8/10, see INJURY.md)
     const stack = hand === 'both' && (z === 'chest' || z === 'abdomen');
     const p = { target: 'part', part: best.part, x: best.local[0], y: best.local[1], z: best.local[2], hand, press, stack };
     if (this.reachLayer && this.reachLayer.status === 'running' && this.reachLayer.setParams) {
@@ -721,12 +754,15 @@ export class InjuryDirector {
       const k = other === 'left' ? LIMB_ARM_L : LIMB_ARM_R;
       const free = !(other === 'left' ? this.busyL : this.busyR) && m.limb[k]! >= 0.3;
       if (free) {
-        for (const w of m.wounds) {
+        const mw = m.wounds;
+        for (let i = 0; i < mw.length; i++) {
+          const w = mw[i]!;
           if (w.id === this.reachWound || w.limb === k || w.severity < 0.3 || this.unreachable.has(w.id) || m.time < w.time + this.opts.reachDelay) continue;
           if (!this.pressWorthy(w)) continue;
           const ra = this.r2RetryAt.get(w.id);
           if (ra !== undefined && m.time < ra) continue;
-          let score = 1000 * this.rawRate(w) + w.severity;
+          const pc = m.config, raw = w.pressure ? w.bleedRate / (1 - (w.pressureHands >= 2 ? pc.pressureFactor2 : pc.pressureFactor)) : w.bleedRate;
+          let score = 1000 * raw + w.severity;
           if (w.id === this.r2Wound && this.r2Layer) score *= SWITCH_RATIO;
           if (score > bestScore) { bestScore = score; best = w; }
         }
@@ -844,6 +880,13 @@ export class InjuryDirector {
     return 1;
   }
 
+  /** The running balance layer (opts.balanceId), else null. A plain loop: find() with an arrow allocates a closure per call. */
+  private runningBalance(): LayerHandle | null {
+    const ls = this.character.behaviours.layers, id = this.opts.balanceId;
+    for (let i = 0; i < ls.length; i++) { const l = ls[i]!; if (l.behaviour === id && l.status === 'running') return l; }
+    return null;
+  }
+
   /** The fall layer can take per-joint capabilities (bodyFall.setJointCapability reachable from its handle). */
   private fallPerJoint(): boolean {
     return typeof (this.fallLayer as unknown as { setJointCapability?: unknown } | null)?.setJointCapability === 'function';
@@ -882,6 +925,7 @@ export class InjuryDirector {
     if (this.legGoneLimb >= 0 && (limb < 0 || other || m.stage >= STAGE_UNCONSCIOUS)) {
       this.events.push({ type: 'legGone', time: m.time, limb: this.legGoneLimb === 2 ? 'legL' : 'legR', phase: 'cancelled', delay: this.legGoneDelay });
       this.legGoneLimb = -1;
+      this.liftPending = false;
       this.setLift(0);
       return false;
     }
@@ -893,18 +937,39 @@ export class InjuryDirector {
       for (let i = 0; i < ls.length; i++) if (ls[i]!.behaviour === this.opts.balanceId && ls[i]!.status === 'running') { standing = true; break; }
       if (!standing) return false;
       // seeded by the worst wound on that leg
-      let wid = 0, worst = -1;
-      for (let i = 0; i < m.wounds.length; i++) { const w = m.wounds[i]!; if (w.limb === limb && w.severity > worst) { worst = w.severity; wid = w.id; } }
-      const o = this.opts, lift = o.legGoneLift && HAS_LIFT_LEG;
+      let wid = 0, worst = -1, imp = 0;
+      for (let i = 0; i < m.wounds.length; i++) { const w = m.wounds[i]!; if (w.limb === limb) { if (w.severity > worst) { worst = w.severity; wid = w.id; } if (w.impulse > imp) imp = w.impulse; } }
+      const o = this.opts, lift = o.legGoneLift && HAS_LIFT_LEG && imp <= o.legGoneLiftMaxImpulse;
       this.legGoneLimb = limb;
-      const d0 = lift ? o.legGoneLiftDelayMin : o.legGoneDelayMin, d1 = lift ? o.legGoneLiftDelayMax : o.legGoneDelayMax;
-      this.legGoneDelay = d0 + (d1 - d0) * this.vary(wid + 7919);
-      if (lift) this.setLift(limb === 2 ? 1 : 2);
-      this.legGoneEnd = m.time + this.legGoneDelay;
+      this.legGoneDelay = o.legGoneDelayMin + (o.legGoneDelayMax - o.legGoneDelayMin) * this.vary(wid + 7919);
+      // with the lift: wait for the transient (a lift commanded at the hit fails single support on a 12-15 N·s hit)
+      this.legGoneEnd = m.time + (lift ? Math.max(this.legGoneDelay, o.legGoneLiftWait) : this.legGoneDelay);
+      this.liftPending = lift; this.quietOn = false; this.cpHave = false; this.legGoneWid = wid;
       this.events.push({ type: 'legGone', time: m.time, limb: limb === 2 ? 'legL' : 'legR', phase: 'stagger', delay: this.legGoneDelay });
       return false;
     }
+    if (this.liftPending && m.time < this.legGoneEnd) {
+      // quiet: both feet down, horizontal COM speed under legGoneLiftQuietSpeed, for legGoneLiftQuietTime
+      // and the capture point nearly still (at the turn of a sway the COM speed passes through 0, the capture point does not)
+      const s = this.character.sensors, vx = s.comVel[0]!, vz = s.comVel[2]!, q = this.opts.legGoneLiftQuietSpeed;
+      const cx = s.capturePoint[0]!, cz = s.capturePoint[2]!, dtc = m.time - this.cpT, qc = this.opts.legGoneLiftQuietCp * dtc;
+      const cpStill = this.cpHave && dtc > 0 && (cx - this.cpX) * (cx - this.cpX) + (cz - this.cpZ) * (cz - this.cpZ) < qc * qc;
+      this.cpHave = true; this.cpX = cx; this.cpZ = cz; this.cpT = m.time;
+      if (cpStill && s.footL.contact && s.footR.contact && vx * vx + vz * vz < q * q) {
+        if (!this.quietOn) { this.quietOn = true; this.quietFrom = m.time; }
+      } else this.quietOn = false;
+      if (this.quietOn && m.time - this.quietFrom >= this.opts.legGoneLiftQuietTime - 1e-9) {
+        const o = this.opts, gl = this.legGoneLimb;
+        const hold = o.legGoneLiftDelayMin + (o.legGoneLiftDelayMax - o.legGoneLiftDelayMin) * this.vary(this.legGoneWid + 104729);
+        this.liftPending = false;
+        this.legGoneEnd = m.time + hold;
+        this.setLift(gl === 2 ? 1 : 2);
+        this.events.push({ type: 'legGone', time: m.time, limb: gl === 2 ? 'legL' : 'legR', phase: 'lift', delay: hold });
+        return false;
+      }
+    }
     if (m.time < this.legGoneEnd) return false;
+    this.liftPending = false;
     this.events.push({ type: 'legGone', time: m.time, limb: this.legGoneLimb === 2 ? 'legL' : 'legR', phase: 'descent', delay: this.legGoneDelay });
     this.legGoneSide = this.legGoneLimb;
     this.legGoneLimb = -1;
@@ -954,8 +1019,10 @@ export class InjuryDirector {
   private manageFavour(): void {
     if (!this.opts.legFavour) return;
     const m = this.model, on = m.stage < STAGE_UNCONSCIOUS;
-    const f = (cap: number): number => (on ? Math.round(20 * Math.min(this.opts.favourMax, this.opts.favourGain * (1 - cap))) / 20 : 0);
-    let fl = f(m.limb[2]!), fr = f(m.limb[3]!);
+    // (inline, no closure: a per-call closure and its double results allocated ~400 B / step)
+    const fMax = this.opts.favourMax, fGain = this.opts.favourGain;
+    let fl = on ? Math.round(20 * Math.min(fMax, fGain * (1 - m.limb[2]!))) / 20 : 0;
+    let fr = on ? Math.round(20 * Math.min(fMax, fGain * (1 - m.limb[3]!))) / 20 : 0;
     // a wound below the knee that a hand will go to: no favour on that leg. The reach bends the body over it (armReach's
     // leg assist); with the weight shifted off it too the stance is lost (measured: 15 N·s shin hit, favour 0.6:
     // notCapturable 10/10; without favour 10/10 stand, see p4-zone-shin-front).
@@ -977,7 +1044,7 @@ export class InjuryDirector {
       this.loco.setCondition(k);
     }
     if (fl === this.favourCmdL && fr === this.favourCmdR) return;
-    const bal = this.character.behaviours.layers.find((l) => l.behaviour === this.opts.balanceId && l.status === 'running');
+    const bal = this.runningBalance();
     if (!bal?.setParams) return;
     bal.setParams({ favourLeft: fl, favourRight: fr } as never);
     this.favourCmdL = fl; this.favourCmdR = fr;
@@ -990,14 +1057,15 @@ export class InjuryDirector {
     const o = this.opts;
     if (!o.woundedBalance || (!HAS_STAGGER_FATIGUE && !HAS_HIPS_LOW) || this.fallLayer) return;
     const m = this.model, wounded = m.wounds.length > 0;
-    if (!wounded && Number.isNaN(this.fatigueCmd)) return;
+    const fc = this.fatigueCmd;
+    if (!wounded && fc !== fc) return; // (NaN: hands off; not Number.isNaN, whose call boxed the double each step)
     let bal: LayerHandle | null = null;
     const ls = this.character.behaviours.layers;
     for (let i = 0; i < ls.length; i++) if (ls[i]!.behaviour === o.balanceId && ls[i]!.status === 'running') { bal = ls[i]!; break; }
     if (!bal?.setParams) return;
     let fat = o.healthyStaggerFatigue, hips = o.healthyHipsLow;
     if (wounded) {
-      const k = o.woundedFatigue === 'scaled' ? Math.min(2, 0.5 + m.pain + 2 * m.bloodLoss) : 1;
+      const k = o.woundedFatigue === 'scaled' ? Math.min(2, 0.5 + m.pain + 2 * (m.bloodLost / m.config.bloodVolume)) : 1;
       fat = Math.min(1, Math.round(100 * o.woundedStaggerFatigue * k) / 100);
       // sinking: the director lowers the hips on purpose (sink 1) and the descent follows at sinkReady; a hipsLow give-up
       // there would turn the planned descent into a balanceLost fall (p4-walk-bleed-thigh seed 6 lost it one step early)
@@ -1016,10 +1084,12 @@ export class InjuryDirector {
   private manageCrouch(): void {
     if (!this.opts.sinkCrouch || this.fallLayer) return;
     const m = this.model, c = m.config;
-    if (m.stage < 2 && this.sinkCmd === 0 && Number.isNaN(this.kneeCmd)) return;
-    const bal = this.character.behaviours.layers.find((l) => l.behaviour === this.opts.balanceId && l.status === 'running');
+    const kc = this.kneeCmd;
+    if (m.stage < 2 && this.sinkCmd === 0 && kc !== kc) return; // (kc NaN: never set; see manageBalanceGuard)
+    const bal = this.runningBalance();
     if (!bal?.setParams) return;
-    const u = clamp01((m.bloodLoss - c.weakLoss) / (c.sinkLoss - c.weakLoss));
+    const loss = m.bloodLost / c.bloodVolume; // (m.bloodLoss written out: the getter's double was boxed)
+    const u = clamp01((loss - c.weakLoss) / (c.sinkLoss - c.weakLoss));
     if (HAS_SINK) {
       const want = m.stage >= STAGE_SINKING && m.stage < STAGE_UNCONSCIOUS ? 1 : m.stage >= 2 ? Math.round(20 * SINK_WEAK * u) / 20 : 0;
       if (want === this.sinkCmd) return;
@@ -1029,7 +1099,7 @@ export class InjuryDirector {
       this.sinkCmd = want;
       return;
     }
-    const w2 = clamp01((m.bloodLoss - c.weakLoss) / (c.downedLoss - c.weakLoss));
+    const w2 = clamp01((loss - c.weakLoss) / (c.downedLoss - c.weakLoss));
     const want = Math.round(this.opts.baseKneeBend + (this.opts.sinkKneeBend - this.opts.baseKneeBend) * (m.stage >= STAGE_SINKING ? w2 : 0.5 * w2));
     if (want === this.kneeCmd) return;
     bal.setParams({ kneeBend: want } as never);

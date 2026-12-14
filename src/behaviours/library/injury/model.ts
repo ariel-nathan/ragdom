@@ -194,7 +194,7 @@ export type InjuryEvent =
   /** From the director: a leg that cannot bear weight (capability < legGoneCap) while standing. phase 'stagger' (the
    *  director waits `delay` s, the balance keeps the body up on the other leg), 'descent' (startDescent), 'cancelled'
    *  (the leg came back, the body went down another way, or the stagger was cut by balanceLost: startFall). */
-  | { type: 'legGone'; time: number; limb: 'legL' | 'legR'; phase: 'stagger' | 'descent' | 'cancelled'; delay: number };
+  | { type: 'legGone'; time: number; limb: 'legL' | 'legR'; phase: 'stagger' | 'lift' | 'descent' | 'cancelled'; delay: number };
 
 export const LIMB_NAMES = ['armL', 'armR', 'legL', 'legR'] as const;
 
@@ -342,7 +342,7 @@ export class InjuryModel {
       let r = w.bleedRate0;
       if (w.arterial === null) {
         const tau = KIND_SPECS[w.kind].penetrating ? z.clotTau : Math.min(z.clotTau, c.bluntClotTau);
-        if (Number.isFinite(tau)) r *= Math.exp(-age / tau);
+        if (tau - tau === 0) r *= Math.exp(-age / tau); // finite (Number.isFinite's call boxed tau every step)
       }
       if (w.pressure) r *= 1 - (w.pressureHands >= 2 ? c.pressureFactor2 : c.pressureFactor);
       if (w.bandaged) r *= 1 - c.bandageFactor;
@@ -366,7 +366,7 @@ export class InjuryModel {
     this.pain = this.painFloorLevel + (this.pain - this.painFloorLevel) * Math.exp(-dt / c.painTau);
     if (this.knockoutLeft > 0) this.knockoutLeft = Math.max(0, this.knockoutLeft - dt);
     else this.stun *= Math.exp(-dt / c.stunTau);
-    if (this.bloodLoss >= c.deathLoss) this.kill('bloodLoss', -1);
+    if (this.bloodLost / c.bloodVolume >= c.deathLoss) this.kill('bloodLoss', -1); // (bloodLoss written out: the getter's double was boxed)
     this.refresh();
   }
 
@@ -455,7 +455,8 @@ export class InjuryModel {
 
   /** Events since the last call (the array is reused: copy what you keep). */
   drain(out: InjuryEvent[]): void {
-    for (const e of this.pending) out.push(e);
+    const P = this.pending;
+    for (let i = 0; i < P.length; i++) out.push(P[i]!);
     this.pending.length = 0;
   }
 
@@ -527,15 +528,17 @@ export class InjuryModel {
   }
 
   private derive(): void {
-    const c = this.config, loss = this.bloodLoss;
+    const c = this.config, loss = this.bloodLost / c.bloodVolume;
     const hypo = 1 - clamp01((loss - c.hypoFull) / (c.hypoZero - c.hypoFull));
-    this.consciousness = this.dead ? 0 : clamp01(hypo * (1 - this.stun));
-    const weak = smooth(c.weakLoss * 0.5, c.downedLoss, loss);
-    this.strength = this.dead ? 0 : clamp01(Math.sqrt(this.consciousness) * (1 - 0.6 * weak) * (1 - 0.25 * this.pain));
+    const consc = this.dead ? 0 : clamp01(hypo * (1 - this.stun));
+    // smooth(weakLoss / 2, downedLoss, loss) written out: the call's double result was boxed every step
+    const wa = c.weakLoss * 0.5, wt = clamp01((loss - wa) / (c.downedLoss - wa)), weak = wt * wt * (3 - 2 * wt);
+    this.consciousness = consc;
+    this.strength = this.dead ? 0 : clamp01(Math.sqrt(consc) * (1 - 0.6 * weak) * (1 - 0.25 * this.pain));
   }
 
   private targetStage(): number {
-    const c = this.config, loss = this.bloodLoss;
+    const c = this.config, loss = this.bloodLost / c.bloodVolume;
     if (this.dead) return STAGE_DEAD;
     if (this.consciousness <= c.unconsciousAt) return STAGE_UNCONSCIOUS;
     if (loss >= c.downedLoss) return STAGE_DOWNED;

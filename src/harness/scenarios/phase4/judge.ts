@@ -413,6 +413,8 @@ function legGoneChecks(rec: Recording, spec: Phase4Spec): Check[] {
   const stagger = lg.find((e) => e.data?.phase === 'stagger');
   const descent = lg.find((e) => e.data?.phase === 'descent');
   const cancelled = lg.find((e) => e.data?.phase === 'cancelled');
+  // the dead foot lifted once the hit's transient passed (InjuryDirector legGoneLift): the descent follows the lift's hold
+  const lift = lg.find((e) => e.data?.phase === 'lift');
   const lost = rec.events.find((e) => e.type === 'balanceLost' && e.step >= H);
   out.push(expectAtMost('leg gone: stagger starts within 0.05 s of the hit', stagger ? (stagger.step - H) * FIXED_DT : 1e9, 0.05, 's'));
   out.push(expectEqual('leg gone: on the struck leg', stagger?.data?.limb === leg ? 1 : 0, 1, ''));
@@ -422,7 +424,16 @@ function legGoneChecks(rec: Recording, spec: Phase4Spec): Check[] {
   out.push(info('leg gone: balance lost before the descent (startFall instead)', lost && (!descent || lost.step < descent.step) ? 1 : 0));
   out.push(expectTrue('leg gone: controlled descent (not cut short by balanceLost)', !!descent && !cancelled));
   if (stagger && descent) {
-    out.push(expectAtMost('leg gone: descent after the delay (error)', Math.abs((descent.step - stagger.step) * FIXED_DT - delay), LEG_GONE.tol, 's'));
+    const due = lift ? (lift.step - stagger.step) * FIXED_DT + Number(lift.data?.delay ?? Number.NaN) : delay;
+    if (spec.label === 'lift') {
+      out.push(expectTrue('leg gone: the dead foot is lifted (light hit)', !!lift));
+      // foot up: the dead foot's load share under liftLoadMax, from the lift to the descent
+      const ld = track(rec, leg === 'legL' ? 'loadL' : 'loadR');
+      let up = 0;
+      if (lift) for (let i = lift.step; i < descent.step; i++) if (ld[i]! < LEG_GONE.liftLoadMax) up++;
+      out.push(expectAtLeast('leg gone: dead foot off the ground while lifted', up * FIXED_DT, LEG_GONE.liftUpMin, 's'));
+    } else out.push(info('leg gone: dead foot lifted', lift ? 1 : 0));
+    out.push(expectAtMost('leg gone: descent after the delay (error)', Math.abs((descent.step - stagger.step) * FIXED_DT - due), LEG_GONE.tol, 's'));
     const fs = rec.events.find((e) => e.type === 'fallStart' && e.step >= descent.step - 1);
     out.push(expectTrue('leg gone: the fall layer starts with the descent (fallStart)', !!fs && fs.step - descent.step <= 2));
     // weight on the good leg over the second half of the stagger

@@ -113,7 +113,9 @@ export function createInjuryConditionDef(state: InjuryBodyState) {
       const arms = [armJoints(rig, 'l'), armJoints(rig, 'r')] as const;
       const armSlots = [slotsOf(rig, 'l', true), slotsOf(rig, 'r', true)] as const;
       const legSlots = [slotsOf(rig, 'l', false), slotsOf(rig, 'r', false)] as const;
-      let legGate = 0; // S_LEG_LOOSE, eased (LEG_GATE_TAU) so an ankle does not snap from loose to held when a fall starts
+      // S_LEG_LOOSE, eased (LEG_GATE_TAU) so an ankle does not snap from loose to held when a fall starts. In a typed array:
+      // a double in a mutated closure variable is boxed on every write
+      const gate = new Float64Array(1);
       const LO = state.loose;
       const spine = Int32Array.from(['lumbar', 'thoracic'].map((n) => rig.jointIndex(n)).filter((j) => j >= 0));
       const neck = Int32Array.from(['neck', 'head'].map((n) => rig.jointIndex(n)).filter((j) => j >= 0));
@@ -127,7 +129,8 @@ export function createInjuryConditionDef(state: InjuryBodyState) {
           S[S_NECK] = S[S_NECK]! * Math.exp(-dt / params.neckTau);
           const g = 0.3 + 0.7 * S[S_STRENGTH]!;
           const gt = S[S_LEG_LOOSE]!;
-          legGate = gt + (legGate - gt) * Math.exp(-dt / LEG_GATE_TAU);
+          const legGate = gt + (gate[0]! - gt) * Math.exp(-dt / LEG_GATE_TAU);
+          gate[0] = legGate;
           for (let k = 0; k < 2; k++) {
             const cap = L[2 + k]!, b = S[S_BUCKLE_L + k]!;
             const ts = (0.35 + 0.65 * cap) * (1 - params.buckleDepth * b) * g;
