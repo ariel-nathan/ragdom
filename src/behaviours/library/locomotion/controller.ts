@@ -972,6 +972,15 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
       v.heading = ctx.sensors.heading;
       vCmd[0] = vel[0]!; vCmd[1] = vel[2]!;
       v.phase = PHASE_DOUBLE; v.t = 0; v.dsDur = 0.3; v.firstStep = true;
+      if (params.warmStart > 0.5) {
+        // hand-over down from the tracked gait: already walking, a foot has just landed
+        gaitAt(GAIT_WALK, Math.sqrt(vel[0]! * vel[0]! + vel[2]! * vel[2]!), gp);
+        v.dsDur = Math.max(0.06, gp.doubleSupport); v.firstStep = false;
+        const fx = Math.sin(v.heading), fz = Math.cos(v.heading);
+        const dl = (planted[0]! - planted[3]!) * fx + (planted[2]! - planted[5]!) * fz;
+        v.sw = params.firstFoot >= 0 ? (params.firstFoot > 0.5 ? 1 : 0) : dl < 0 ? 0 : 1;
+        v.lastTd = ctx.time; v.steps = 1;
+      }
       v.started = true;
     },
     update(ctx): BehaviourStatus {

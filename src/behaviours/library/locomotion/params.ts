@@ -93,6 +93,10 @@ export const LOCOMOTION_PARAMS = {
     default: -1, min: -1, max: 1, step: 1,
     doc: 'First swing foot at gait initiation: -1 auto (the trailing foot along the travel direction, else the left), 0 left, 1 right.',
   },
+  warmStart: {
+    default: 0, min: 0, max: 1, step: 1,
+    doc: '1: start on an already walking body (the hand-over down from the tracked gait): no gait initiation, the double support of the current speed, the foot given by firstFoot (else the trailing one) swings first. 0: start from standing.',
+  },
   recoverHandOver: {
     default: 1, min: 0, max: 1, step: 1,
     doc: '1: emit recover (the director hands over to bodyBalanceB) when the capture point is out of reach; 0: never (pure walking, for judging the gait alone).',
