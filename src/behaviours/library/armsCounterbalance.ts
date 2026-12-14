@@ -39,6 +39,27 @@
  * 40·2π·1.4 ≈ 350°/s at the shoulder.
  * Events: 'engaged' {danger} when danger rises above 0.25, 'released' when it
  * drops below 0.05 again.
+ *
+ * style 'natural' (off by default; 'classic' is everything above, unchanged):
+ *  - Relaxed hang at all times: every arm joint gets tone `relaxTone` (0.2; clavicle ×1.5)
+ *    and damping ratio `relaxDamping` with toneWeight 1, the pose stays the layers' below
+ *    (the balance behaviour's hang); gravity and the trunk's motion swing the arms, so they
+ *    lag the trunk and settle. (bodyBalanceB holds them at tone 0.45: a 3.7 Hz shoulder that
+ *    moved 1–2° under a 30–75 N·s push; tone 0 costs balance and breaks wrist limits in falls.)
+ *  - Danger from trunk angular speed and tilt only (the stability margin saturates as soon
+ *    as a foot lifts for a step), with a `deadband` (0.3): 30–60 N·s pushes stay passive,
+ *    75 N·s sideways gets a fast abduction (≈50° on the side away from the fall within 0.4 s).
+ *    Direction from the horizontal COM velocity in the chest frame (sensors.fallDirection
+ *    follows the support polygon and swings round when a foot lifts). Shapes as classic, all
+ *    additive on the hang; no forward base flexion (raising the arms during a forward topple
+ *    lifted the rear foot). Tone rises to `naturalTone`.
+ *  - Falling (trunk tilt 0.5 → 0.9 rad, 0.3 → 0.6 for a forward fall): the reaction returns to
+ *    the hang and the arms go to tone 1 (what they get once the balance layer lets go).
+ *  - Contralateral swing: shoulder flexion `stepSwing` deg per m/s of a swinging foot's forward
+ *    speed relative to the COM on the opposite arm, −0.5× on the same side.
+ *  - Idle sway: seeded smooth noise (~0.2 Hz, `sway` deg) on shoulder / elbow targets.
+ * Layers above (armReach, flinch, bracing) override pose and tone with their own weights,
+ * so the layer yields cleanly.
  */
 import type { RigInfo } from '../../rig/types.js';
 import type { BehaviourContext } from '../types.js';
