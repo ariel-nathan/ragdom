@@ -28,6 +28,9 @@ import type { GetUpPose } from './classify.js';
 import { CONTACT_FOOT_L, CONTACT_FOOT_R, CONTACT_HAND_L, CONTACT_HAND_R, CONTACT_KNEE_L, CONTACT_KNEE_R, CONTACT_NAMES, KeyframeClip, type BakedFrames, type ContactName, type GetUpStageMark } from './clip.js';
 import { bodyCom, partLowestY, partShapes } from './geom.js';
 
+/** Debug printing (GU_DEBUG=1 under node). Guarded: there is no `process` in a browser. */
+const GU_DEBUG = typeof process !== 'undefined' && !!process.env?.GU_DEBUG;
+
 export type Dofs = readonly [number, number?, number?];
 export type PoseSpec = Readonly<Record<string, Dofs>>;
 /** [x, z] or [x, z, yawDeg] or [x, z, yawDeg, heelLiftDeg] (then x, z = the sole's front edge), or 'hold'. */
@@ -365,7 +368,7 @@ export function buildClip(rig: RigInfo, spec: ClipSpec): BuiltClip {
         hx = prev.eff[3 * a]!; hz = prev.eff[3 * a + 2]!; hy = prev.eff[3 * a + 1]!;
       } else { hx = tg[0]; hz = tg[1]; }
       const err = B.solveHand(a, pose, pos, rot, hx, hz, 40, hy);
-      if (process.env.GU_DEBUG) console.log(`  key ${ki} hand ${a} target (${hx.toFixed(2)}, ${hz.toFixed(2)}) err ${err.toFixed(3)} pen ${B.arms[a]!.out[1]!.toFixed(3)} pelvis (${pos[0]!.toFixed(2)}, ${pos[1]!.toFixed(2)}, ${pos[2]!.toFixed(2)})`);
+      if (GU_DEBUG) console.log(`  key ${ki} hand ${a} target (${hx.toFixed(2)}, ${hz.toFixed(2)}) err ${err.toFixed(3)} pen ${B.arms[a]!.out[1]!.toFixed(3)} pelvis (${pos[0]!.toFixed(2)}, ${pos[1]!.toFixed(2)}, ${pos[2]!.toFixed(2)})`);
       stats.maxIkError = Math.max(stats.maxIkError, err);
       B.fk(pose, pos, rot);
       const o = PS * B.handP[a]!;
@@ -492,12 +495,12 @@ export function buildClip(rig: RigInfo, spec: ClipSpec): BuiltClip {
       for (let a = 0; a < 2; a++) {
         if ((ks.ikMask & (4 << a)) !== 0 && flags.includes(a === 0 ? 'footL' : 'footR')) {
           const short = B.solveFoot(a, pose, pos, rot, ks.eff, 6 + 3 * a, ks.footQ, 4 * a);
-          if (process.env.GU_DEBUG && short > 0.02) console.log(`  bake f${f} seg ${seg} foot ${a} short ${short.toFixed(3)}`);
+          if (GU_DEBUG && short > 0.02) console.log(`  bake f${f} seg ${seg} foot ${a} short ${short.toFixed(3)}`);
           if (short > 0.005) stats.maxIkError = Math.max(stats.maxIkError, short);
         }
         if ((ks.ikMask & (1 << a)) !== 0 && flags.includes(a === 0 ? 'handL' : 'handR')) {
           const err = B.solveHand(a, pose, pos, rot, ks.eff[3 * a]!, ks.eff[3 * a + 2]!, 30, ks.eff[3 * a + 1]!);
-          if (process.env.GU_DEBUG && err > 0.02) console.log(`  bake f${f} seg ${seg} hand ${a} err ${err.toFixed(3)} pen ${B.arms[a]!.out[1]!.toFixed(3)}`);
+          if (GU_DEBUG && err > 0.02) console.log(`  bake f${f} seg ${seg} hand ${a} err ${err.toFixed(3)} pen ${B.arms[a]!.out[1]!.toFixed(3)}`);
           stats.maxIkError = Math.max(stats.maxIkError, err);
         }
       }
@@ -534,7 +537,7 @@ export function buildClip(rig: RigInfo, spec: ClipSpec): BuiltClip {
     }
     const low = B.lowest(() => false);
     if (low < -0.001) {
-      if (process.env.GU_DEBUG && low < -0.02) {
+      if (GU_DEBUG && low < -0.02) {
         let lp = 0, ly = Infinity;
         for (let p2 = 0; p2 < P; p2++) { const y = partLowestY(rig, B.st, PS, p2); if (y < ly) { ly = y; lp = p2; } }
         console.log(`  bake f${f} seg ${seg} raise ${(-low).toFixed(3)} by ${rig.partNames[lp]}`);
