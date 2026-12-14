@@ -25,8 +25,8 @@ import { defaultHumanoid, spineSplitOf } from '../../../src/rig/variants.js';
 // seated on locked straight arms). Which run does that depends on the body: today's 19-part rig and the four-segment
 // spine variant (SINEW_SPINE=4) end those runs differently, so each body has its own case. The checks are the same.
 const SPLIT = spineSplitOf(defaultHumanoid()) !== undefined;
-const EASE_CASE = SPLIT ? { name: 'p3-push150-315@protective', seed: 6 } : { name: 'p3-push100-315@protective', seed: 6 };
-const PROP_CASE = SPLIT ? { name: 'p3-ledge-backward@protective', seed: 3 } : { name: 'p3-slope-up-backward@protective', seed: 2 };
+const EASE_CASE = SPLIT ? { name: 'p3-push100-315@protective', seed: 2 } : { name: 'p3-push100-315@protective', seed: 6 };
+const PROP_CASE = SPLIT ? { name: 'p3-ledge-backward@protective', seed: 1 } : { name: 'p3-slope-up-backward@protective', seed: 2 };
 
 describe('bodyFall entry points (real world)', () => {
   it('a second startFall on a falling character returns the running layer and only updates live params', async () => {
@@ -182,7 +182,7 @@ describe('bodyFall entry points (real world)', () => {
   }, 120_000);
 
   it('rest ease: a fall that ends with joints at their limits eases them off (restEase default) and the body still comes to rest', async () => {
-    // phase 3 push100-315 seed 6 (spine4: push150-315 seed 6): without the ease the right elbow and both wrists end at
+    // phase 3 push100-315 seed 6 (spine4: seed 2): without the ease the right elbow and both wrists end at
     // their limits (strain probe)
     const base = PHASE3_SCENARIOS.find((s) => s.name === EASE_CASE.name) as AfterStepScenario;
     const atLimit = async (fall: string): Promise<{ joints: string[]; endSpeed: number; restPhase: boolean }> => {
@@ -214,7 +214,7 @@ describe('bodyFall entry points (real world)', () => {
   }, 120_000);
 
   it('rest unload: a body left seated and propped on locked straight arms lets the prop go and lies down, at rest in time', async () => {
-    // phase 3 slope-up-backward seed 2 (spine4: slope-across-side seed 1): without restUnload it ends seated, both elbows
+    // phase 3 slope-up-backward seed 2 (spine4: ledge-backward seed 1): without restUnload it ends seated, both elbows
     // straight carrying ~80-100 N each
     const base = PHASE3_SCENARIOS.find((s) => s.name === PROP_CASE.name) as AfterStepScenario;
     const run = async (fall: string): Promise<{ load: number; elbowMin: number; chestY: number; endSpeed: number; unloads: number }> => {
