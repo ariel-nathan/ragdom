@@ -113,6 +113,7 @@ describe('InjuryDirector (real world)', () => {
 
   it('a shattered shin (damage 1): stagger on the other leg for the seeded delay, then a controlled descent', async () => {
     const { world, c } = await standing(5);
+    // defaults: legGoneLift on, but a 15 N·s hit is above legGoneLiftMaxImpulse, so no lift (stagger, then descent)
     const d = new InjuryDirector(c);
     for (let k = 0; k < 60; k++) { world.step(); d.update(); }
     d.applyHit({ part: 'shin_r', direction: [0, 0, -1], impulse: 15, kind: 'bullet', damage: 1 });
@@ -140,7 +141,7 @@ describe('InjuryDirector (real world)', () => {
     // poke the foot 20 steps after the hit (legGone's stagger, still standing): largest ankle / knee excursion in 20 steps
     const poke = async (part: 'shin_r' | 'thigh_r', looseLegs: boolean): Promise<[number, number]> => {
       const { world, c } = await standing(1);
-      const d = new InjuryDirector(c, { looseLegs });
+      const d = new InjuryDirector(c, { looseLegs, legGoneLift: false });
       const P = (n: string): number => c.rig.partNames.indexOf(n);
       const thigh = P('thigh_r'), shin = P('shin_r'), foot = P('foot_r'), st = c.sensors.states;
       for (let k = 0; k < 60; k++) { world.step(); d.update(); }
@@ -161,5 +162,35 @@ describe('InjuryDirector (real world)', () => {
     expect(kLoose, `knee ${kHeld} -> ${kLoose} rad`).toBeGreaterThan(5 * kHeld);
     const [aT0, kT0] = await poke('thigh_r', false), [aT1, kT1] = await poke('thigh_r', true);
     expect([aT1, kT1]).toEqual([aT0, kT0]); // muscle damage: no structural loss, nothing loose
+  }, 60_000);
+  it('legGone with the lift: stands on the good leg with the broken shin foot up and dangling, then descends', async () => {
+    const S = 13;
+    const rel = (st: Float32Array, a: number, b: number): number => {
+      const oa = a * S + 3, ob = b * S + 3;
+      const dot = Math.abs(st[oa]! * st[ob]! + st[oa + 1]! * st[ob + 1]! + st[oa + 2]! * st[ob + 2]! + st[oa + 3]! * st[ob + 3]!);
+      return 2 * Math.acos(Math.min(1, dot));
+    };
+    const { world, c } = await standing(1);
+    const d = new InjuryDirector(c, { legGoneLift: true });
+    const shin = c.rig.partNames.indexOf('shin_r'), foot = c.rig.partNames.indexOf('foot_r'), st = c.sensors.states;
+    for (let k = 0; k < 60; k++) { world.step(); d.update(); }
+    const a0 = rel(st, shin, foot);
+    d.applyHit({ part: 'shin_r', direction: [0, 0, -1], impulse: 3, kind: 'bullet', damage: 0.7, damageType: 'bone' });
+    const phases: string[] = [];
+    let air = 0, clr = 0, dangle = 0, k = 0;
+    for (; k < 240 && !d.fall; k++) {
+      world.step(); d.update();
+      for (const e of d.events) if (e.type === 'legGone') phases.push(e.phase);
+      for (const e of c.behaviours.events) expect(e.type === 'balanceLost' ? (e.data as { reason?: string }).reason : '').not.toBe('singleSupport');
+      const f = c.sensors.footR;
+      if (!f.contact && phases.length === 2) { air++; clr = Math.max(clr, f.clearance); dangle = Math.max(dangle, rel(st, shin, foot) - a0); }
+    }
+    // the lift comes once the hit's transient has passed (a 3 N·s hit: ~0.1 s), between the stagger and the descent
+    expect(phases).toEqual(['stagger', 'lift', 'descent']);
+    expect(d.fall).not.toBeNull();
+    expect(air / 60, 'seconds with the foot up').toBeGreaterThan(0.4);
+    expect(clr).toBeGreaterThan(0.04);
+    expect(dangle * 180 / Math.PI, 'ankle drop while up (deg)').toBeGreaterThan(10);
+    d.dispose(); world.dispose();
   }, 60_000);
 });

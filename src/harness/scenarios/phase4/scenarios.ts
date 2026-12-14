@@ -231,14 +231,14 @@ export function makePhase4(spec: Phase4Spec): AfterStepScenario {
         if (side) {
           handContactPoint(rig, side, st, 0, HP);
           ctx.track('handWound', Math.hypot(HP[0]! - HW[0]!, HP[1]! - HW[1]!, HP[2]! - HW[2]!));
-        } else if (dir.heldHand === 'both') {
+        } else if (dir.heldHand === 'both' && !dir.heldStacked) {
           // two hands side by side (armReach 'both': 7 cm each side of the wound): their midpoint covers it
           handContactPoint(rig, 'left', st, 0, HP);
           const lx = HP[0]!, ly = HP[1]!, lz = HP[2]!;
           handContactPoint(rig, 'right', st, 0, HP);
           ctx.track('handWound', Math.hypot(0.5 * (lx + HP[0]!) - HW[0]!, 0.5 * (ly + HP[1]!) - HW[1]!, 0.5 * (lz + HP[2]!) - HW[2]!));
         } else {
-          // 'auto': the nearer hand
+          // 'auto', or two hands stacked (the bottom one is on the wound): the nearer hand
           handContactPoint(rig, 'left', st, 0, HP);
           const a = Math.hypot(HP[0]! - HW[0]!, HP[1]! - HW[1]!, HP[2]! - HW[2]!);
           handContactPoint(rig, 'right', st, 0, HP);
@@ -408,6 +408,12 @@ export function buildPhase4Specs(): Phase4Spec[] {
       description: `${LEG_GONE.impulse} N·s bullet on the ${side === 'l' ? 'left' : 'right'} shin, damage ${LEG_GONE.damage} (leg capability 0): staggers on the other leg ${LEG_GONE.delayMin}–${LEG_GONE.delayMax} s (seeded), then a controlled descent.`,
       duration: HIT_TIME + LEG_GONE.after,
       hits: [{ t: HIT_TIME, part: `shin_${side}`, from: 'front', impulse: LEG_GONE.impulse, kind: 'bullet', damage: LEG_GONE.damage, zone: 'shin' }],
+    });
+    out.push({
+      name: `p4-leggone-lift-shin-${side}`, kind: 'legGone', label: 'lift',
+      description: `${LEG_GONE.liftImpulse} N·s bullet on the ${side === 'l' ? 'left' : 'right'} shin, damage ${LEG_GONE.damage} (leg capability 0, a light hit): the dead foot is lifted once the hit's transient has passed, the body stands on the good leg, then sets it down and descends.`,
+      duration: HIT_TIME + LEG_GONE.after,
+      hits: [{ t: HIT_TIME, part: `shin_${side}`, from: 'front', impulse: LEG_GONE.liftImpulse, kind: 'bullet', damage: LEG_GONE.damage, zone: 'shin' }],
     });
   }
   out.push({

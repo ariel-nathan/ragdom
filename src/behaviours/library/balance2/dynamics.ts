@@ -78,10 +78,13 @@ export function createBodyKinematics(rig: RigInfo): BodyKinematics {
       com[0] = subCom[0]!; com[1] = subCom[1]!; com[2] = subCom[2]!;
       for (let j = 0; j < J; j++) {
         const c = rig.jointChild[j]!, o = c * S;
-        rotate(st[o + 3]!, st[o + 4]!, st[o + 5]!, st[o + 6]!, anchorLocal[3 * j]!, anchorLocal[3 * j + 1]!, anchorLocal[3 * j + 2]!, jointPos, 3 * j);
-        jointPos[3 * j] = jointPos[3 * j]! + st[o]!;
-        jointPos[3 * j + 1] = jointPos[3 * j + 1]! + st[o + 1]!;
-        jointPos[3 * j + 2] = jointPos[3 * j + 2]! + st[o + 2]!;
+        // (rotate() written out: nine doubles passed to a call V8 does not inline are boxed, ~J x 7 heap numbers per update)
+        const x = st[o + 3]!, y = st[o + 4]!, z = st[o + 5]!, w = st[o + 6]!;
+        const vx = anchorLocal[3 * j]!, vy = anchorLocal[3 * j + 1]!, vz = anchorLocal[3 * j + 2]!;
+        const tx = 2 * (y * vz - z * vy), ty = 2 * (z * vx - x * vz), tz = 2 * (x * vy - y * vx);
+        jointPos[3 * j] = vx + w * tx + (y * tz - z * ty) + st[o]!;
+        jointPos[3 * j + 1] = vy + w * ty + (z * tx - x * tz) + st[o + 1]!;
+        jointPos[3 * j + 2] = vz + w * tz + (x * ty - y * tx) + st[o + 2]!;
       }
     },
   };
@@ -110,12 +113,15 @@ export interface JointTorques {
   addGravity(kin: BodyKinematics, j: number, scale: number): void;
   /**
    * Hot-path forms (allocation-free: V8 boxes doubles passed to calls it does not inline):
-   * `arg` = [px, py, pz, fx, fy, fz] for addForceArg; `gravityScale` for addGravityS.
+   * `arg` = [px, py, pz, fx, fy, fz] for addForceArg; `gravityScale` for addGravityS; `gScale[0]` for addGravityA (the scale in an
+   * array: a double stored in an object field can be boxed on every store).
    */
   readonly arg: Float64Array;
   gravityScale: number;
+  readonly gScale: Float64Array;
   addForceArg(kin: BodyKinematics, chain: Int32Array, sign: number): void;
   addGravityS(kin: BodyKinematics, j: number): void;
+  addGravityA(kin: BodyKinematics, j: number): void;
   /**
    * Clamp each joint's torque norm to `limit[j]`, pair the torques (+τ child, −τ parent),
    * sum per part and write one `addTorque` per part with a non-negligible torque.
@@ -130,8 +136,9 @@ export function createJointTorques(rig: RigInfo): JointTorques {
   const part = new Float64Array(P * 3);
   const vec: [number, number, number] = [0, 0, 0];
   const arg = new Float64Array(6);
+  const gScale = Float64Array.of(0.5);
   const t: JointTorques = {
-    joint, part, lastClamp: 1, arg, gravityScale: 0.5,
+    joint, part, lastClamp: 1, arg, gravityScale: 0.5, gScale,
     clear() { joint.fill(0); },
     add(j, x, y, z) {
       joint[3 * j] = joint[3 * j]! + x; joint[3 * j + 1] = joint[3 * j + 1]! + y; joint[3 * j + 2] = joint[3 * j + 2]! + z;
@@ -160,6 +167,13 @@ export function createJointTorques(rig: RigInfo): JointTorques {
       const f = kin.subMass[c]! * GRAVITY * t.gravityScale;
       const rx = kin.subCom[3 * c]! - kin.jointPos[3 * j]!, rz = kin.subCom[3 * c + 2]! - kin.jointPos[3 * j + 2]!;
       // r × (0, f, 0) = (−rz f, 0, rx f)
+      joint[3 * j] = joint[3 * j]! - rz * f;
+      joint[3 * j + 2] = joint[3 * j + 2]! + rx * f;
+    },
+    addGravityA(kin, j) {
+      const c = rig.jointChild[j]!;
+      const f = kin.subMass[c]! * GRAVITY * gScale[0]!;
+      const rx = kin.subCom[3 * c]! - kin.jointPos[3 * j]!, rz = kin.subCom[3 * c + 2]! - kin.jointPos[3 * j + 2]!;
       joint[3 * j] = joint[3 * j]! - rz * f;
       joint[3 * j + 2] = joint[3 * j + 2]! + rx * f;
     },

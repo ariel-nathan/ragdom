@@ -148,6 +148,9 @@ export const LEG_GONE = {
   goodLoadMin: 0.7,
   /** Pelvis height at the end: down (m). */
   downPelvisMax: 0.45,
+  /** The light-hit variant (label 'lift'): the director lifts the dead foot (legGoneLift, up to 5 N·s). Its foot carries no
+   *  load (share under liftLoadMax) for at least liftUpMin s while lifted. */
+  liftImpulse: 4, liftLoadMax: 0.02, liftUpMin: 0.3,
 } as const;
 /** Femoral bleed while walking (the director drives the CharacterController): slows, stops, sinks, descends. */
 export const WALK_BLEED = {

@@ -36,6 +36,10 @@ export const S_GUARD_F = 7, S_GUARD_L = 8, S_ARM_IN_L = 9, S_ARM_IN_R = 10;
 /** Leg looseness gate (0..1, written by the director): 1 while standing, 0 once a fall owns the body (bodyFall then holds
  *  each leg joint through its per-joint capability; a loose joint here would take that hold away, scales multiply). */
 export const S_LEG_LOOSE = 11;
+/** Leg lifted in the single-support stance (legGone with bodyBalanceB liftLeg), per leg (L, R): 1 lifted. */
+export const S_LIFT_L = 12, S_LIFT_R = 13;
+/** Share (0..1) of an ankle's structural looseness once its lifted foot is off the ground. */
+export const S_LIFT_LOOSE = 14;
 
 export class InjuryBodyState {
   /** Capability per limb (LIMB_*): 0..1. */
@@ -45,7 +49,9 @@ export class InjuryBodyState {
    *  joint only while standing (S_LEG_LOOSE). */
   readonly loose = new Float64Array(12);
   /** Scalars, see S_*. Transients (neck, trunk, buckles) decay inside the condition layer. */
-  readonly S = new Float64Array(12);
+  readonly S = new Float64Array(15);
+  /** Capability per joint slot (JOINT_SLOTS), 0..1. */
+  readonly joint = new Float64Array(12).fill(1);
   readonly slots = new Float64Array(SLOTS * SLOT_K);
   /** Next slot to overwrite when all are busy (oldest). */
   next = 0;
@@ -64,7 +70,7 @@ export class InjuryBodyState {
     s[o + 7] = moment[0]!; s[o + 8] = moment[1]!; s[o + 9] = moment[2]!;
   }
   reset(): void {
-    this.limb.fill(1); this.loose.fill(0); this.S.fill(0); this.S[S_STRENGTH] = 1; this.S[S_CONSC] = 1;
+    this.limb.fill(1); this.joint.fill(1); this.loose.fill(0); this.S.fill(0); this.S[S_STRENGTH] = 1; this.S[S_CONSC] = 1;
     for (let i = 0; i < SLOTS; i++) this.slots[i * SLOT_K] = -1;
   }
 }
@@ -107,7 +113,9 @@ export function createInjuryConditionDef(state: InjuryBodyState) {
       const arms = [armJoints(rig, 'l'), armJoints(rig, 'r')] as const;
       const armSlots = [slotsOf(rig, 'l', true), slotsOf(rig, 'r', true)] as const;
       const legSlots = [slotsOf(rig, 'l', false), slotsOf(rig, 'r', false)] as const;
-      let legGate = 0; // S_LEG_LOOSE, eased (LEG_GATE_TAU) so an ankle does not snap from loose to held when a fall starts
+      // S_LEG_LOOSE, eased (LEG_GATE_TAU) so an ankle does not snap from loose to held when a fall starts. In a typed array:
+      // a double in a mutated closure variable is boxed on every write
+      const gate = new Float64Array(1);
       const LO = state.loose;
       const spine = Int32Array.from(['lumbar', 'thoracic'].map((n) => rig.jointIndex(n)).filter((j) => j >= 0));
       const neck = Int32Array.from(['neck', 'head'].map((n) => rig.jointIndex(n)).filter((j) => j >= 0));
@@ -121,7 +129,8 @@ export function createInjuryConditionDef(state: InjuryBodyState) {
           S[S_NECK] = S[S_NECK]! * Math.exp(-dt / params.neckTau);
           const g = 0.3 + 0.7 * S[S_STRENGTH]!;
           const gt = S[S_LEG_LOOSE]!;
-          legGate = gt + (legGate - gt) * Math.exp(-dt / LEG_GATE_TAU);
+          const legGate = gt + (gate[0]! - gt) * Math.exp(-dt / LEG_GATE_TAU);
+          gate[0] = legGate;
           for (let k = 0; k < 2; k++) {
             const cap = L[2 + k]!, b = S[S_BUCKLE_L + k]!;
             const ts = (0.35 + 0.65 * cap) * (1 - params.buckleDepth * b) * g;
@@ -134,8 +143,12 @@ export function createInjuryConditionDef(state: InjuryBodyState) {
             // bodyFall resists motion in an impaired joint with tone, which a zero here would take away (scales multiply);
             // it gets the per-joint capabilities from the director instead.
             const J = legs[k]!, JS = legSlots[k]!, ol = 6 + 3 * k;
+            // lifted leg (single support): the ankle is held while the foot is still down (a loose ankle there lets the
+            // body roll onto that side and the weight shift fails), S_LIFT_LOOSE of its looseness once the foot is up
+            const lifted = S[S_LIFT_L + k]! > 0, fk = k === 0 ? ctx.sensors.footL : ctx.sensors.footR;
+            const liftK = !lifted ? 1 : fk.contact ? 0 : S[S_LIFT_LOOSE]!;
             for (let i = 0; i < J.length; i++) {
-              const j = J[i]!, sl = JS[i]!, lo = sl === 2 ? 1 - legGate * LO[ol + sl]! : 1;
+              const j = J[i]!, sl = JS[i]!, lo = sl === 2 ? 1 - legGate * LO[ol + sl]! * liftK : 1;
               out.torqueScale[j] = ts * lo; out.toneScale[j] = tn * lo;
             }
             const ca = L[k]!;
