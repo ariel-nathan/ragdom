@@ -135,7 +135,8 @@ export interface InjuryDirectorOptions {
   /** legGone stands on the good leg with the dead foot lifted (bodyBalanceB `liftLeg`, when the balance has it) for a
    *  seeded legGoneLiftDelayMin..legGoneLiftDelayMax s (default 1.6..2.2) instead of legGoneDelayMin..Max (after a hit
    *  the foot leaves the ground ≈ 1.0-1.1 s after the command), then sets the foot down and descends over the good leg.
-   *  When single support fails the balance gives up (balanceLost 'singleSupport') and the fall starts there. Default true. */
+   *  When single support fails the balance gives up (balanceLost 'singleSupport') and the fall starts there. Default false:
+   *  a 12-15 N·s hit fails single support before the foot is up (phase 3 woundedDir 59 -> 49/60, p4-leggone 20 -> 0/20). */
   readonly legGoneLift?: boolean;
   readonly legGoneLiftDelayMin?: number;
   readonly legGoneLiftDelayMax?: number;
@@ -266,7 +267,7 @@ export class InjuryDirector {
       reachTimeout: options.reachTimeout ?? 3, reachLostGrace: options.reachLostGrace ?? 1, reachRetry: options.reachRetry ?? 2, timeOrigin: options.timeOrigin ?? 0, twoHands: options.twoHands ?? true, reachVariation: options.reachVariation ?? 0,
       legGone: options.legGone ?? true, woundedBalance: options.woundedBalance ?? true, woundedStaggerFatigue: options.woundedStaggerFatigue ?? 0.15,
       woundedHipsLow: options.woundedHipsLow ?? 0.8, woundedFatigue: options.woundedFatigue ?? 'scaled', healthyStaggerFatigue: options.healthyStaggerFatigue ?? 0,
-      healthyHipsLow: options.healthyHipsLow ?? 0, legGoneCap: options.legGoneCap ?? 0.15, legGoneDelayMin: options.legGoneDelayMin ?? 0.5, legGoneDelayMax: options.legGoneDelayMax ?? 1, legGoneLift: options.legGoneLift ?? true, legGoneLiftDelayMin: options.legGoneLiftDelayMin ?? 1.6, legGoneLiftDelayMax: options.legGoneLiftDelayMax ?? 2.2, legGoneLiftLoose: options.legGoneLiftLoose ?? 1, looseLegs: options.looseLegs ?? true,
+      healthyHipsLow: options.healthyHipsLow ?? 0, legGoneCap: options.legGoneCap ?? 0.15, legGoneDelayMin: options.legGoneDelayMin ?? 0.5, legGoneDelayMax: options.legGoneDelayMax ?? 1, legGoneLift: options.legGoneLift ?? false, legGoneLiftDelayMin: options.legGoneLiftDelayMin ?? 1.6, legGoneLiftDelayMax: options.legGoneLiftDelayMax ?? 2.2, legGoneLiftLoose: options.legGoneLiftLoose ?? 1, looseLegs: options.looseLegs ?? true,
       clutchGain: options.clutchGain ?? 16, clutchMin: options.clutchMin ?? 3, clutchMax: options.clutchMax ?? 20, guard: options.guard ?? true,
       legFavour: options.legFavour ?? true, favourMax: options.favourMax ?? 0.6, favourGain: options.favourGain ?? 1.5,
       collapse: options.collapse ?? (options.limpWhenUnconscious === false ? 'none' : 'falls'),

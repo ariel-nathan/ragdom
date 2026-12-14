@@ -170,7 +170,7 @@ describe('InjuryDirector (real world)', () => {
       return 2 * Math.acos(Math.min(1, dot));
     };
     const { world, c } = await standing(1);
-    const d = new InjuryDirector(c);
+    const d = new InjuryDirector(c, { legGoneLift: true });
     const shin = c.rig.partNames.indexOf('shin_r'), foot = c.rig.partNames.indexOf('foot_r'), st = c.sensors.states;
     for (let k = 0; k < 60; k++) { world.step(); d.update(); }
     const a0 = rel(st, shin, foot);
