@@ -3,3 +3,6 @@ export { AnimatedLocomotion, ANIM_LAYER_ID, type AnimEvent, type AnimMode, type 
 export { createAnimatedGait, type AnimatedGaitOptions, type AnimatedGaitSource } from './animatedGait.js';
 export { AnimPoseSolver, type GroundQuery } from './animPose.js';
 export { ANIM_PARAMS, type AnimParams } from './params.js';
+export { createClipGait, UAL1_NAMES, type ClipGaitNames, type ClipGaitOptions, type ClipGaitSource } from './clipGait.js';
+export { ClipSampler, clipDuration, createClip, createClipFrame, decodeClipPack, encodeClipPack, mirrorClipFrame, type ClipData, type ClipFrame, type ClipPackData } from './clip.js';
+export { UAL1 } from './clips/ual1.js';

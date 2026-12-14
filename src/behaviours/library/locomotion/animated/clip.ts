@@ -29,7 +29,7 @@
  * Allocation-free per sample. Linear interpolation between frames (positions), slerp (rotations).
  */
 import type { RigInfo } from '../../../../rig/types.js';
-import { slerpInto } from '../../../quat.js';
+import { slerp32t, slerp32to64t } from './qtyped.js';
 
 export interface ClipData {
   readonly name: string;
@@ -121,13 +121,15 @@ export class ClipSampler {
   readonly duration: number;
   /** Rig joint index per clip joint (−1: not on this rig, dropped). */
   private readonly map: Int32Array;
-  /** Rig joint index of the mirror partner per clip joint (−1: dropped). */
-  private readonly mmap: Int32Array;
+  /** Mirror pairs of rig joints (j, partner; a centre joint is its own partner), each pair once. */
+  private readonly pairs: Int32Array;
   /** Cumulative root motion per frame (x, z, yaw), and the whole clip's (loop) displacement. */
   private readonly cum: Float64Array;
   private readonly cyc = new Float64Array(3);
   private readonly ta = new Float64Array(4);
   private readonly tb = new Float64Array(4);
+  /** Scratch: [0] interpolation weight, [1] fractional frame (passed in arrays: no boxed double arguments). */
+  private readonly su = new Float64Array(2);
 
   constructor(rig: RigInfo, clip: ClipData) {
     this.rig = rig;
@@ -135,11 +137,14 @@ export class ClipSampler {
     this.duration = clipDuration(clip);
     const J = clip.joints.length;
     this.map = new Int32Array(J);
-    this.mmap = new Int32Array(J);
-    for (let k = 0; k < J; k++) {
-      this.map[k] = rig.jointIndex(clip.joints[k]!);
-      this.mmap[k] = rig.jointIndex(mirrorName(clip.joints[k]!));
+    for (let k = 0; k < J; k++) this.map[k] = rig.jointIndex(clip.joints[k]!);
+    const pairs: number[] = [];
+    for (let j = 0; j < rig.jointCount; j++) {
+      const m = rig.jointIndex(mirrorName(rig.jointNames[j]!));
+      const mm = m < 0 ? j : m;
+      if (mm >= j) pairs.push(j, mm);
     }
+    this.pairs = Int32Array.from(pairs);
     // cumulative root motion, trapezoid between frames, in the heading frame of frame 0
     const F = clip.frames, dt = 1 / clip.fps, n = clip.loop ? F + 1 : F;
     this.cum = new Float64Array(3 * n);
@@ -164,7 +169,9 @@ export class ClipSampler {
     if (this.clip.loop) {
       if (D > 0) { loops = Math.floor(t / D); t -= loops * D; }
     } else if (t < 0) t = 0; else if (t > D) t = D;
-    this.at(t * this.clip.fps, out, mirror);
+    this.su[1] = t * this.clip.fps;
+    this.at(out);
+    if (mirror) this.mirrorFrame(out);
     // root motion: whole loops first (composed in sequence), then the part of the current loop
     let x = 0, z = 0, yaw = 0;
     for (let l = 0; l < loops; l++) {
@@ -181,51 +188,59 @@ export class ClipSampler {
   samplePhase(phase: number, out: ClipFrame, mirror = false): void {
     let p = phase;
     if (this.clip.loop) p -= Math.floor(p); else p = p < 0 ? 0 : p > 1 ? 1 : p;
-    this.at(p * (this.clip.loop ? this.clip.frames : this.clip.frames - 1), out, mirror);
-    if (mirror) { out.root[0] = -out.root[0]!; out.root[2] = -out.root[2]!; }
+    this.su[1] = p * (this.clip.loop ? this.clip.frames : this.clip.frames - 1);
+    this.at(out);
+    if (mirror) { this.mirrorFrame(out); out.root[0] = -out.root[0]!; out.root[2] = -out.root[2]!; }
   }
 
-  /** Fractional frame f (already wrapped / clamped). */
-  private at(f: number, out: ClipFrame, mirror: boolean): void {
-    const c = this.clip, F = c.frames, J = c.joints.length;
+  /** Fractional frame su[1] (already wrapped / clamped). */
+  private at(out: ClipFrame): void {
+    const c = this.clip, F = c.frames, J = c.joints.length, su = this.su, f = su[1]!;
     let i0 = Math.floor(f);
     let u = f - i0;
     if (i0 >= (c.loop ? F : F - 1)) { i0 = c.loop ? F - 1 : F - 1; u = c.loop ? u : 0; }
     if (i0 < 0) { i0 = 0; u = 0; }
     const i1 = c.loop ? (i0 + 1) % F : Math.min(F - 1, i0 + 1);
-    const pose = out.pose, map = mirror ? this.mmap : this.map;
+    su[0] = u;
+    const pose = out.pose, map = this.map;
     for (let k = 0; k < J; k++) {
       const j = map[k]!;
       if (j < 0) continue;
-      slerpInto(pose, 4 * j, c.pose, 4 * (i0 * J + k), c.pose, 4 * (i1 * J + k), u);
-      if (mirror) { pose[4 * j + 1] = 0 - pose[4 * j + 1]!; pose[4 * j + 2] = 0 - pose[4 * j + 2]!; }
+      slerp32t(pose, 4 * j, c.pose, 4 * (i0 * J + k), c.pose, 4 * (i1 * J + k), su);
     }
-    const lerp3 = (src: Float32Array, dst: Float64Array): void => {
-      for (let q = 0; q < 3; q++) dst[q] = src[3 * i0 + q]! + u * (src[3 * i1 + q]! - src[3 * i0 + q]!);
-    };
-    lerp3(c.pelvisPos, out.pelvisPos);
-    lerp3(c.rootVel, out.rootVel);
-    slerpInto(out.pelvisRot, 0, c.pelvisRot, 4 * i0, c.pelvisRot, 4 * i1, u);
+    for (let q = 0; q < 3; q++) {
+      out.pelvisPos[q] = c.pelvisPos[3 * i0 + q]! + u * (c.pelvisPos[3 * i1 + q]! - c.pelvisPos[3 * i0 + q]!);
+      out.rootVel[q] = c.rootVel[3 * i0 + q]! + u * (c.rootVel[3 * i1 + q]! - c.rootVel[3 * i0 + q]!);
+    }
+    slerp32to64t(out.pelvisRot, 0, c.pelvisRot, 4 * i0, c.pelvisRot, 4 * i1, su);
     out.yawRate = c.yawRate[i0]! + u * (c.yawRate[i1]! - c.yawRate[i0]!);
     // contact: the nearer frame's flag
     const ic = u < 0.5 ? i0 : i1;
-    let cl = c.contact[2 * ic]!, cr = c.contact[2 * ic + 1]!;
+    const cl = c.contact[2 * ic]!, cr = c.contact[2 * ic + 1]!;
     // root motion within the clip, in the heading frame of frame 0
     const cum = this.cum, n0 = 3 * i0, n1 = 3 * (c.loop ? i0 + 1 : i1);
     out.root[0] = cum[n0]! + u * (cum[n1]! - cum[n0]!);
     out.root[1] = cum[n0 + 1]! + u * (cum[n1 + 1]! - cum[n0 + 1]!);
     out.root[2] = cum[n0 + 2]! + u * (cum[n1 + 2]! - cum[n0 + 2]!);
-    let ph = c.loop ? f / F : F > 1 ? f / (F - 1) : 0;
-    if (mirror) {
-      out.pelvisPos[0] = 0 - out.pelvisPos[0]!;
-      out.rootVel[0] = 0 - out.rootVel[0]!;
-      out.pelvisRot[1] = 0 - out.pelvisRot[1]!; out.pelvisRot[2] = 0 - out.pelvisRot[2]!;
-      out.yawRate = 0 - out.yawRate;
-      const t = cl; cl = cr; cr = t;
-      if (c.loop) { ph += 0.5; if (ph >= 1) ph -= 1; }
-    }
     out.contact[0] = cl; out.contact[1] = cr;
-    out.phase = ph;
+    out.phase = c.loop ? f / F : F > 1 ? f / (F - 1) : 0;
+  }
+
+  /** Mirror the frame at() wrote (all but the root, which the callers mirror after composing it). */
+  private mirrorFrame(out: ClipFrame): void {
+    const P = this.pairs, pose = out.pose;
+    for (let i = 0; i < P.length; i += 2) {
+      const a = 4 * P[i]!, b = 4 * P[i + 1]!;
+      const ax = pose[a]!, ay = pose[a + 1]!, az = pose[a + 2]!, aw = pose[a + 3]!;
+      pose[a] = pose[b]!; pose[a + 1] = -pose[b + 1]!; pose[a + 2] = -pose[b + 2]!; pose[a + 3] = pose[b + 3]!;
+      pose[b] = ax; pose[b + 1] = -ay; pose[b + 2] = -az; pose[b + 3] = aw;
+    }
+    out.pelvisPos[0] = -out.pelvisPos[0]!;
+    out.rootVel[0] = -out.rootVel[0]!;
+    out.pelvisRot[1] = -out.pelvisRot[1]!; out.pelvisRot[2] = -out.pelvisRot[2]!;
+    out.yawRate = -out.yawRate;
+    const cl = out.contact[0]!; out.contact[0] = out.contact[1]!; out.contact[1] = cl;
+    if (this.clip.loop) { const ph = out.phase + 0.5; out.phase = ph >= 1 ? ph - 1 : ph; }
   }
 }
 
