@@ -47,6 +47,13 @@ export interface RigCache {
   readonly mirror: Int32Array;
   /** Joint definitions, by joint index. */
   readonly defs: readonly JointDef[];
+  /**
+   * Split-spine rigs (rig/variants.ts): per joint, the follower of a leader joint (else -1) and the leader of a follower
+   * joint (else -1). All -1 on today's rig. A pose drives the pair through its leader (the muscles give each joint half of
+   * D_leader · D_follower), so forwardKinematics and clampPoseToLimits read the pair the same way.
+   */
+  readonly splitFollower: Int32Array;
+  readonly splitLeader: Int32Array;
   /** Scratch buffers (single-threaded use only, never held across calls). */
   readonly scratchPose: Float32Array;
   readonly scratchStates: Float64Array;
@@ -138,6 +145,7 @@ export function rigCache(rig: RigInfo): RigCache {
   // over the pair), so the pose helpers clamp, ease and decompose it with today's joint and limits; the follower keeps
   // its own (half) definition. Physics limits (rig.def, rig/limits.ts) are untouched.
   const split = spineSplitOf(rig.def);
+  const splitFollower = new Int32Array(J).fill(-1), splitLeader = new Int32Array(J).fill(-1);
   if (split) {
     legacyRig ??= createRigInfo(HUMANOID);
     const lc = rigCache(legacyRig);
@@ -148,6 +156,8 @@ export function rigCache(rig: RigInfo): RigCache {
       for (let i = 0; i < 4; i++) { cs1[4 * j + i] = lc.cs1[4 * k + i]!; cs2[4 * j + i] = lc.cs2[4 * k + i]!; }
       for (let i = 0; i < 6; i++) lim[6 * j + i] = lc.lim[6 * k + i]!;
       defs[j] = lc.defs[k]!;
+      const f = rig.jointIndex(pr.follower);
+      if (f >= 0) { splitFollower[j] = f; splitLeader[f] = j; }
     }
   }
 
@@ -159,7 +169,7 @@ export function rigCache(rig: RigInfo): RigCache {
   }
 
   const cache: RigCache = {
-    J, P, kind, cone, axis, s1, s2, lim, cs1, cs2, halfN, halfP, anchor, mirror, defs,
+    J, P, kind, cone, axis, s1, s2, lim, cs1, cs2, halfN, halfP, anchor, mirror, defs, splitFollower, splitLeader,
     scratchPose: new Float32Array(J * 4),
     scratchStates: new Float64Array(P * 7),
   };

@@ -44,6 +44,19 @@ function checkJoint(c: RigCache, joint: number): void {
   if (!(joint >= 0 && joint < c.J) || !Number.isInteger(joint)) throw new RangeError(`joint index ${joint} out of range [0, ${c.J})`);
 }
 
+/** Split-spine rig: pose[l] := pose[l] · pose[f], pose[f] := identity (exactly unchanged when pose[f] is identity). */
+function foldFollower(pose: PoseArray, l: number, f: number): void {
+  const a = 4 * l, b = 4 * f;
+  const bx = pose[b]!, by = pose[b + 1]!, bz = pose[b + 2]!, bw = pose[b + 3]!;
+  if (bx === 0 && by === 0 && bz === 0 && bw === 1) return;
+  const ax = pose[a]!, ay = pose[a + 1]!, az = pose[a + 2]!, aw = pose[a + 3]!;
+  pose[a] = aw * bx + ax * bw + ay * bz - az * by;
+  pose[a + 1] = aw * by - ax * bz + ay * bw + az * bx;
+  pose[a + 2] = aw * bz + ax * by - ay * bx + az * bw;
+  pose[a + 3] = aw * bw - ax * bx - ay * by - az * bz;
+  pose[b] = 0; pose[b + 1] = 0; pose[b + 2] = 0; pose[b + 3] = 1;
+}
+
 function checkPose(c: RigCache, pose: PoseArray, what = 'pose'): void {
   if (pose.length !== c.J * 4) throw new RangeError(`${what} has length ${pose.length}, expected ${c.J * 4} (4 per joint)`);
 }
@@ -161,7 +174,8 @@ export function setSwingTwist(
   checkJoint(c, joint);
   if (c.kind[joint] !== KIND_SWING_TWIST) throw new TypeError(`setSwingTwist: ${jointLabel(rig, joint)} is a hinge; use setHingeAngle`);
   composeST(c, joint, Number.isFinite(swing1) ? swing1 : 0, Number.isFinite(swing2) ? swing2 : 0, Number.isFinite(twist) ? twist : 0, pose, 4 * joint);
-  return clampToLimits ? clampSTPhysics(c, joint, pose, 4 * joint) : 0;
+  // (a split-spine leader is clamped as its pair: clampJointInternal)
+  return clampToLimits ? (c.splitFollower[joint]! >= 0 ? clampJointInternal(c, pose, joint) : clampSTPhysics(c, joint, pose, 4 * joint)) : 0;
 }
 
 /** Read a swing-twist joint's angles (rad) into `out` (exact inverse of setSwingTwist for swings < 180°). */
@@ -241,6 +255,9 @@ export function clampPoseToLimits(rig: RigInfo, pose: PoseArray): number {
   const c = rigCache(rig);
   checkPose(c, pose);
   let worst = 0;
+  // split-spine rig: a follower's rotation is folded into its leader (leader := D_l · D_f, follower := identity, the pose
+  // convention; the muscles drive the pair the same either way), then the leader is clamped as today's joint
+  for (let j = 0; j < c.J; j++) if (c.splitFollower[j]! >= 0) foldFollower(pose, j, c.splitFollower[j]!);
   for (let j = 0; j < c.J; j++) {
     const e = clampJointInternal(c, pose, j);
     if (e > worst) worst = e;
