@@ -149,6 +149,9 @@ export const BALANCE_B_TUNING = {
   splitToeShare: 0.15,
   // splitToeSink: added to splitToeShare per unit of applied sink (a deep split loads the rear toe)
   splitToeSink: 0,
+  // splitKnee > 0: the rear (toe-standing) leg of a held split gives at the knee: its sole target rises by an offset integrated from
+  // (measured load share - wanted toe share) x splitKnee (m/s per unit share), within [0, splitKneeMax] m (0 = off)
+  splitKnee: 0, splitKneeMax: 0.12,
   // liftLeg (param): the lifted foot's clearance (m), the weight shift + lift duration (s), and the give-up: the capture point this far
   // (m) outside the stance sole for liftOutT s ends the stance with balanceLost 'singleSupport'
   liftHeight: 0.05, liftDur: 0.4, liftOut: 0.03, liftOutT: 0.05,
@@ -163,6 +166,12 @@ export const BALANCE_B_TUNING = {
   // liftRelT: after the release the body first moves toward the other foot for liftRelT s (the balance point glides liftRelInset m
   // inboard of the stance sole's centre), then the foot comes down; 0 = down at once
   liftRelT: 0.4, liftRelInset: 0.06,
+  // liftGlide: after the set-down the balance point glides to the middle of the feet in liftGlide s
+  liftGlide: 1.2,
+  // favour with staggered feet (thigh-25): favCf scales the comForward offset by 1 - favCf x favour; favRot removes favRot x favour of
+  // the offset's component along the sole-to-sole line where it moves the load toward the spared foot, and takes the share between the
+  // soles (not the ankles); 0 = off (favRot 2: phase 4 936 -> 938, thigh-left-25 9 -> 10, thigh-right-25 8 -> 9; favCf did not help)
+  favCf: 0, favRot: 0,
   // slideLoad > 0: in double support a planted foot sliding faster than slideV m/s keeps at least slideLoad of the load (an unloaded
   // foot has no friction: on a slope it slides downhill and the reference chases it)
   slideLoad: 0.15, slideV: 0.15,
@@ -302,7 +311,8 @@ export const BALANCE_B_TUNING = {
   edgeFail: 1, edgeM: 0.3, edgeTilt: 0.2,
   // rollLand > 0: the foot that has just landed (within rollLand s) and is settling flat (tilt falling) is not a rolling edge: a foot set down
   // tilted (deep sink: the swing foot hangs pitched) would otherwise end the stance at its touchdown; 0 = off
-  rollLand: 0,
+  // (default 0.15: phase 4 930 -> 931 (p4-walk-bleed-thigh seed 5), decide passes / recovered unchanged)
+  rollLand: 0.15,
   // rollFail: in single support, give up (reason footRoll) when the capture point is more than rollM m outside the support and the only
   // supporting foot is starting to roll (tilt above rollTilt rad and rising faster than rollRate rad/s): a hard backward push pitches
   // the body over the heel and kicks that foot up before the edge test (edgeTilt) sees it; 0 = off (on: push 100 68 -> 78/80, recoveries identical)
@@ -1015,8 +1025,25 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     // favourLeft / favourRight: in double stance the reference sits at the load share 0.5 − FAVOUR_SHIFT·(f_k − f_other) of each ankle
     if (n === 2 && (favL > 0 || favR > 0)) {
       const wl = 0.5 - FAVOUR_SHIFT * (favL - favR), wr = 1 - wl;
-      xiRef[0] = wl * (planted[0]! - footFwd[0]! * ankleBack) + wr * (planted[3]! - footFwd[2]! * ankleBack) + hfx() * (params.comForward + BALANCE_B_TUNING.sinkFwd * sinkA);
-      xiRef[1] = wl * (planted[2]! - footFwd[1]! * ankleBack) + wr * (planted[5]! - footFwd[3]! * ankleBack) + hfz() * (params.comForward + BALANCE_B_TUNING.sinkFwd * sinkA);
+      const T = BALANCE_B_TUNING, fv = Math.max(favL, favR);
+      const lx = planted[0]! - footFwd[0]! * ankleBack, lz = planted[2]! - footFwd[1]! * ankleBack;
+      const rx = planted[3]! - footFwd[2]! * ankleBack, rz = planted[5]! - footFwd[3]! * ankleBack;
+      let cf = params.comForward + T.sinkFwd * sinkA;
+      if (T.favCf > 0) cf *= Math.max(0, 1 - T.favCf * fv);
+      let ox = hfx() * cf, oz = hfz() * cf;
+      if (T.favRot > 0) {
+        // the share is taken along the line between the soles; the ankles' offset behind the soles and the comForward lean are
+        // offsets of the whole stance: their component along that line (staggered feet) would move the load toward one foot
+        const sx = planted[3]! - planted[0]!, sz = planted[5]! - planted[2]!, sl2 = sx * sx + sz * sz;
+        ox -= 0.5 * (footFwd[0]! + footFwd[2]!) * ankleBack; oz -= 0.5 * (footFwd[1]! + footFwd[3]!) * ankleBack;
+        // (only the part that moves the load toward the spared foot: a lean toward the other foot helps)
+        if (sl2 > 1e-8) { const a = (ox * sx + oz * sz) / sl2 * Math.min(1, T.favRot * fv); if (a * (favL - favR) < 0) { ox -= sx * a; oz -= sz * a; } }
+        xiRef[0] = wl * planted[0]! + wr * planted[3]! + ox;
+        xiRef[1] = wl * planted[2]! + wr * planted[5]! + oz;
+      } else {
+        xiRef[0] = wl * lx + wr * rx + ox;
+        xiRef[1] = wl * lz + wr * rz + oz;
+      }
     }
     // after a recovery landing the reference stays on the new foot until the closing step (step-and-close)
     if (v.refHold) {
@@ -1678,7 +1705,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     }
     v.calmLand = wasClosing;
     // (liftLeg: the lifted foot set down settles like a closing step: the reference glides to the middle)
-    if (sw === liftDownK) { liftDownK = -1; v.settleHold = false; refStart[0] = xi[0]!; refStart[1] = xi[1]!; v.refGlide = 0.7; copI[0] = copI[0]! * 0.3; copI[1] = copI[1]! * 0.3; return; }
+    if (sw === liftDownK) { liftDownK = -1; v.settleHold = false; refStart[0] = xi[0]!; refStart[1] = xi[1]!; v.refGlide = BALANCE_B_TUNING.liftGlide; copI[0] = copI[0]! * 0.3; copI[1] = copI[1]! * 0.3; return; }
     if (wasClosing) { copI[0] = copI[0]! * 0.3; copI[1] = copI[1]! * 0.3; return; }
     buildSupport();
     const m = polyN >= 3 ? (ga[0] = xi[0]!, ga[1] = xi[1]!, polygonDistanceA(poly, polyN, ga, ga, 7), ga[7]!) : -1;
@@ -3016,6 +3043,19 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     L.solve(pel, 0, Qx, 0, solePt, 0, footQ, 0, kneeDir, 0, pose);
   }
 
+  /** splitKnee: the held split's rear leg shortens (sole target up) while it carries more than its toe share. */
+  let spKnee = 0;
+  function splitKneeGive(k: number, dt: number): void {
+    const T = BALANCE_B_TUNING;
+    if (k !== cmdFoot) return;
+    if (splitHold && cmdLanded && stance[k] === 1 && contact[k] === 1) {
+      const want = Math.min(0.6, T.splitToeShare + T.splitToeSink * sinkA);
+      spKnee = Math.min(Math.max(spKnee + T.splitKnee * (load[k]! - want) * dt, 0), T.splitKneeMax);
+    } else spKnee *= Math.exp(-dt / 0.2);
+    solePt[1] = solePt[1]! + spKnee;
+    debug.split[2 + k] = spKnee;
+  }
+
   /** splitGain: integrate stance leg k's length offset from its load-share error and lower its sole target by it. */
   function splitLeg(k: number, dt: number): void {
     const T = BALANCE_B_TUNING;
@@ -3061,6 +3101,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         // a planted foot that is not (yet) supporting is pressed down a little
         if (stance[k] === 1 && contact[k] === 0) solePt[1] = solePt[1]! - 0.015;
         if (BALANCE_B_TUNING.splitGain > 0) splitLeg(k, ctx.dt);
+        if (BALANCE_B_TUNING.splitKnee > 0) splitKneeGive(k, ctx.dt);
         if (contact[k] === 1) { nrm[0] = sNrm[3 * k]!; nrm[1] = sNrm[3 * k + 1]!; nrm[2] = sNrm[3 * k + 2]!; }
         else { nrm[0] = 0; nrm[1] = 1; nrm[2] = 0; }
         fwd[0] = Math.sin(plantedYaw[k]!); fwd[1] = 0; fwd[2] = Math.cos(plantedYaw[k]!);

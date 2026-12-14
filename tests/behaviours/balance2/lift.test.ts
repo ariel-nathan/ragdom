@@ -10,13 +10,13 @@ const T = 60_000;
 type St = { events: { type: string; data?: { reason?: string; foot?: string } }[]; layers: { behaviour: string; setParams(p: object): void }[] };
 
 async function lift(foot: 1 | 2, base: Record<string, number>, release: number, push = 0) {
-  let k = 0, up = -1, downs = 0, lost = '', clrMin = Infinity, clrEnd = NaN, other = 0;
+  let k = 0, up = -1, downs = 0, recov = 0, lost = '', clrMin = Infinity, clrEnd = NaN, other = 0;
   const at = 120, name = foot === 1 ? 'l' : 'r';
   // (values are collected and checked after the run: an exception inside onStep would be swallowed by the harness)
   await runOfficial('stand-quiet-30s', 1, {
     onStep: (c, ctrl) => {
       k++;
-      if (!ctrl || k > release + 120) return;
+      if (!ctrl || k > release + 240) return;
       const st = c.behaviours as unknown as St, lay = st.layers.find((l) => l.behaviour === 'bodyBalanceB')!;
       if (k === 30 && Object.keys(base).length) lay.setParams(base);
       if (k === at) lay.setParams({ liftLeg: foot });
@@ -29,6 +29,7 @@ async function lift(foot: 1 | 2, base: Record<string, number>, release: number, 
       }
       for (const e of st.events) {
         if (e.type === 'balanceLost' && !lost) lost = e.data?.reason ?? '?';
+        if (e.type === 'balanceRecovered') recov++;
         // (feet coming down in the fall after balanceLost are not steps)
         if (e.type === 'footDown' && k > at && !lost) { if (e.data?.foot === name) downs++; else other++; }
       }
@@ -37,7 +38,7 @@ async function lift(foot: 1 | 2, base: Record<string, number>, release: number, 
       clrEnd = F.clearance!;
     },
   });
-  return { up, downs, other, lost, clrMin, clrEnd };
+  return { up, downs, recov, other, lost, clrMin, clrEnd };
 }
 
 describe('bodyBalanceB single-support stance', () => {
@@ -50,6 +51,7 @@ describe('bodyBalanceB single-support stance', () => {
       expect(r.lost).toBe('');
       expect(r.other).toBe(0); // the stance foot never stepped
       expect(r.downs).toBe(1); // set down once, after the release
+      expect(r.recov).toBe(0); // lifting and setting down is no disturbance: no balanceRecovered without a balanceLost
       expect(r.clrEnd).toBeLessThan(0.01);
     }
   }, 2 * T);
