@@ -54,6 +54,7 @@ import type {
 import { BODY_EXTERNALS_STRIDE, CONTACT_STRIDE, DEFAULT_VELOCITY_ITERATIONS } from '../types.js';
 import { loadJolt, type JoltModule } from './loader.js';
 import { makeShape } from './shapes.js';
+import { hypot2, hypot3, hypot4 } from '../../core/math.js';
 
 const OL_WORLD = 0;
 const OL_CHARACTER = 1;
@@ -210,14 +211,16 @@ class ContactBufferImpl implements ContactBuffer {
 }
 
 /** Jolt's Vec3::GetNormalizedPerpendicular, replicated so reaction axes match the solver's. */
-function perpendicular(x: number, y: number, z: number, out: Float64Array): void {
+function perpendicular(v: Float64Array, out: Float64Array): void {
+  // (vector in an array: double arguments of a call that is not inlined are boxed)
+  const x = v[0]!, y = v[1]!, z = v[2]!;
   if (Math.abs(x) > Math.abs(y)) {
-    const l = Math.hypot(x, z);
+    const l = hypot2(x, z);
     out[0] = z / l;
     out[1] = 0;
     out[2] = -x / l;
   } else {
-    const l = Math.hypot(y, z);
+    const l = hypot2(y, z);
     out[0] = 0;
     out[1] = z / l;
     out[2] = -y / l;
@@ -280,11 +283,11 @@ function qFromBasis(cx: ArrayLike<number>, cy: ArrayLike<number>, cz: ArrayLike<
     const s = Math.sqrt(1 + m22 - m00 - m11) * 2;
     x = (m02 + m20) / s; y = (m12 + m21) / s; z = 0.25 * s; w = (m10 - m01) / s;
   }
-  const l = Math.hypot(x, y, z, w);
+  const l = hypot4(x, y, z, w);
   out[0] = x / l; out[1] = y / l; out[2] = z / l; out[3] = w / l;
 }
 function norm3(v: readonly number[]): [number, number, number] {
-  const l = Math.hypot(v[0]!, v[1]!, v[2]!);
+  const l = hypot3(v[0]!, v[1]!, v[2]!);
   if (!(l > 0)) throw new Error('jolt backend: zero-length axis');
   return [v[0]! / l, v[1]! / l, v[2]! / l];
 }
@@ -292,7 +295,7 @@ function cross3(a: readonly number[], b: readonly number[]): [number, number, nu
   return [a[1]! * b[2]! - a[2]! * b[1]!, a[2]! * b[0]! - a[0]! * b[2]!, a[0]! * b[1]! - a[1]! * b[0]!];
 }
 function rotVecToQuat(rx: number, ry: number, rz: number): [number, number, number, number] {
-  const a = Math.hypot(rx, ry, rz);
+  const a = hypot3(rx, ry, rz);
   if (a < 1e-12) return [0, 0, 0, 1];
   const s = Math.sin(a / 2) / a;
   return [rx * s, ry * s, rz * s, Math.cos(a / 2)];
@@ -1052,7 +1055,7 @@ class JoltBackend implements PhysicsBackend {
       kind = JK.Hinge;
       const ax = norm3(desc.axis);
       const n = new Float64Array(3);
-      perpendicular(ax[0], ax[1], ax[2], n);
+      perpendicular(Float64Array.of(ax[0], ax[1], ax[2]), n);
       const s = new J.HingeConstraintSettings();
       s.mSpace = J.EConstraintSpace_WorldSpace;
       s.mPoint1 = this.setR(a);
@@ -1274,7 +1277,7 @@ class JoltBackend implements PhysicsBackend {
         this.readRot(this.bodies[r.child]!.body, q2);
         qrotInto(q1, r.axis1[0]!, r.axis1[1]!, r.axis1[2]!, a1);
         qrotInto(q2, r.axis2[0]!, r.axis2[1]!, r.axis2[2]!, ax); // a2
-        perpendicular(ax[0]!, ax[1]!, ax[2]!, b2);
+        perpendicular(ax, b2);
         c2v[0] = ax[1]! * b2[2]! - ax[2]! * b2[1]!;
         c2v[1] = ax[2]! * b2[0]! - ax[0]! * b2[2]!;
         c2v[2] = ax[0]! * b2[1]! - ax[1]! * b2[0]!;
@@ -1342,7 +1345,7 @@ class JoltBackend implements PhysicsBackend {
     } else a.set(r.anchor1);
     this.readBodyRotPos(this.bodies[r.child]!.body, q, p);
     qrotInto(q, r.anchor2[0]!, r.anchor2[1]!, r.anchor2[2]!, b);
-    return Math.hypot(a[0]! - b[0]! - p[0]!, a[1]! - b[1]! - p[1]!, a[2]! - b[2]! - p[2]!);
+    return hypot3(a[0]! - b[0]! - p[0]!, a[1]! - b[1]! - p[1]!, a[2]! - b[2]! - p[2]!);
   }
 
   isJointBroken(joint: JointId): boolean {
@@ -1435,7 +1438,7 @@ class JoltBackend implements PhysicsBackend {
     const p = hit.mContactPointOn2;
     const axis = hit.mPenetrationAxis;
     const axx = axis.GetX(), axy = axis.GetY(), axz = axis.GetZ();
-    const l = Math.hypot(axx, axy, axz) || 1;
+    const l = hypot3(axx, axy, axz) || 1;
     out.body = h;
     out.userData = this.bodies[h]!.userData;
     out.distance = hit.mFraction * maxDistance;
@@ -1996,7 +1999,7 @@ class JoltBackend implements PhysicsBackend {
       const r = this.joints[j]!;
       if (r.broken) continue;
       const lp = r.point ? r.point.GetTotalLambdaPosition() : r.six!.GetTotalLambdaPosition();
-      const force = Math.hypot(lp.GetX(), lp.GetY(), lp.GetZ()) / h;
+      const force = hypot3(lp.GetX(), lp.GetY(), lp.GetZ()) / h;
       if (force > r.maxForce) {
         r.constraint.SetEnabled(false);
         r.broken = true;

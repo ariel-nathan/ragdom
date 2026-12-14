@@ -38,7 +38,7 @@ import type { BodyId, CreateBackend, PhysicsBackend, QueryFilter, QueryHit } fro
 import type { BehaviourStack, BehaviourWorld, ControlFrame, CreateBehaviourStack } from '../behaviours/types.js';
 import type { RigDefinition, RigInfo } from '../rig/types.js';
 import type { CreateSensorSystem, GroundProbe, PartContacts, SensorInput, SensorSystem } from '../sensors/types.js';
-import { DEG, qAngleBetween, qAxisAngle, qConj, qMul, qTwistAngle } from '../core/math.js';
+import { DEG, qAngleBetween, qAxisAngle, qConj, qMul, qTwistAngle, hypot3 } from '../core/math.js';
 import { createJoltBackend } from '../backend/jolt/index.js';
 import { HUMANOID } from '../rig/humanoid.js';
 import { createRigInfo } from '../rig/rigInfo.js';
@@ -142,6 +142,84 @@ function makePartContacts(cap: number): PartContacts {
   };
 }
 
+/*
+ * The sensor input and the behaviour queries of a character are class instances with prototype
+ * methods, not per-character closures: every world then calls the same function at each call site
+ * (sensor probe, behaviour raycasts), which TurboFan inlines. With one closure per character, the
+ * call sites of a second world (or a second character) saw several targets, were not inlined, and
+ * boxed every double argument (about 0.3 kB per step in the sensors alone).
+ */
+
+/** SensorInput of one character; groundProbe: straight down, ignoring every character (own rig and others' limbs). */
+class CharacterSensorInput implements SensorInput {
+  time = 0;
+  dt = FIXED_DT;
+  private readonly probeHit: QueryHit = { body: -1, userData: -1, distance: 0, point: [0, 0, 0], normal: [0, 1, 0] };
+  private readonly probeOrigin: [number, number, number] = [0, 0, 0];
+  private readonly down: Vec3 = [0, -1, 0];
+  private readonly probeFilter: QueryFilter;
+  private readonly range: number;
+
+  constructor(
+    private readonly world: WorldImpl,
+    group: number,
+    public states: Float32Array,
+    public contacts: PartContacts,
+    readonly partCopRaw: Float64Array,
+  ) {
+    this.probeFilter = { excludeGroup: group, layers: ['world', 'prop'] };
+    this.range = world.groundProbeRange;
+  }
+
+  groundProbe(x: number, z: number, fromY: number, out: Parameters<GroundProbe>[3]): boolean {
+    const probeOrigin = this.probeOrigin, probeHit = this.probeHit;
+    probeOrigin[0] = x;
+    probeOrigin[1] = fromY;
+    probeOrigin[2] = z;
+    if (!this.world.backend.raycast(probeOrigin, this.down, this.range, this.probeFilter, probeHit)) return false;
+    out.height = probeHit.point[1];
+    out.normal[0] = probeHit.normal[0];
+    out.normal[1] = probeHit.normal[1];
+    out.normal[2] = probeHit.normal[2];
+    out.body = probeHit.body;
+    // the sensor passes its own 3-array: fill it in place (point velocity of the hit body, 0 for statics)
+    if (out.velocity) this.world.pointVelocity(probeHit.body, probeHit.point[0], probeHit.point[1], probeHit.point[2], out.velocity, 0);
+    return true;
+  }
+}
+
+/** BehaviourWorld of one character: queries ignore the own rig unless the filter says otherwise. */
+class CharacterQueries implements BehaviourWorld {
+  readonly ownFilter: QueryFilter;
+  private readonly merged = new WeakMap<QueryFilter, QueryFilter>();
+
+  constructor(
+    private readonly be: PhysicsBackend,
+    private readonly group: number,
+  ) {
+    this.ownFilter = { excludeGroup: group };
+  }
+
+  private filterFor(f: QueryFilter | undefined): QueryFilter {
+    if (!f) return this.ownFilter;
+    if (f.excludeGroup !== undefined) return f;
+    let m = this.merged.get(f);
+    if (!m) {
+      m = f.layers ? { excludeGroup: this.group, layers: f.layers } : this.ownFilter;
+      this.merged.set(f, m);
+    }
+    return m;
+  }
+
+  raycast(origin: Vec3, direction: Vec3, maxDistance: number, out: QueryHit, filter?: QueryFilter): boolean {
+    return this.be.raycast(origin, direction, maxDistance, this.filterFor(filter), out);
+  }
+
+  sphereCast(origin: Vec3, radius: number, direction: Vec3, maxDistance: number, out: QueryHit, filter?: QueryFilter): boolean {
+    return this.be.sphereCast(origin, radius, direction, maxDistance, this.filterFor(filter), out);
+  }
+}
+
 class CharacterImpl implements Character {
   readonly id: number;
   readonly rig: RigInfo;
@@ -193,47 +271,11 @@ class CharacterImpl implements Character {
     this.pinned = new Uint8Array(rig.partCount);
     this.footLoad = new GroundLoadEstimator(rig, this.bodies, this.joints);
 
-    // ground probe: straight down, ignoring every character (own rig and others' limbs)
-    const probeHit: QueryHit = { body: -1, userData: -1, distance: 0, point: [0, 0, 0], normal: [0, 1, 0] };
-    const probeOrigin: [number, number, number] = [0, 0, 0];
-    const down: Vec3 = [0, -1, 0];
-    const probeFilter: QueryFilter = { excludeGroup: group, layers: ['world', 'prop'] };
-    const range = world.groundProbeRange;
-    const groundProbe: GroundProbe = (x, z, fromY, out) => {
-      probeOrigin[0] = x;
-      probeOrigin[1] = fromY;
-      probeOrigin[2] = z;
-      if (!be.raycast(probeOrigin, down, range, probeFilter, probeHit)) return false;
-      out.height = probeHit.point[1];
-      out.normal[0] = probeHit.normal[0];
-      out.normal[1] = probeHit.normal[1];
-      out.normal[2] = probeHit.normal[2];
-      out.body = probeHit.body;
-      // the sensor passes its own 3-array: fill it in place (point velocity of the hit body, 0 for statics)
-      if (out.velocity) world.pointVelocity(probeHit.body, probeHit.point[0], probeHit.point[1], probeHit.point[2], out.velocity, 0);
-      return true;
-    };
-    this.input = { time: 0, dt: FIXED_DT, states: this.states, contacts: this.contacts, groundProbe, partCopRaw: this.footLoad.partCopRaw };
-
+    this.input = new CharacterSensorInput(world, group, this.states, this.contacts, this.footLoad.partCopRaw);
     // behaviour queries ignore the own rig unless the filter says otherwise
-    const ownFilter: QueryFilter = { excludeGroup: group };
-    this.ownGroupFilter = ownFilter;
-    const merged = new WeakMap<QueryFilter, QueryFilter>();
-    const filterFor = (f: QueryFilter | undefined): QueryFilter => {
-      if (!f) return ownFilter;
-      if (f.excludeGroup !== undefined) return f;
-      let m = merged.get(f);
-      if (!m) {
-        m = f.layers ? { excludeGroup: group, layers: f.layers } : ownFilter;
-        merged.set(f, m);
-      }
-      return m;
-    };
-    this.bworld = {
-      raycast: (origin, direction, maxDistance, out, filter) => be.raycast(origin, direction, maxDistance, filterFor(filter), out),
-      sphereCast: (origin, radius, direction, maxDistance, out, filter) =>
-        be.sphereCast(origin, radius, direction, maxDistance, filterFor(filter), out),
-    };
+    const queries = new CharacterQueries(be, group);
+    this.ownGroupFilter = queries.ownFilter;
+    this.bworld = queries;
   }
 
   get sensors() {
@@ -250,7 +292,7 @@ class CharacterImpl implements Character {
     this.world.checkAlive();
     const i = this.part(part);
     const q = this.world.quality;
-    if (q.enabled) this.world.noteImpulse(Math.hypot(impulse[0], impulse[1], impulse[2]) / this.rig.partMass[i]!);
+    if (q.enabled) this.world.noteImpulse(hypot3(impulse[0], impulse[1], impulse[2]) / this.rig.partMass[i]!);
     this.world.backend.applyImpulse(this.bodies[i]!, impulse, worldPoint);
   }
 
@@ -395,8 +437,8 @@ class CharacterImpl implements Character {
       fx += vx; fy += vy; fz += vz;
       tx += ry * vz - rz * vy; ty += rz * vx - rx * vz; tz += rx * vy - ry * vx;
     }
-    s.netForce = Math.hypot(fx, fy, fz);
-    s.netTorque = Math.hypot(tx, ty, tz);
+    s.netForce = hypot3(fx, fy, fz);
+    s.netTorque = hypot3(tx, ty, tz);
   }
 
   readJointTorques(out: Float32Array): boolean {
