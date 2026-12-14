@@ -81,6 +81,6 @@ export const bodyBalanceB = defineBehaviour({
 
 export { BALANCE_B_PARAMS } from './params.js';
 export {
-  BALANCE_B_TUNING, createBalanceBController, MODE_FAIL, MODE_SHIFT, MODE_STAND, MODE_SWING,
+  BALANCE_B_TUNING, createBalanceBController, SINK_RATE, MODE_FAIL, MODE_SHIFT, MODE_STAND, MODE_SWING,
   type BalanceBController, type BalanceBDebug, type BalanceBParams, type StepRequest,
 } from './controller.js';

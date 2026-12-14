@@ -146,6 +146,11 @@ export interface BehaviourContext {
   /** This layer's output. Cleared to "no influence" (weights 0, scales 1) before each update. */
   readonly out: ControlFrame;
   emit(type: string, data?: Readonly<Record<string, number | string | boolean>>): void;
+  /**
+   * A running (not fading out) layer of this behaviour id is blended below this one (e.g. 'locomotion': the walking
+   * controller owns the arm swing there). Allocation-free. Optional only so that hand-made fakes still type-check.
+   */
+  layerBelow?(behaviourId: string): boolean;
 }
 
 export type BehaviourStatus = 'running' | 'succeeded' | 'failed';

@@ -115,14 +115,18 @@ impair × severity), lowered further only by a broken long bone (no load through
 Hand choice, leg favour, legGone and the walking controller read it.
 
 Who reads the joints:
-- the condition layer: an arm joint with a structural loss is loose (tone and torque × (1 − loose)): a forearm slash
-  hangs the wrist, shoulder and elbow keep working. Leg joints keep the limb-wide scale: zeroing a leg joint here
-  would also take away bodyFall's hold on it (a shot knee pushed straight under the falling body);
-- the fall: `capLegL/R`, `capArmL/R` in the first `startFall` / `startDescent` call (and live) are the limb's weakest
-  joint (min of the standing summary and its three joints), so a knee shot through (knee 0) is never driven by the
-  fall. When the fall layer's handle offers `setJointCapability(joint, cap)` the director passes each joint its own
-  value instead and the limb its standing summary (hip partly intact, knee 0). Today the handle does not offer it
-  (bodyFall has the method on its instance only): the falls owner's.
+- the condition layer: a joint with a structural loss is loose (tone and torque × (1 − loose)): a forearm slash
+  hangs the wrist, shoulder and elbow keep working. In a leg only the ankle, and only while standing (option
+  `looseLegs`, default true): a broken shin's foot flops and the leg gives under load (the knee follows passively).
+  Measured (seeds 1-4, 1 N·s poke on the foot during legGone's stagger, largest excursion in 1/3 s): ankle 1.0° →
+  20-26°, knee 1.6° → 52°; a thigh muscle wound unchanged. A loose knee or hip while standing folds under the body
+  and is then extended by the fall (phase 3 woundedDir 56 → 40/60: head impacts, knee extension past the hand-over
+  angle), so they keep the limb-wide scale. Once any bodyFall layer runs (the director's or a host's) the gate closes,
+  eased over 0.1 s: scales multiply, and a zero here would take away bodyFall's hold on the joint;
+- the fall: the fall layer's handle offers `setJointCapability(joint, cap)` (falls 8474164): the director passes the
+  limb its standing summary in `capLegL/R`, `capArmL/R` and each joint its own value (hip partly intact, knee 0; the
+  fall takes min(limb, joint)), live in steps of 0.02. A fall layer without it gets the limb's weakest joint instead
+  (min of the standing summary and its three joints), so a knee shot through is never driven by the fall.
 
 Host example (display: per-joint markers, the damage type on a wound label):
 
