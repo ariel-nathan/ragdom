@@ -373,7 +373,8 @@ export const BALANCE_B_TUNING = {
   // sole edge (hopEdge m inside it), along the line from that point to the COM (internal joint torques through the leg chain,
   // within the joint limits); the other foot keeps hopIn of its usual force. hopPose 1: the leg's pose target meanwhile holds the
   // sole where it is from the pelvis raised by hopRise m (straight knee) instead of the swing reference.
-  hopThrust: 0, hopT: 0.05, hopIn: 0, hopEdge: 0.01, hopPose: 1, hopRise: 0.03,
+  // (round 23 defaults: hopThrust 1.6 with hopSwing 1, hopOther 1, hopHeight 0.2, hopDur 0.21, hopOff -0.07, hopClW 0.3: push 75 pass 27 -> 42 of 80)
+  hopThrust: 1.6, hopT: 0.05, hopIn: 0, hopEdge: 0.01, hopPose: 1, hopRise: 0.03,
   // hopSwing (needs hopThrust): the hop's swing starts at take-off: its clock stands still while the thrust lasts (hopT counted
   // from then), then it gets hopDur s to a target fixed at take-off: the capture point hopDur s ahead (flight keeps the horizontal
   // velocity) plus hopOff m along the velocity (0 = off)
@@ -381,7 +382,7 @@ export const BALANCE_B_TUNING = {
   // hopOther: the other foot (lifted by the push-off) is announced at take-off at the point beside the landing where its closing step then goes
   // hopLead (s): the capture point is taken hopLead s ahead instead of hopDur (0 = hopDur)
   // hopClW: how far across from the hop's target the other foot closes (m; 0 = stanceWidth)
-  hopSwing: 0, hopDur: 0.2, hopOff: 0, hopHeight: 0, hopOther: 0, hopLead: 0, hopClW: 0,
+  hopSwing: 1, hopDur: 0.21, hopOff: -0.07, hopHeight: 0.2, hopOther: 1, hopLead: 0, hopClW: 0.3,
   dorsiCap: 2, dorsiModes: 7, dorsiSw: 1, dorsiSlope: 4, dorsiReach: 1, // (round 22 default dorsiCap 2, dorsiReach 1) (dorsiReach 1: in a swing never above the swing foot's touchdown reach height; (dorsiSlope: deg, only feet on ground rising forward by more than this; dorsiModes: bitmask of the modes it acts in, 1 << mode: STAND 1, SHIFT 2, SWING 4; dorsiSw: in a swing only up to this phase)
   closeEarly: 0.03, closeOff: 0, // (round 8, level ground only: push 30 pass 70 -> 80, push 75 7 -> 18; on slopes it cost slope-up pass) closeOff: closeOff: s off the ground (0 = off)
   // planner capturability test: longest step sequence (0 = off); see planner.ts and BalanceBDebug.notCapturable
