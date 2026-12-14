@@ -80,6 +80,8 @@ export class CharacterController {
   readonly state: LocomotionState = { mode: 'idle', gait: 'stand', speed: 0, phase: 0, heading: 0, contactL: true, contactR: true };
   /** Events of the last update() (new array each update; host-side, not on the physics hot path). */
   events: LocomotionEvent[] = [];
+  /** bodyBalanceB has announced a step that has not landed yet (no hand-over to walking until it lands). */
+  private balStepInFlight = false;
   /** The live locomotion controller while moving (debug), else null. */
   loco: LocomotionController | null = null;
   private locoLayer: LayerHandle | null = null;
@@ -135,8 +137,13 @@ export class CharacterController {
     this.locoLayer = this.character.behaviours.start(this.def, this.params as never, { priority: PRIORITY.locomotion, fadeIn: LOCO_FADE_IN, fadeOut: LOCO_FADE_OUT });
   }
 
-  private startBalance(fadeIn: number): void {
-    this.balLayer = this.character.behaviours.start(bodyBalanceB, {}, { fadeIn });
+  /** Start a fresh bodyBalanceB. warm: on a moving body (hand-over from walking): no settling window, a step planned
+   *  on the first frame, and no fade-in (a warm restart collapses while its legs fade in). */
+  private startBalance(fadeIn: number, warm = false): void {
+    this.balLayer = warm
+      ? this.character.behaviours.start(bodyBalanceB, { warmStart: true }, { fadeIn: 0 })
+      : this.character.behaviours.start(bodyBalanceB, {}, { fadeIn });
+    this.balStepInFlight = false;
     if (this.locoLayer && this.locoLayer.status === 'running') this.locoLayer.stop(LOCO_FADE_OUT);
     this.locoLayer = null;
     this.loco = null;
@@ -157,6 +164,8 @@ export class CharacterController {
       else if (fromLoco && e.type === 'standing') standing = true;
       else if (fromLoco && e.type === 'recover') recover = true;
       else if (fromBal && e.type === 'balanceRecovered') recovered = true;
+      else if (fromBal && e.type === 'step') this.balStepInFlight = true;
+      else if (fromBal && e.type === 'footDown') this.balStepInFlight = false;
       else if (fromLoco && e.type === 'footstep') {
         const d = e.data!;
         this.emit({ type: 'footstep', foot: d.foot === 'r' ? 'r' : 'l', x: Number(d.x), y: Number(d.y), z: Number(d.z), strength: Number(d.strength), time: t });
@@ -170,9 +179,9 @@ export class CharacterController {
       this.balLayer = null;
       this.setMode('fallen', t);
     } else if (this.state.mode === 'idle') {
-      if (want) { this.startLoco(); this.setMode('moving', t); }
+      if (want && !this.balStepInFlight) { this.startLoco(); this.setMode('moving', t); }
     } else if (this.state.mode === 'moving' || this.state.mode === 'stopping' || this.state.mode === 'turning') {
-      if (recover) { this.startBalance(0.1); this.setMode('recovering', t); }
+      if (recover) { this.startBalance(0, true); this.setMode('recovering', t); }
       else if (standing && !want) { this.startBalance(BAL_FADE_IN); this.setMode('idle', t); }
       else if (this.loco) {
         const d = this.loco.debug;
@@ -180,7 +189,7 @@ export class CharacterController {
         this.setMode(m, t);
       }
     } else if (this.state.mode === 'recovering') {
-      if (recovered) { if (want) { this.startLoco(); this.setMode('moving', t); } else this.setMode('idle', t); }
+      if (recovered && !this.balStepInFlight) { if (want) { this.startLoco(); this.setMode('moving', t); } else this.setMode('idle', t); }
     }
     // readable state
     const s = c.sensors;
