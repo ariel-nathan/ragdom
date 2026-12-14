@@ -9,7 +9,7 @@ import { ZONE_SPECS, KIND_SPECS } from '../../../behaviours/library/injury/zones
 import { expectAtLeast, expectAtMost, expectEqual, expectTrue } from '../../checks.js';
 import { countNonFinite, countNonFinitePoses } from '../../metrics.js';
 import type { Check, RecordedEvent, Recording } from '../../types.js';
-import { ARTERIAL, BLEED, CLUTCH, TWO_HAND, HOLD_LONG, HOLD_STEP, REACT, travelOf } from './targets.js';
+import { ARTERIAL, BLEED, CLUTCH, LEG_GONE, TWO_HAND, HOLD_LONG, HOLD_STEP, REACT, travelOf } from './targets.js';
 import type { Phase4Spec } from './scenarios.js';
 
 const info = (name: string, value: number, unit = ''): Check => ({ name: `info: ${name}`, pass: true, value, limit: Number.NaN, unit, op: '==' });
@@ -372,6 +372,40 @@ function twoHandChecks(rec: Recording, spec: Phase4Spec): Check[] {
   return out;
 }
 
+function legGoneChecks(rec: Recording, spec: Phase4Spec): Check[] {
+  const out: Check[] = [];
+  const H = stepOf(spec.hits[0]!.t);
+  const leg = spec.hits[0]!.part.endsWith('_l') ? 'legL' : 'legR';
+  const lg = injEvents(rec, 'legGone');
+  const stagger = lg.find((e) => e.data?.phase === 'stagger');
+  const descent = lg.find((e) => e.data?.phase === 'descent');
+  const cancelled = lg.find((e) => e.data?.phase === 'cancelled');
+  const lost = rec.events.find((e) => e.type === 'balanceLost' && e.step >= H);
+  out.push(expectAtMost('leg gone: stagger starts within 0.05 s of the hit', stagger ? (stagger.step - H) * FIXED_DT : 1e9, 0.05, 's'));
+  out.push(expectEqual('leg gone: on the struck leg', stagger?.data?.limb === leg ? 1 : 0, 1, ''));
+  const delay = Number(stagger?.data?.delay ?? Number.NaN);
+  out.push(info('leg gone: seeded delay', delay, 's'));
+  out.push(expectTrue('leg gone: delay within the range', delay >= LEG_GONE.delayMin && delay <= LEG_GONE.delayMax));
+  out.push(info('leg gone: balance lost before the descent (startFall instead)', lost && (!descent || lost.step < descent.step) ? 1 : 0));
+  out.push(expectTrue('leg gone: controlled descent (not cut short by balanceLost)', !!descent && !cancelled));
+  if (stagger && descent) {
+    out.push(expectAtMost('leg gone: descent after the delay (error)', Math.abs((descent.step - stagger.step) * FIXED_DT - delay), LEG_GONE.tol, 's'));
+    const fs = rec.events.find((e) => e.type === 'fallStart' && e.step >= descent.step - 1);
+    out.push(expectTrue('leg gone: the fall layer starts with the descent (fallStart)', !!fs && fs.step - descent.step <= 2));
+    // weight on the good leg over the second half of the stagger
+    const lL = track(rec, 'loadL'), lR = track(rec, 'loadR');
+    let good = 0, all = 0;
+    for (let i = Math.round((stagger.step + descent.step) / 2); i < descent.step; i++) { const l = lL[i]!, r = lR[i]!; all += l + r; good += leg === 'legL' ? r : l; }
+    out.push(expectAtLeast('leg gone: good leg\'s share of the foot load, second half of the stagger', all > 0 ? good / all : 0, LEG_GONE.goodLoadMin, ''));
+    const starts = injEvents(rec, 'hand').filter((e) => e.data?.state === 'start' && e.step > stagger.step && e.step < descent.step).length;
+    out.push(expectEqual('leg gone: no hand sets off during the stagger', starts, 0, 'starts'));
+  }
+  const py = track(rec, 'pelvisY');
+  out.push(expectAtMost('leg gone: down at the end (pelvis height)', py[rec.steps - 1]!, LEG_GONE.downPelvisMax, 'm'));
+  out.push(info('leg gone: peak head speed after the stagger', maxOver(rec.steps, stagger ? stagger.step : H, rec.steps, (i) => track(rec, 'headSpd')[i]!), 'm/s'));
+  return out;
+}
+
 function finalPassive(rec: Recording): Check[] {
   const n = rec.steps, a = n - 60;
   const tone = track(rec, 'maxTone'), bs = track(rec, 'bodySpeed');
@@ -404,6 +438,9 @@ export function judge(rec: Recording, spec: Phase4Spec): Check[] {
     }
     case 'twoHand':
       out.push(...twoHandChecks(rec, spec));
+      break;
+    case 'legGone':
+      out.push(...legGoneChecks(rec, spec));
       break;
     case 'arterial': {
       const H = stepOf(spec.hits[0]!.t);

@@ -23,7 +23,7 @@ import type { Recording, ScenarioContext } from '../../types.js';
 import { metaAt0, setMeta } from '../kit.js';
 import { flatTerrain } from '../terrain.js';
 import { holdSpawnPose, spawnOnTerrain } from '../terrainSpawn.js';
-import { ARTERIAL, BLEED, CLUTCH, TWO_HAND, FLESH, FROM, HIT_TIME, HOLD_LONG, HOLD_STEP, INSTANT, KNOCKOUT, REACT, REACT_IMPULSES, REACT_PARTS, TORSO_OFFSET, travelOf, ZONE_CASES, ZONE_IMPULSE, type From } from './targets.js';
+import { ARTERIAL, BLEED, CLUTCH, LEG_GONE, TWO_HAND, FLESH, FROM, HIT_TIME, HOLD_LONG, HOLD_STEP, INSTANT, KNOCKOUT, REACT, REACT_IMPULSES, REACT_PARTS, TORSO_OFFSET, travelOf, ZONE_CASES, ZONE_IMPULSE, type From } from './targets.js';
 import { judge } from './judge.js';
 
 export interface HitSpec {
@@ -43,7 +43,7 @@ export interface HitSpec {
   readonly push?: boolean;
 }
 
-export type Phase4Kind = 'react' | 'zone' | 'bleed' | 'knockout' | 'instant' | 'flesh' | 'repeat' | 'holdStep' | 'holdLong' | 'clutch' | 'arterial' | 'twoHand';
+export type Phase4Kind = 'react' | 'zone' | 'bleed' | 'knockout' | 'instant' | 'flesh' | 'repeat' | 'holdStep' | 'holdLong' | 'clutch' | 'arterial' | 'twoHand' | 'legGone';
 
 export interface Phase4Spec {
   readonly name: string;
@@ -373,6 +373,14 @@ export function buildPhase4Specs(): Phase4Spec[] {
     config: { timeScale: BLEED.timeScale, pressureFactor: 0 },
     hits: [{ t: HIT_TIME, part: BLEED.part, from: 'front', impulse: BLEED.impulse, kind: 'bullet', damage: BLEED.damage }],
   });
+  for (const side of ['l', 'r'] as const) {
+    out.push({
+      name: `p4-leggone-shin-${side}`, kind: 'legGone', label: 'shin',
+      description: `${LEG_GONE.impulse} N·s bullet on the ${side === 'l' ? 'left' : 'right'} shin, damage ${LEG_GONE.damage} (leg capability 0): staggers on the other leg ${LEG_GONE.delayMin}–${LEG_GONE.delayMax} s (seeded), then a controlled descent.`,
+      duration: HIT_TIME + LEG_GONE.after,
+      hits: [{ t: HIT_TIME, part: `shin_${side}`, from: 'front', impulse: LEG_GONE.impulse, kind: 'bullet', damage: LEG_GONE.damage, zone: 'shin' }],
+    });
+  }
   out.push({
     name: 'p4-knockout-head', kind: 'knockout', label: 'head',
     description: `${KNOCKOUT.impulse} N·s blunt on the head from the front: unconscious from the hit step, neck yields, goes passive.`,
