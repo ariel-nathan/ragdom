@@ -1,0 +1,120 @@
+/**
+ * Locomotion judge: per-run checks from the sampled tracks of runLocomotion(). Thresholds and where they come from:
+ *
+ * - speedErr: mean |v − v_cmd| in the steady windows ≤ 15 % of v_cmd. Humans hold a treadmill-free walking speed
+ *   to ~3–5 % stride to stride (Hausdorff 1995); 15 % leaves room for the rig's within-stride surge (a human's
+ *   COM speed itself swings ±~10 % within a stride, so this is on the mean, not per sample).
+ * - headingErr: mean angle between COM velocity and the command ≤ 10° (within-stride lateral sway of the COM
+ *   velocity is ±~5° at 1.4 m/s for a 0.1 m step width).
+ * - cadence / step length at walk: Grieve & Gear (1966) and Dean (2007): at 0.8–1.4 m/s, cadence 85–125 steps/min
+ *   and step length 0.5–0.85 m; at 3 m/s run (Cavanagh & Kram 1989) 150–185 steps/min, at 5.5 m/s 165–200.
+ * - footSlide: horizontal travel of a foot while it is in contact and the other foot is in the air ≤ 3 cm per
+ *   stance (a human stance foot does not slide; 3 cm is the sole-contact noise of the rig at rest).
+ * - symmetry: mean left step time / mean right step time in [0.85, 1.18] (healthy gait asymmetry < 5–10 %).
+ * - pitch: mean chest pitch in steady windows ≤ 12° (humans lean 2–5° walking, 5–10° running); roll range ≤ 12°.
+ * - endStill: standing (|v| < 0.15 m/s) in the last 0.5 s when the scenario ends with no command.
+ * - msPerStep: wall time per simulated step for one character ≤ 4 ms (budget: 60 Hz with headroom on one core
+ *   for the whole world; informational on slow machines).
+ */
+import { expectAtLeast, expectAtMost, expectTrue } from '../../checks.js';
+import type { Check } from '../../types.js';
+import { COLS, type LocoRun, type LocoSpec } from './scenarios.js';
+
+export const TARGETS = {
+  speedErrFrac: 0.15,
+  headingErrDeg: 10,
+  walkCadence: [85, 125] as const,
+  walkStepLength: [0.5, 0.85] as const,
+  runCadence: [150, 200] as const,
+  footSlide: 0.03,
+  symmetry: [0.85, 1.18] as const,
+  pitchDeg: 12,
+  rollRangeDeg: 12,
+  endStillSpeed: 0.15,
+  msPerStep: 4,
+} as const;
+
+const info = (name: string, value: number, unit = ''): Check => ({ name: `info: ${name}`, pass: true, value, limit: Number.NaN, unit, op: '==' });
+const D = 180 / Math.PI;
+
+export function judgeLocomotion(run: LocoRun, spec: LocoSpec): Check[] {
+  const out: Check[] = [];
+  const { data, n } = run;
+  const col = (i: number, c: number): number => data[i * COLS + c]!;
+  let fellAt = -1;
+  for (let i = 0; i < n; i++) if (col(i, 17) > 0 || col(i, 7) < 0.6) { fellAt = col(i, 0); break; }
+  out.push(expectTrue('no fall', fellAt < 0));
+  if (fellAt >= 0) out.push(info('fell at', fellAt, 's'));
+  const inSteady = (t: number): boolean => spec.steady.some(([a, b]) => t >= a && t < b) && (fellAt < 0 || t < fellAt);
+  // speed, heading, pitch, roll over the steady windows
+  let m = 0, sErr = 0, hErr = 0, pitch = 0, rMin = Infinity, rMax = -Infinity, vSum = 0;
+  for (let i = 0; i < n; i++) {
+    const t = col(i, 0);
+    if (!inSteady(t)) continue;
+    const cx = col(i, 1), cz = col(i, 2), vx = col(i, 5), vz = col(i, 6);
+    const cv = Math.hypot(cx, cz), v = Math.hypot(vx, vz);
+    sErr += Math.abs(v - cv); vSum += v;
+    if (cv > 0.1 && v > 0.05) hErr += Math.acos(Math.max(-1, Math.min(1, (cx * vx + cz * vz) / (cv * v))));
+    pitch += col(i, 8);
+    rMin = Math.min(rMin, col(i, 9)); rMax = Math.max(rMax, col(i, 9));
+    m++;
+  }
+  if (spec.steady.length > 0) {
+    out.push(expectAtLeast('steady window reached', m, 1, 'samples'));
+    if (m > 0) {
+      out.push(info('mean speed', vSum / m, 'm/s'));
+      out.push(expectAtMost('speed tracking error / commanded', sErr / m / spec.speed, TARGETS.speedErrFrac));
+      out.push(expectAtMost('heading error', (hErr / m) * D, TARGETS.headingErrDeg, 'deg'));
+      out.push(expectAtMost('mean chest pitch', Math.abs(pitch / m) * D, TARGETS.pitchDeg, 'deg'));
+      out.push(expectAtMost('pelvis roll range', (rMax - rMin) * D, TARGETS.rollRangeDeg, 'deg'));
+    }
+    // cadence, step length, symmetry from footsteps in the steady windows
+    const fs = run.footsteps.filter((f) => inSteady(f.t));
+    if (fs.length >= 3) {
+      const span = fs[fs.length - 1]!.t - fs[0]!.t;
+      const cad = ((fs.length - 1) / span) * 60;
+      let len = 0;
+      const tl: number[] = [], tr: number[] = [];
+      for (let k = 1; k < fs.length; k++) {
+        len += Math.hypot(fs[k]!.x - fs[k - 1]!.x, fs[k]!.z - fs[k - 1]!.z);
+        (fs[k]!.foot === 'l' ? tl : tr).push(fs[k]!.t - fs[k - 1]!.t);
+      }
+      const stepLen = len / (fs.length - 1);
+      const run_ = spec.speed > 2.1;
+      const [c0, c1] = run_ ? TARGETS.runCadence : TARGETS.walkCadence;
+      out.push(expectAtLeast('cadence >= human min', cad, c0, 'steps/min'));
+      out.push(expectAtMost('cadence <= human max', cad, c1, 'steps/min'));
+      if (!run_) {
+        out.push(expectAtLeast('step length >= human min', stepLen, TARGETS.walkStepLength[0], 'm'));
+        out.push(expectAtMost('step length <= human max', stepLen, TARGETS.walkStepLength[1], 'm'));
+      } else out.push(info('step length', stepLen, 'm'));
+      if (tl.length && tr.length) {
+        const r = tl.reduce((a, b) => a + b, 0) / tl.length / (tr.reduce((a, b) => a + b, 0) / tr.length);
+        out.push(expectAtLeast('left/right step time ratio >= min', r, TARGETS.symmetry[0]));
+        out.push(expectAtMost('left/right step time ratio <= max', r, TARGETS.symmetry[1]));
+      }
+    } else out.push(expectAtLeast('footsteps in steady windows', fs.length, 3, 'steps'));
+  }
+  // foot slide while it is the only loaded foot
+  let slide = 0;
+  for (let k = 0; k < 2; k++) {
+    const cc = 10 + k, oc = 11 - k, px = 12 + 2 * k, pz = 13 + 2 * k;
+    let x0 = Number.NaN, z0 = 0;
+    for (let i = 0; i < n; i++) {
+      if (fellAt >= 0 && col(i, 0) >= fellAt - 0.3) break;
+      const single = col(i, cc) > 0 && col(i, oc) === 0 && col(i, 16) > 0;
+      if (single) { if (x0 !== x0) { x0 = col(i, px); z0 = col(i, pz); } else slide = Math.max(slide, Math.hypot(col(i, px) - x0, col(i, pz) - z0)); }
+      else x0 = Number.NaN;
+    }
+  }
+  out.push(expectAtMost('foot slide in single support', slide, TARGETS.footSlide, 'm'));
+  if (spec.endStill && fellAt < 0) {
+    let v = 0;
+    for (let i = n - 30; i < n; i++) v = Math.max(v, Math.hypot(col(i, 5), col(i, 6)));
+    out.push(expectAtMost('standing still at the end', v, TARGETS.endStillSpeed, 'm/s'));
+  }
+  out.push(info('footsteps', run.footsteps.length));
+  out.push(info('recover hand-overs', run.modes.filter((x) => x.mode === 'recovering').length));
+  out.push(expectAtMost('wall time per step', run.msPerStep, TARGETS.msPerStep, 'ms'));
+  return out;
+}
