@@ -89,6 +89,49 @@ knee, shin, foot. Kinds: bullet, blunt, blade, blast (`KIND_SPECS`: reference im
 stun factor, penetrating, reaction scale). Per-zone bleed, clotting, pain, stun, lethal and knockout thresholds and
 limb impairment: `ZONE_SPECS` in `zones.ts`.
 
+## Per-joint capability and damage type
+
+Every wound has a `damageType`: `muscle`, `nerve` (nerve / tendon), `bone` or `pain` (a blunt bruise). Seeded by
+default (`InjuryModel.damageTypeOf`, config `seed`):
+- blunt: `pain`; at severity ≥ 0.8 on a long bone, `bone` with chance 0.5;
+- a penetrating hit into the knee joint: `bone` (the joint itself);
+- a penetrating hit on a long bone (upper arm, forearm, thigh, shin) at severity ≥ 0.9: `bone` with chance 0.5;
+- a blade on the forearm, hand or foot at severity ≥ 0.5: `nerve` with chance 0.5;
+- otherwise `muscle`.
+Force it with `applyHit({ ..., damageType })`.
+
+Per joint (`injury.jointCapabilities`, `model.joint`, `JOINT_SLOTS`: shoulder, elbow, wrist left then right; hip,
+knee, ankle left then right). Each zone names the joint its muscles move, the next one, and its bone's ends
+(`ZONE_JOINTS`). A forearm wound moves the wrist only, a shin wound the ankle, a knee wound the knee, a thigh wound
+the knee (and a little the hip):
+- muscle / pain: that joint loses the wound's impairment (zone impair × severity), the next joint 0.4 of it;
+- nerve: that joint is lost (2 × impairment) and loose;
+- bone: the joints at both ends of the bone lose 2.5 × severity and are loose.
+`model.jointLoose` is the structural part (nerve / bone). Events: `jointImpaired {joint, capability, loose, woundId,
+damageType}` per joint that dropped, after `limbImpaired`.
+
+The per-limb capability (`state.limb`, `limbImpaired`) stays as the standing summary: the original rule (1 − Σ zone
+impair × severity), lowered further only by a broken long bone (no load through it: a broken shin → leg 0 → legGone).
+Hand choice, leg favour, legGone and the walking controller read it.
+
+Who reads the joints:
+- the condition layer: an arm joint with a structural loss is loose (tone and torque × (1 − loose)): a forearm slash
+  hangs the wrist, shoulder and elbow keep working. Leg joints keep the limb-wide scale: zeroing a leg joint here
+  would also take away bodyFall's hold on it (a shot knee pushed straight under the falling body);
+- the fall: `capLegL/R`, `capArmL/R` in the first `startFall` / `startDescent` call (and live) are the limb's weakest
+  joint (min of the standing summary and its three joints), so a knee shot through (knee 0) is never driven by the
+  fall. When the fall layer's handle offers `setJointCapability(joint, cap)` the director passes each joint its own
+  value instead and the limb its standing summary (hip partly intact, knee 0). Today the handle does not offer it
+  (bodyFall has the method on its instance only): the falls owner's.
+
+## Walking (locomotion)
+
+`new InjuryDirector(character, { locomotion: controller })` or `injury.setLocomotion(controller)`: any object with
+`setCondition({ strength, favourLeft, favourRight })` (locomotion's CharacterController). Called once per step with
+the model's strength and the same leg favour the director gives the balance (one reused object, no allocation). The
+controller slows with strength, stops below its stopStrength and hands to bodyBalanceB, where the sink and the
+descent follow; the favour gives a limp.
+
 ## Events
 
 Each has `type` and `time` (model seconds). The model clock starts at `timeOrigin` (default 0) when the director is

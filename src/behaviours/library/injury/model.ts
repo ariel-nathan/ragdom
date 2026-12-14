@@ -17,7 +17,7 @@
  *
  * Every number is a parameter (INJURY_DEFAULTS). Times scale with `timeScale` (bleed rates multiply by it).
  */
-import { ARTERIES, arteryAt, HIT_KINDS, KIND_SPECS, LIMB_ARM_L, LIMB_LEG_L, limbOf, ZONE_SPECS, ZONES, type Artery, type HitKind, type Zone } from './zones.js';
+import { ARTERIES, arteryAt, DAMAGE_TYPES, HIT_KINDS, JOINT_SLOTS, KIND_SPECS, LIMB_ARM_L, LIMB_LEG_L, limbOf, ZONE_JOINTS, ZONE_SPECS, ZONES, type Artery, type DamageType, type HitKind, type Zone } from './zones.js';
 
 export const INJURY_STAGES = ['healthy', 'wounded', 'weakening', 'sinking', 'downed', 'unconscious', 'dead'] as const;
 export type InjuryStage = (typeof INJURY_STAGES)[number];
@@ -130,6 +130,8 @@ export interface ResolvedHit {
   readonly lethal?: boolean;
   /** Force (true) or forbid (false) an opened artery; default: from the hit point (arteryAt), seeded at region edges. */
   readonly arterial?: boolean;
+  /** Force the damage type (see DamageType); default: seeded from the zone, kind and severity (damageTypeOf). */
+  readonly damageType?: DamageType;
 }
 
 export interface Wound {
@@ -162,12 +164,17 @@ export interface Wound {
   readonly arterial: Artery | null;
   /** Bleed class from the current rate (updated as it clots, is pressed or bandaged). */
   bleedClass: BleedClass;
+  /** What it does to the joints below it (see DamageType). */
+  readonly damageType: DamageType;
 }
 
 export type InjuryEvent =
   | { type: 'hit'; time: number; woundId: number; part: string; zone: Zone; side: number; kind: HitKind; impulse: number; severity: number; point: readonly number[]; direction: readonly number[] }
   | { type: 'wound'; time: number; wound: Readonly<Wound> }
   | { type: 'limbImpaired'; time: number; limb: 'armL' | 'armR' | 'legL' | 'legR'; capability: number; woundId: number }
+  /** A joint's capability dropped (JOINT_SLOTS name), with the wound's damage type; `loose`: the part of the loss that
+   *  is structural (nerve / bone: no drive at all, the segment hangs). */
+  | { type: 'jointImpaired'; time: number; joint: string; capability: number; loose: number; woundId: number; damageType: DamageType }
   | { type: 'bleedStart'; time: number; woundId: number; part: string; zone: Zone; rate: number }
   | { type: 'bleedStop'; time: number; woundId: number; reason: 'clotted' | 'bandaged' | 'healed' }
   | { type: 'pressure'; time: number; woundId: number; on: boolean; hands: number }
@@ -235,6 +242,10 @@ export class InjuryModel {
   consciousness = 1;
   strength = 1;
   readonly limb = new Float64Array(4).fill(1);
+  /** Per joint (JOINT_SLOTS): capability 0..1 (can it drive), and the structural part of its loss 0..1 (nerve / bone:
+   *  loose, no drive in any direction). The limb values above are the standing summary (load bearing). */
+  readonly joint = new Float64Array(12).fill(1);
+  readonly jointLoose = new Float64Array(12);
   private nextId = 1;
   private wasUnconscious = false;
 
@@ -272,11 +283,13 @@ export class InjuryModel {
     } else if (hit.arterial === true) artery = zone === 'neck' ? 'carotid' : zone === 'upperArm' || zone === 'shoulder' || zone === 'forearm' ? 'brachial' : 'femoral';
     if (artery) rate0 = Math.max(rate0, ARTERIES[artery] * Math.max(k.bleed, 0.5) * (0.5 + 0.5 * sev) * c.timeScale);
     if (!k.penetrating) this.hasBruise = true;
+    const dtype: DamageType = hit.damageType ?? this.damageTypeOf(zone, hit.kind, sev, hit.local);
+    if (!DAMAGE_TYPES.includes(dtype)) throw new Error(`InjuryModel: unknown damage type '${String(dtype)}'`);
     const w: Wound = {
       id: this.nextId++, time: this.time, part: hit.part, partIndex: hit.partIndex, zone, side, kind: hit.kind,
       local: [hit.local[0], hit.local[1], hit.local[2]], normal: [hit.normal[0], hit.normal[1], hit.normal[2]],
       impulse: hit.impulse, severity: sev, bleedRate0: rate0, bleedRate: this.dead ? 0 : rate0, bloodLost: 0,
-      pressure: false, bandaged: false, limb, impair: clamp01(z.impair * sev), bleeding: false, arterial: artery, bleedClass: 'none', pressureHands: 0,
+      pressure: false, bandaged: false, limb, impair: clamp01(z.impair * sev), bleeding: false, arterial: artery, bleedClass: 'none', pressureHands: 0, damageType: dtype,
     };
     w.bleedClass = this.classOf(this.dead || rate0 < c.bleedStopRate ? 0 : rate0);
     this.wounds.push(w);
@@ -286,9 +299,10 @@ export class InjuryModel {
     if (this.dead) return w;
     // limb capability
     if (w.impair > 0 && limb !== -1) {
-      const before = Float64Array.from(this.limb);
+      const before = Float64Array.from(this.limb), jb = Float64Array.from(this.joint);
       this.updateLimbs();
       for (let i = 0; i < 4; i++) if (this.limb[i]! < before[i]! - 1e-9) this.pending.push({ type: 'limbImpaired', time: t, limb: LIMB_NAMES[i]!, capability: this.limb[i]!, woundId: w.id });
+      for (let j = 0; j < 12; j++) if (this.joint[j]! < jb[j]! - 1e-9) this.pending.push({ type: 'jointImpaired', time: t, joint: JOINT_SLOTS[j]!, capability: this.joint[j]!, loose: this.jointLoose[j]!, woundId: w.id, damageType: dtype });
     }
     if (rate0 > c.bleedStopRate) {
       w.bleeding = true;
@@ -373,6 +387,31 @@ export class InjuryModel {
     return ml < c.trickleMax ? 'trickle' : ml < c.steadyMax ? 'steady' : ml < c.heavyMax ? 'heavy' : 'arterial';
   }
 
+  /**
+   * Default damage type (seeded, deterministic): blunt → pain, a heavy blunt blow (severity ≥ 0.8) on a long bone may
+   * break it (bone, chance 0.5); a penetrating hit into the knee joint → bone (the joint itself); a penetrating hit on
+   * a long bone at severity ≥ 0.9 → bone with chance 0.5; a blade on the forearm, hand or foot at severity ≥ 0.5
+   * → nerve / tendon with chance 0.5; otherwise muscle.
+   */
+  damageTypeOf(zone: Zone, kind: HitKind, sev: number, local: ArrayLike<number>): DamageType {
+    const zj = ZONE_JOINTS[zone];
+    const pen = KIND_SPECS[kind].penetrating;
+    if (!zj) return pen ? 'muscle' : 'pain';
+    const r = this.draw2(local);
+    if (!pen) return zj.longBone && sev >= 0.8 && r < 0.5 ? 'bone' : 'pain';
+    if (zone === 'knee') return 'bone';
+    if (kind === 'blade' && (zone === 'forearm' || zone === 'hand' || zone === 'foot') && sev >= 0.5 && r < 0.5) return 'nerve';
+    if (zj.longBone && sev >= 0.9 && r < 0.5) return 'bone';
+    return 'muscle';
+  }
+
+  /** A second independent seeded draw (another salt than the arterial one). */
+  private draw2(local: ArrayLike<number>): number {
+    let h = (Math.imul((this.config.seed | 0) ^ 0x5bd1e995, 0x9e3779b1) ^ Math.imul(this.nextId + 101, 0x85ebca6b)) >>> 0;
+    for (let i = 0; i < 3; i++) { h ^= Math.round(local[i]! * 1e4) | 0; h = Math.imul(h ^ (h >>> 16), 0x7feb352d) >>> 0; h = Math.imul(h ^ (h >>> 15), 0x846ca68b) >>> 0; }
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+  }
+
   /** Seeded draw in [0, 1) from the seed, the next wound id and the hit point (deterministic, no state). */
   private draw(local: readonly number[] | ArrayLike<number>): number {
     let h = (Math.imul(this.config.seed | 0, 0x9e3779b1) ^ Math.imul(this.nextId, 0x85ebca6b)) >>> 0;
@@ -434,7 +473,7 @@ export class InjuryModel {
     m.hasBruise = s.wounds.some((w) => !KIND_SPECS[w.kind].penetrating);
     m.time = s.time; m.nextId = s.nextId; m.bloodLost = s.bloodLost; m.pain = s.pain; m.painFloorLevel = s.painFloorLevel;
     m.stun = s.stun; m.knockoutLeft = s.knockoutLeft; m.dead = s.dead; m.deathCause = s.deathCause; m.stage = s.stage; m.frozen = s.frozen;
-    for (const w of s.wounds) m.wounds.push({ ...w, arterial: w.arterial ?? null, pressureHands: w.pressureHands ?? (w.pressure ? 1 : 0), bleedClass: w.bleedClass ?? m.classOf(w.bleeding ? w.bleedRate : 0) }); // (older snapshots: no class / artery)
+    for (const w of s.wounds) m.wounds.push({ ...w, damageType: w.damageType ?? (KIND_SPECS[w.kind].penetrating ? 'muscle' : 'pain'), arterial: w.arterial ?? null, pressureHands: w.pressureHands ?? (w.pressure ? 1 : 0), bleedClass: w.bleedClass ?? m.classOf(w.bleeding ? w.bleedRate : 0) }); // (older snapshots: no class / artery)
     m.wasUnconscious = m.stage >= STAGE_UNCONSCIOUS;
     m.updateLimbs();
     m.derive();
@@ -451,15 +490,38 @@ export class InjuryModel {
     this.pending.push({ type: 'dead', time: this.time, cause, woundId });
   }
 
+  /** Limb (standing summary) and per-joint capabilities from the wounds. The limb rule is the original one (capability
+   *  1 − Σ zone impair × severity, a bruise fading), lowered further only by a broken long bone (no load through it).
+   *  Per joint: muscle / pain → the joint it moves loses the wound's impairment, the next one 0.4 of it; nerve → its
+   *  joint is lost (2 × impairment, loose); bone → the joints at the ends of the bone lose 2.5 × severity (loose). */
   private updateLimbs(): void {
-    this.limb.fill(1);
-    const c = this.config;
+    this.limb.fill(1); this.joint.fill(1); this.jointLoose.fill(0);
+    const c = this.config, J = this.joint, LO = this.jointLoose;
     for (let i = 0; i < this.wounds.length; i++) {
       const w = this.wounds[i]!;
       if (w.limb === -1 || w.impair <= 0) continue;
       const imp = KIND_SPECS[w.kind].penetrating ? w.impair : w.impair * (c.bruiseResidual + (1 - c.bruiseResidual) * Math.exp(-(this.time - w.time) / c.bruiseTau));
       if (w.limb === -2) { this.limb[LIMB_LEG_L] = Math.max(0, this.limb[LIMB_LEG_L]! - 0.5 * imp); this.limb[LIMB_LEG_L + 1] = Math.max(0, this.limb[LIMB_LEG_L + 1]! - 0.5 * imp); }
       else this.limb[w.limb] = Math.max(0, this.limb[w.limb]! - imp);
+      const zj = ZONE_JOINTS[w.zone];
+      if (!zj) continue;
+      const limbs0 = w.limb === -2 ? LIMB_LEG_L : w.limb, limbs1 = w.limb === -2 ? LIMB_LEG_L + 1 : w.limb;
+      for (let lb = limbs0; lb <= limbs1; lb++) {
+        const o = 3 * lb, f = w.limb === -2 ? 0.5 : 1;
+        if (w.damageType === 'bone') {
+          const loss = Math.min(1, 2.5 * w.severity) * f;
+          for (let q = 0; q < zj.bone.length; q++) { const j = o + zj.bone[q]!; J[j] = Math.max(0, J[j]! - loss); LO[j] = Math.min(1, LO[j]! + loss); }
+          // a broken long bone carries no load: the limb's standing summary follows its worst end
+          if (zj.longBone) this.limb[lb] = Math.min(this.limb[lb]!, 1 - loss);
+        } else if (w.damageType === 'nerve') {
+          const loss = Math.min(1, 2 * imp) * f, j = o + zj.p;
+          J[j] = Math.max(0, J[j]! - loss); LO[j] = Math.min(1, LO[j]! + loss);
+        } else {
+          const j = o + zj.p;
+          J[j] = Math.max(0, J[j]! - imp * f);
+          if (zj.s >= 0) { const s = o + zj.s; J[s] = Math.max(0, J[s]! - 0.4 * imp * f); }
+        }
+      }
     }
     void LIMB_ARM_L;
   }
