@@ -142,6 +142,15 @@ export const BALANCE_B_TUNING = {
   reanchor: 0.006, followLegs: 0, heightKp: 12000, heightKd: 1500,
   swingOuter: 1.2,
   hipLeadExtra: 0.02,
+  // hipLeadBack (s, 0 = off): further hip lead for a swing with a backward step component, scaled by its backward share
+  // (-lon / length). In a backward swing the knee lifts the foot with the hip flexed and the thigh must swing back ~25 deg in the
+  // last frames; it cannot, and the foot lands under the hip (hit-thigh_l-180-60: 0.11 m short of a 0.34 m plan).
+  // Recovery swings only (a closing step is slower and overshoots with it: push-180-60 closing step 0.11 m long).
+  // hipLeadThrow (m, 0 = every backward recovery swing): only once the foot has run that far ahead of its reference along the step
+  // before mid-swing (the leg was thrown back by a hit on it, then the drive pulls it forward and the hip lags: 0.08 separates the
+  // struck thigh, 0.105, from pushes, 0.04-0.076); hipLeadShort: and not when the planner shortened the step for reach at lift-off
+  // (shortfall above it: the foot then reaches past the shortened announcement, double-push-180-same).
+  hipLeadBack: 0, hipLeadThrow: 0.08, hipLeadShort: 0.05,
   // reachModel: cap steps to the planner's measured reach (planner.ts REACH_TABLE); tdModel 2: during a swing predict
   // touchdown tdLead s before its commanded end (1: also before lift-off, 0: tdFrac); crossMax > 0 allows crossover
   // footholds (off: the swing path does not route around the stance leg yet)
@@ -2595,6 +2604,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   }
 
   /** Swing sole reference at normalised time s into out (no side effects). */
+  let hlThrown = 0; // hipLeadBack latch for this swing: 1 thrown (hipLeadThrow), -1 shortened for reach at lift-off (hipLeadShort)
   function swingPoint(s: number, out: Float64Array): void {
     const sw = v.swingSide, st = 1 - sw;
     const total = v.swingDur + v.swingHold;
@@ -2887,7 +2897,15 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
             swingCmd[1] = swingCmd[1]! + BALANCE_B_TUNING.toeRef * footHZ * (Math.sin(phi) - Math.sin(phi - e));
           }
         }
-        const hl = BALANCE_B_TUNING.hipLeadExtra;
+        let hl = BALANCE_B_TUNING.hipLeadExtra;
+        if (BALANCE_B_TUNING.hipLeadBack > 0 && !v.closing && !v.voluntary) {
+          const dx = swingTarget[0]! - swingStart[0]!, dz = swingTarget[2]! - swingStart[2]!, dl = Math.sqrt(dx * dx + dz * dz);
+          const lon = dl > 0.05 ? (dx * hfx() + dz * hfz()) / dl : 0;
+          const th = BALANCE_B_TUNING.hipLeadThrow;
+          if (s < 0.05) hlThrown = v.shortfall > BALANCE_B_TUNING.hipLeadShort ? -1 : 0;
+          if (th > 0 && hlThrown === 0 && dl > 0.05 && s < 0.6 && ((footPos[3 * k]! - swingRef[0]!) * dx + (footPos[3 * k + 2]! - swingRef[2]!) * dz) / dl > th) hlThrown = 1;
+          if (lon < 0 && hlThrown !== -1 && (th <= 0 || hlThrown === 1)) hl += BALANCE_B_TUNING.hipLeadBack * -lon;
+        }
         if (hl > 0 && s < 1) {
           // the hip drives the whole leg and lags the knee: give it extra lead (solve twice, keep its hip)
           swingPoint(sl + hl / total, hipW);
