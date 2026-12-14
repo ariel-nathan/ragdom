@@ -79,14 +79,12 @@ export function createMuscleSystem(
     }
   }
   // spine4 variant: leader/follower joint pairs (split targets, copied tone) and drive damping multipliers; null on today's rig
+  // (empty pairs and multipliers of exactly 1 on today's rig: x * 1 is exact, so its drives are unchanged bit for bit)
   const split = spineSplitOf(rig.def);
-  const pairL = split ? Int32Array.from(split.pairs.map((p) => rig.jointIndex(p.leader))) : null;
-  const pairF = split ? Int32Array.from(split.pairs.map((p) => rig.jointIndex(p.follower))) : null;
-  let dampScale: Float64Array | null = null;
-  if (split) {
-    dampScale = new Float64Array(J).fill(1);
-    for (const [n, v] of Object.entries(split.dampingScale)) dampScale[rig.jointIndex(n)] = v;
-  }
+  const pairL = Int32Array.from(split ? split.pairs.map((p) => rig.jointIndex(p.leader)) : []);
+  const pairF = Int32Array.from(split ? split.pairs.map((p) => rig.jointIndex(p.follower)) : []);
+  const dampScale = new Float64Array(J).fill(1);
+  if (split) for (const [n, v] of Object.entries(split.dampingScale)) dampScale[rig.jointIndex(n)] = v;
   const jParent = new Int32Array(J);
   for (let j = 0; j < J; j++) {
     fric0[j] = passive * rig.jointMaxTorque[j]!;
@@ -132,7 +130,7 @@ export function createMuscleSystem(
     assistTorque: 0,
 
     apply(frame: ControlFrame, states?: Float32Array, contacts?: PartContacts, dt?: number): void {
-      if (pairL !== null) splitSpine(frame, pairL, pairF!);
+      if (pairL.length > 0) splitSpine(frame, pairL, pairF);
       const pose = frame.pose;
       for (let j = 0; j < J; j++) {
         const k4 = j * 4;
@@ -177,8 +175,7 @@ export function createMuscleSystem(
           const kS = rig.jointStiffness[j]! * tone;
           const zeta = Math.max(0, frame.dampingRatio[j]!);
           drives[k3] = kS;
-          drives[k3 + 1] = 2 * zeta * Math.sqrt(kS * rig.jointChainInertia[j]!);
-          if (dampScale !== null) drives[k3 + 1] = drives[k3 + 1]! * dampScale[j]!;
+          drives[k3 + 1] = 2 * zeta * Math.sqrt(kS * rig.jointChainInertia[j]!) * dampScale[j]!;
           drives[k3 + 2] = rig.jointMaxTorque[j]! * Math.max(0, frame.torqueScale[j]!);
         }
       }
