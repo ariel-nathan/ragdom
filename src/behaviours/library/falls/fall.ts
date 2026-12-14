@@ -20,7 +20,7 @@
  *  4 REST     after the blend, once the sensors report restDwell s at rest: `atRest` is emitted (once) with the
  *             `describeRest` description; the layer keeps holding the relaxed pose and runs until stopped (a get-up takes over).
  * Consciousness c: every tone is passive + c·(active − passive) and the pose weight is scaled by c. Injured limbs: passive
- * tone and pose weight 0. koRelease (off by default): at consciousness 0 the layer lets go entirely, a plain ragdoll from that
+ * tone and pose weight 0. koRelease (on by default): at consciousness 0 the layer lets go entirely, a plain ragdoll from that
  * step (any staged descent abandoned, its wait included; passive tone; a constant command so a body at rest can sleep; no extra
  * substeps). Measured on the knockout family: the same settle as stopping every layer and starting the library `limp` at that instant.
  * Events: 'fallStart' {start, direction, speed, timeToImpact}, 'fallDirection' {direction} (dominant class changed before

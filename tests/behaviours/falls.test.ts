@@ -60,8 +60,12 @@ describe('bodyFall', () => {
       expect(a.frame.dampingRatio[j]).toBe(b.frame.dampingRatio[j]);
       for (let k = 0; k < 4; k++) expect(a.frame.pose[4 * j + k]).toBe(b.frame.pose[4 * j + k]);
     }
-    const c = run(20, { consciousness: 0 }, swing, 0), d = run(21, { consciousness: 0 }, swing, 0);
+    const c = run(20, { consciousness: 0, koRelease: false }, swing, 0), d = run(21, { consciousness: 0, koRelease: false }, swing, 0);
     expect(c.frame.pose[4 * knee]).not.toBe(d.frame.pose[4 * knee]);
+    // on by default
+    expect(FALL_PARAMS.koRelease.default).toBe(true);
+    const e = run(20, { consciousness: 0 }, swing, 0), f = run(21, { consciousness: 0 }, swing, 0);
+    for (let k = 0; k < 4; k++) expect(e.frame.pose[4 * knee + k]).toBe(f.frame.pose[4 * knee + k]);
   });
 
   it('an injured arm gets only the impaired viscosity tone while the other arm braces', () => {
