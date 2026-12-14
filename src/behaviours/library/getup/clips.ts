@@ -117,12 +117,12 @@ const PRONE_POSE: PoseSpec = {
 };
 const K_PRONE: KeySpec = { t: 0, stage: 'start', at: [0, 0], rot: [0, 90, 0], pose: PRONE_POSE, contacts: [] };
 const K_HANDS: KeySpec = {
-  t: 0.4, stage: 'hands', at: [0, 0], rot: [0, 90, 0], contacts: ['handL', 'handR'],
+  t: 0.65, stage: 'hands', at: [0, 0], rot: [0, 90, 0], contacts: ['handL', 'handR'],
   pose: { ...PRONE_POSE, neck: [-25], shoulder_l: [60, 40, 0], shoulder_r: [60, 40, 0], elbow_l: [110], elbow_r: [110] },
   ik: { handL: HAND_L, handR: HAND_R },
 };
 const K_PUSH: KeySpec = {
-  t: 0.85, stage: 'pushUp', at: [0, -0.04], rot: [0, 76, 0], contacts: ['handL', 'handR', 'kneeL', 'kneeR'],
+  t: 1.15, stage: 'pushUp', at: [0, -0.04], rot: [0, 76, 0], contacts: ['handL', 'handR', 'kneeL', 'kneeR'],
   pose: { lumbar: [10], thoracic: [5], neck: [-30], head: [-10], shoulder_l: [70, 15, 0], shoulder_r: [70, 15, 0], elbow_l: [20], elbow_r: [20],
     hip_l: [60, 5], hip_r: [60, 5], knee_l: [90], knee_r: [90], ankle_l: [-40], ankle_r: [-40] },
   ik: { handL: 'hold', handR: 'hold' },
@@ -130,7 +130,7 @@ const K_PUSH: KeySpec = {
 
 export const PRONE_CLIP: ClipSpec = {
   name: 'prone', startPose: 'prone', stepLeg: 'l', supportArm: 'both', standStage: 'stand',
-  keys: [K_PRONE, K_HANDS, K_PUSH, ...tail(1.3)],
+  keys: [K_PRONE, K_HANDS, K_PUSH, ...tail(1.6)],
 };
 
 export const ALLFOURS_CLIP: ClipSpec = {
@@ -175,7 +175,7 @@ const K_SIDE_HANDS = (t: number): KeySpec => ({
 });
 export const SIDE_CLIP: ClipSpec = {
   name: 'sideL', startPose: 'side_l', stepLeg: 'l', supportArm: 'both', standStage: 'stand',
-  keys: [K_SIDE, K_SIDE_HANDS(0.45), { ...K_PUSH, t: 0.9 }, ...tail(1.35)],
+  keys: [K_SIDE, K_SIDE_HANDS(0.7), { ...K_PUSH, t: 1.15 }, ...tail(1.6)],
 };
 
 const SUPINE_POSE: PoseSpec = {
@@ -186,14 +186,14 @@ const SUPINE_POSE: PoseSpec = {
 // the right knee lead the roll across the body
 const K_SUPINE: KeySpec = { t: 0, stage: 'start', at: [0, 0], rot: [0, 90, 180], pose: SUPINE_POSE, contacts: [] };
 const K_ROLL: KeySpec = {
-  t: 0.5, stage: 'roll', at: [0, 0], rot: [0, 90, 225], contacts: [],
+  t: 0.7, stage: 'roll', at: [0, 0], rot: [0, 90, 225], contacts: [],
   pose: { lumbar: [10, 0, 15], thoracic: [5, 0, 15], neck: [10, 0, 25], shoulder_l: [120, 20, 0], elbow_l: [30],
     shoulder_r: [80, -10, 0], elbow_r: [30], hip_l: [15, 5], knee_l: [25], hip_r: [70, -15], knee_r: [80], ankle_l: [-15], ankle_r: [-15] },
 };
 export const SUPINE_CLIP: ClipSpec = {
   name: 'supine', startPose: 'supine', stepLeg: 'l', supportArm: 'both', standStage: 'stand',
-  keys: [K_SUPINE, K_ROLL, { ...K_SIDE, t: 0.85, stage: 'side' }, K_SIDE_HANDS(1.25),
-    { ...K_PUSH, t: 1.7 }, ...tail(2.15)],
+  keys: [K_SUPINE, K_ROLL, { ...K_SIDE, t: 1.05, stage: 'side' }, K_SIDE_HANDS(1.45),
+    { ...K_PUSH, t: 1.85 }, ...tail(2.25)],
 };
 
 // ---- sitting on the floor (turns to its left onto hands and knees) -------------------------------------------------
@@ -205,14 +205,14 @@ const K_SEATED: KeySpec = {
     hip_l: [75, 8], hip_r: [75, 8], knee_l: [20], knee_r: [20], ankle_l: [-10], ankle_r: [-10] },
 };
 const K_SIDESIT: KeySpec = {
-  t: 0.6, stage: 'sideSit', at: [0.05, -0.1], rot: [-35, 10, 0, -15], contacts: ['handL', 'handR'], release: ['handL', 'handR'],
+  t: 0.85, stage: 'sideSit', at: [0.05, -0.1], rot: [-35, 10, 0, -15], contacts: ['handL', 'handR'], release: ['handL', 'handR'],
   pose: { lumbar: [30, 10, 25], thoracic: [20, 5, 20], neck: [-10, 0, 15], shoulder_l: [80, 10, 0], shoulder_r: [90, -10, 0],
     elbow_l: [15], elbow_r: [15], hip_l: [80, 25, 35], hip_r: [80, -10, -30], knee_l: [120], knee_r: [120], ankle_l: [-20], ankle_r: [-20] },
   ik: { handL: [HAND_L[0] + 0.05, HAND_L[1] - 0.05], handR: [HAND_R[0] + 0.05, HAND_R[1] - 0.05] },
 };
 export const SEATED_CLIP: ClipSpec = {
   name: 'seated', startPose: 'seated', stepLeg: 'l', supportArm: 'both', standStage: 'stand',
-  keys: [K_SEATED, K_SIDESIT, { ...K_ALLFOURS(1.15), ik: { handL: HAND_L, handR: HAND_R } }, ...tail(1.15).slice(1)],
+  keys: [K_SEATED, K_SIDESIT, { ...K_ALLFOURS(1.45), ik: { handL: HAND_L, handR: HAND_R } }, ...tail(1.45).slice(1)],
 };
 
 /** Every built-in clip (authored side; the library adds the mirror images). */

@@ -25,7 +25,7 @@ import { forwardKinematics, jointWorldPosition } from '../../kinematics.js';
 import { clampPoseToLimits } from '../../pose.js';
 import { mulInto, normalizeAt, rotateInto } from '../../quat.js';
 import type { GetUpPose } from './classify.js';
-import { CONTACT_NAMES, KeyframeClip, type BakedFrames, type ContactName, type GetUpStageMark } from './clip.js';
+import { CONTACT_FOOT_L, CONTACT_FOOT_R, CONTACT_HAND_L, CONTACT_HAND_R, CONTACT_KNEE_L, CONTACT_KNEE_R, CONTACT_NAMES, KeyframeClip, type BakedFrames, type ContactName, type GetUpStageMark } from './clip.js';
 import { bodyCom, partLowestY, partShapes } from './geom.js';
 
 export type Dofs = readonly [number, number?, number?];
@@ -564,6 +564,7 @@ export function buildClip(rig: RigInfo, spec: ClipSpec): BuiltClip {
     frames.rootRotation.set(rot, 4 * f);
     frames.stage[f] = stageOfKey[seg]!;
   }
+  smoothFreeLimbs(rig, frames, J);
   let standTime = T;
   if (spec.standStage) { const m = stageNames.find((s) => s.name === spec.standStage); if (m) standTime = m.time; }
   const clip = new KeyframeClip({
@@ -571,4 +572,46 @@ export function buildClip(rig: RigInfo, spec: ClipSpec): BuiltClip {
     standTime, endsStanding: spec.endsStanding ?? true,
   }, frames, J);
   return { clip, stats, keys: solved.map((s, i) => ({ pose: s.pose, pos: s.pos, rot: s.rot, t: keys[i]!.t, contacts: keys[i]!.contacts })) };
+}
+
+/**
+ * Light temporal smoothing of the free limbs' joints (an arm whose hand, a leg whose foot and knee bear no weight in that
+ * frame): 3 passes of a [1 2 1] / 4 filter on the sign-aligned joint quaternions. The per-frame ground lift of a swinging
+ * hand or foot (an IK correction that switches on and off) otherwise leaves one-frame kicks in the motion.
+ */
+function smoothFreeLimbs(rig: RigInfo, fr: BakedFrames, J: number): void {
+  const N = fr.count, jn = (n: string): number => rig.jointIndex(n);
+  const limbs: { joints: number[]; contacts: number[] }[] = [
+    { joints: ['clavicle_l', 'shoulder_l', 'elbow_l', 'wrist_l'].map(jn), contacts: [CONTACT_HAND_L] },
+    { joints: ['clavicle_r', 'shoulder_r', 'elbow_r', 'wrist_r'].map(jn), contacts: [CONTACT_HAND_R] },
+    { joints: ['hip_l', 'knee_l', 'ankle_l'].map(jn), contacts: [CONTACT_FOOT_L, CONTACT_KNEE_L] },
+    { joints: ['hip_r', 'knee_r', 'ankle_r'].map(jn), contacts: [CONTACT_FOOT_R, CONTACT_KNEE_R] },
+  ];
+  const tmp = new Float32Array(4 * N);
+  for (const limb of limbs) {
+    const free = new Uint8Array(N);
+    for (let f = 1; f < N - 1; f++) {
+      let on = false;
+      for (let d = -1; d <= 1; d++) for (const c of limb.contacts) if (fr.contact[6 * (f + d) + c]! > 0.5) on = true;
+      free[f] = on ? 0 : 1;
+    }
+    for (const j of limb.joints) {
+      if (j < 0) continue;
+      for (let pass = 0; pass < 3; pass++) {
+        for (let f = 0; f < N; f++) for (let c = 0; c < 4; c++) tmp[4 * f + c] = fr.pose[(f * J + j) * 4 + c]!;
+        for (let f = 1; f < N - 1; f++) {
+          if (!free[f]) continue;
+          const o = (f * J + j) * 4;
+          let x = 0, y = 0, z = 0, w = 0;
+          for (let d = -1; d <= 1; d++) {
+            const k = 4 * (f + d), wt = d === 0 ? 0.5 : 0.25;
+            const sg = tmp[k]! * tmp[4 * f]! + tmp[k + 1]! * tmp[4 * f + 1]! + tmp[k + 2]! * tmp[4 * f + 2]! + tmp[k + 3]! * tmp[4 * f + 3]! < 0 ? -wt : wt;
+            x += sg * tmp[k]!; y += sg * tmp[k + 1]!; z += sg * tmp[k + 2]!; w += sg * tmp[k + 3]!;
+          }
+          const n = Math.hypot(x, y, z, w) || 1;
+          fr.pose[o] = x / n; fr.pose[o + 1] = y / n; fr.pose[o + 2] = z / n; fr.pose[o + 3] = w / n;
+        }
+      }
+    }
+  }
 }
