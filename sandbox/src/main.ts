@@ -98,9 +98,9 @@ async function main(): Promise<void> {
   const seed = intParam('seed', 1);
   const terrainParam = params.get('terrain') ?? 'flat';
   const terrain = (TERRAIN_PRESETS as readonly string[]).includes(terrainParam) ? (terrainParam as TerrainPreset) : 'flat';
-  const balanceParam = (params.get('balance') ?? 'A').trim();
+  const balanceParam = (params.get('balance') ?? 'B').trim();
   const balance = balanceParam !== '0';
-  const balanceImpl: BalanceImpl = parseBalanceImpl(balanceParam) ?? 'A';
+  const balanceImpl: BalanceImpl = parseBalanceImpl(balanceParam) ?? 'B';
   setBalanceImpl(balanceImpl); // the panel's scenario runner uses the same implementation
 
   let selected = 0;
