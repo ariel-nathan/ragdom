@@ -90,7 +90,15 @@ interface Spec {
   readonly direct?: boolean;
   /** Extra bodyFall params in protective mode (e.g. start: 'descend'). */
   readonly fall?: Partial<FallParams>;
+  /** Sink first: bodyBalanceB's `sink` is set to 1 at SINK_START (the applied value follows at <= 0.5/s) and the fall layer
+   * is started directly at this time (s) instead of PUSH_TIME. */
+  readonly sinkThen?: number;
+  /** Run length (s), default DURATION. */
+  readonly duration?: number;
 }
+
+/** Time (s) at which the sink-first scenarios set the balance's sink to 1. */
+const SINK_START = 0.5;
 
 const TERRAIN_OF = new Map<string, (w: World) => Terrain>();
 const STUB_WORLD = { addStatic: () => 0 } as unknown as World;
@@ -105,7 +113,10 @@ function make(spec: Spec, mode: FallMode): AfterStepScenario {
     let s = state.get(ctx.world);
     if (!s) { s = { taken: false }; state.set(ctx.world, s); }
     if (s.taken) return;
-    const t0 = Math.round(PUSH_TIME / FIXED_DT);
+    if (spec.sinkThen !== undefined && ctx.step === Math.round(SINK_START / FIXED_DT)) {
+      for (const l of ctx.character.behaviours.layers) if (l.behaviour === 'bodyBalanceB') l.setParams?.({ sink: 1 } as never);
+    }
+    const t0 = Math.round((spec.sinkThen ?? PUSH_TIME) / FIXED_DT);
     if (spec.direct && ctx.step === t0) {
       s.taken = true;
       ctx.mark('fallStart', { cause: spec.fall?.start === 'descend' ? 'descend' : 'direct' });
@@ -126,7 +137,7 @@ function make(spec: Spec, mode: FallMode): AfterStepScenario {
     name,
     description: `${spec.description} [${mode}]`,
     tags: ['phase3', `p3-${spec.family}`, `mode-${mode}`],
-    duration: DURATION,
+    duration: spec.duration ?? DURATION,
     setup(world) {
       const terrain = terrainFn(world);
       const c = spawnOnTerrain(world, terrain, spec.spawn ?? {});
@@ -193,6 +204,9 @@ export function fallSpecs(): Spec[] {
   out.push({ family: 'collapse', variant: 'standing', description: 'Collapse from quiet standing (no push): the fall layer starts directly.', direct: true, pushes: [] });
   // voluntary descent (injury director: sinking -> downed): strength 1 and a weak 0.4, from quiet standing
   out.push({ family: 'collapse', variant: 'descend', description: 'Voluntary slow descent from standing (startDescent, strength 1).', direct: true, pushes: [], fall: { start: 'descend' } });
+  // the judged descent: balance sinks to its half squat (sink 1 at 0.5 s, ~2 s ramp), then startDescent takes it down
+  out.push({ family: 'descend', variant: 'sink', description: 'bodyBalanceB sink 1 (from 0.5 s), then startDescent at 3.5 s (strength 1).', direct: true, pushes: [], sinkThen: 3.5, duration: DURATION + 2.5, fall: { start: 'descend' } });
+  out.push({ family: 'descend', variant: 'sink-weak', description: 'bodyBalanceB sink 1 (from 0.5 s), then startDescent at 3.5 s (strength 0.5).', direct: true, pushes: [], sinkThen: 3.5, duration: DURATION + 2.5, fall: { start: 'descend', strength: 0.5 } });
   out.push({ family: 'collapse', variant: 'descend-weak', description: 'Voluntary slow descent from standing, strength 0.4.', direct: true, pushes: [], fall: { start: 'descend', strength: 0.4 } });
   return out;
 }
