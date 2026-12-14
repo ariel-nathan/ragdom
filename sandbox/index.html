@@ -3,112 +3,181 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Active ragdoll sandbox</title>
+    <title>sinew playground</title>
   </head>
   <body>
     <canvas id="view"></canvas>
     <div id="banner" hidden></div>
 
-    <div id="panel">
-      <h1>Active ragdoll sandbox</h1>
+    <!--
+      Live mode. The character is the interface: drag a body part to push it.
+      Always visible: what the character is doing (top left) and a small toolbar (bottom).
+      On demand: the keyboard help (?) and the developer drawer (`).
+    -->
+    <div id="live">
+      <div id="status" aria-live="polite">
+        <span id="st-state" class="pill state-starting"><i class="dot"></i><span id="st-text">Starting</span></span>
+        <!-- Condition chips (wounded, bleeding, unconscious, ...) appear here when the injury behaviours report them. -->
+        <span id="st-conditions"></span>
+        <!-- Anything that is not the default (paused, slow motion, old balance controller, ...) is named here. -->
+        <span id="st-flags"></span>
+      </div>
 
-      <table id="hud">
-        <tr><td>world</td><td id="hud-source">real (src/world)</td></tr>
-        <tr><td>characters / bodies</td><td id="hud-counts">-</td></tr>
-        <tr><td>sim time</td><td id="hud-time">-</td></tr>
-        <tr><td>step() mean</td><td id="hud-step">-</td></tr>
-        <tr><td>render FPS</td><td id="hud-fps">-</td></tr>
-      </table>
-      <div class="row" hidden>
-        <label for="sel-char">Selected</label>
-        <select id="sel-char"></select>
+      <div id="corner">
+        <button id="btn-help" class="ghost" title="Keyboard and mouse (?)">?</button>
+        <button id="btn-dev" class="ghost" title="Developer tools (`)">Developer</button>
       </div>
-      <pre id="hud-sensors" class="mono"></pre>
-      <pre id="hud-timings" class="mono"></pre>
-      <pre id="hud-diag" class="mono"></pre>
-      <canvas id="strip" width="300" height="92" title="last 10 s: stability margin, COM speed, COM height, assist force"></canvas>
-      <pre id="hud-events" class="mono"></pre>
-      <h2>Behaviours</h2>
-      <div id="layers"></div>
-      <div class="row wrap">
-        <select id="sel-behaviour"></select>
-        <button id="btn-start-beh">Start</button>
-        <button id="btn-stop-all">Stop all</button>
-      </div>
-      <div id="params"></div>
 
-      <div class="row">
-        <button id="btn-pause" title="Space">Pause</button>
-        <button id="btn-step" title=".">Step</button>
-        <button id="btn-reset" title="R">Reset</button>
+      <div id="help" class="card" hidden>
+        <table>
+          <tr><td>Drag a body part</td><td>push it that way; a longer drag pushes harder</td></tr>
+          <tr><td>Click a body part</td><td>a quick tap, straight in</td></tr>
+          <tr><td>Shift + drag</td><td>keep pushing while the button is held</td></tr>
+          <tr><td>Drag empty space</td><td>orbit &middot; right-drag pan &middot; wheel zoom</td></tr>
+          <tr><td><kbd>R</kbd></td><td>reset</td></tr>
+          <tr><td><kbd>Space</kbd></td><td>pause / play</td></tr>
+          <tr><td><kbd>&rarr;</kbd> or <kbd>.</kbd></td><td>one frame forward (pauses)</td></tr>
+          <tr><td><kbd>1</kbd>&ndash;<kbd>4</kbd></td><td>speed 1&times; &frac12; &frac14; &#8530;</td></tr>
+          <tr><td><kbd>F</kbd></td><td>camera follows the character on / off</td></tr>
+          <tr><td><kbd>`</kbd></td><td>developer tools</td></tr>
+        </table>
       </div>
-      <div class="row">
-        <label for="sel-speed">Speed</label>
-        <select id="sel-speed">
-          <option value="1">1x</option>
-          <option value="0.5">0.5x</option>
-          <option value="0.25">0.25x</option>
-          <option value="0.1">0.1x</option>
-        </select>
-        <label class="inline"><input type="checkbox" id="chk-follow" /> Follow (F)</label>
+
+      <div id="hint">Drag a body part to push it &mdash; the longer the drag, the harder the push</div>
+
+      <div id="toolbar">
+        <!-- Tools (push now; hit / shoot with a weapon later). Only shown when there is more than one. -->
+        <div id="tools" class="seg" hidden></div>
+        <button id="btn-reset" title="Reset (R)"><span class="ico">&#8634;</span><span class="lbl">Reset</span></button>
+        <span class="sep"></span>
+        <button id="btn-pause" title="Pause / play (Space)"><span class="ico" id="pause-ico">&#10074;&#10074;</span><span class="lbl" id="pause-lbl">Pause</span></button>
+        <button id="btn-step" title="One frame forward (&rarr;)"><span class="ico">&#9655;|</span><span class="lbl">Step</span></button>
+        <div id="speeds" class="seg" title="Speed (1-4)">
+          <button data-speed="1" class="on">1&times;</button>
+          <button data-speed="0.5">&frac12;</button>
+          <button data-speed="0.25">&frac14;</button>
+          <button data-speed="0.1">&#8530;</button>
+        </div>
+        <span class="sep"></span>
+        <label id="ground"><span class="lbl">Ground</span> <select id="sel-terrain" title="Ground"></select></label>
       </div>
-      <div class="row">
-        <label for="rng-impulse">Impulse</label>
-        <input type="range" id="rng-impulse" min="1" max="300" step="1" value="40" />
-        <span id="val-impulse">40</span><span class="unit">N&middot;s</span>
-      </div>
-      <div class="row">
-        <label for="rng-force">Hold force</label>
-        <input type="range" id="rng-force" min="10" max="400" step="5" value="120" />
-        <span id="val-force">120</span><span class="unit">N</span>
-      </div>
-      <div class="row">
-        <label for="sel-terrain">Terrain</label>
-        <select id="sel-terrain"></select>
-      </div>
-      <div class="row">
-        <label for="sel-balance">Balance</label>
-        <select id="sel-balance" title="balance implementation: A = bodyBalance, B = bodyBalanceB, off = none (reloads)">
-          <option value="A">A (bodyBalance)</option>
-          <option value="B">B (bodyBalanceB)</option>
-          <option value="0">off</option>
-        </select>
-      </div>
-      <div class="row">
-        <label for="rng-tone">Tone</label>
-        <input type="range" id="rng-tone" min="0" max="2" step="0.05" value="1" />
-        <span id="val-tone">1.00</span>
-      </div>
-      <div class="row">
-        <label class="inline"><input type="checkbox" id="chk-pin" /> Pin pelvis</label>
-      </div>
-      <div class="row wrap">
-        <label class="inline"><input type="checkbox" id="chk-ov-com" checked /> COM</label>
-        <label class="inline"><input type="checkbox" id="chk-ov-capture" checked /> Capture pt</label>
-        <label class="inline"><input type="checkbox" id="chk-ov-support" checked /> Support</label>
-        <label class="inline"><input type="checkbox" id="chk-ov-feet" checked /> Feet</label>
-      </div>
-      <div class="row wrap">
-        <button id="btn-record">Record</button>
-        <span id="rec-actions" hidden>
-          <button id="btn-rec-replay">Replay</button>
-          <button id="btn-rec-download">Download .rec</button>
-        </span>
-        <span id="rec-note" class="unit"></span>
-      </div>
-      <div class="row wrap">
-        <label for="sel-scenario">Scenario</label>
-        <select id="sel-scenario"></select>
-        <input type="number" id="inp-seed" value="1" min="1" step="1" title="seed" />
-        <button id="btn-run">Run</button>
-        <span id="run-status" class="unit"></span>
-      </div>
-      <p class="hint">Click a body to shoot it along the view ray; press on a body and drag to aim (arrow), release to push; hold Shift for a sustained force while the button is down. Drag elsewhere to orbit, right-drag to pan, wheel to zoom.<br />
-        Space pause &middot; . step &middot; R reset &middot; F follow &middot; drop a .rec file to replay it<br />
-        Tone 0 = muscles off (a 2 N&middot;s chest nudge is added: a symmetric limp body can balance).</p>
+
+      <!-- Developer drawer: engineering tools, kept working for the people building the module. -->
+      <aside id="dev" hidden>
+        <header>
+          <strong>Developer</strong>
+          <button id="btn-dev-close" class="ghost" title="Close (`)">&times;</button>
+        </header>
+
+        <details open>
+          <summary>Simulation</summary>
+          <div class="row">
+            <label for="sel-balance">Balance</label>
+            <select id="sel-balance" title="Balance controller (reloads). ?balance=A|B|0">
+              <option value="B">current (bodyBalanceB)</option>
+              <option value="A">previous (bodyBalance, A)</option>
+              <option value="0">off</option>
+            </select>
+          </div>
+          <div class="row">
+            <label for="rng-tone">Tone</label>
+            <input type="range" id="rng-tone" min="0" max="2" step="0.05" value="1" title="Muscle tone. 0 = muscles off (a 2 N·s chest nudge is added: a symmetric limp body can balance)" />
+            <span id="val-tone" class="val">1.00</span>
+          </div>
+          <div class="row wrap">
+            <label class="inline"><input type="checkbox" id="chk-pin" /> Pin pelvis</label>
+            <label class="inline"><input type="checkbox" id="chk-follow" /> Follow camera (F)</label>
+          </div>
+          <div class="row" id="row-char" hidden>
+            <label for="sel-char">Character</label>
+            <select id="sel-char"></select>
+          </div>
+        </details>
+
+        <details open>
+          <summary>Push strength</summary>
+          <div class="row">
+            <label for="rng-impulse">Click</label>
+            <input type="range" id="rng-impulse" min="1" max="300" step="1" value="40" title="Impulse of a plain click (no drag)" />
+            <span id="val-impulse" class="val">40</span><span class="unit">N&middot;s</span>
+          </div>
+          <div class="row">
+            <label for="rng-maxpush">Longest drag</label>
+            <input type="range" id="rng-maxpush" min="20" max="600" step="10" value="300" title="Impulse of the longest drag" />
+            <span id="val-maxpush" class="val">300</span><span class="unit">N&middot;s</span>
+          </div>
+          <div class="row">
+            <label for="rng-force">Shift-hold</label>
+            <input type="range" id="rng-force" min="10" max="800" step="10" value="400" title="Force of the longest Shift-drag (sustained push)" />
+            <span id="val-force" class="val">400</span><span class="unit">N</span>
+          </div>
+        </details>
+
+        <details open>
+          <summary>Overlays</summary>
+          <div class="row wrap">
+            <label class="inline"><input type="checkbox" id="chk-ov-com" /> COM</label>
+            <label class="inline"><input type="checkbox" id="chk-ov-capture" /> Capture pt</label>
+            <label class="inline"><input type="checkbox" id="chk-ov-support" /> Support</label>
+            <label class="inline"><input type="checkbox" id="chk-ov-feet" /> Feet</label>
+            <label class="inline"><input type="checkbox" id="chk-ov-steps" /> Footsteps</label>
+          </div>
+        </details>
+
+        <details open>
+          <summary>Readouts</summary>
+          <table id="hud">
+            <tr><td>characters / bodies</td><td id="hud-counts">-</td></tr>
+            <tr><td>sim time</td><td id="hud-time">-</td></tr>
+            <tr><td>step() mean</td><td id="hud-step">-</td></tr>
+            <tr><td>render FPS</td><td id="hud-fps">-</td></tr>
+          </table>
+          <canvas id="strip" width="300" height="92" title="last 10 s: stability margin, COM speed, COM height, assist force"></canvas>
+          <pre id="hud-sensors" class="mono"></pre>
+          <pre id="hud-timings" class="mono"></pre>
+          <pre id="hud-diag" class="mono"></pre>
+          <pre id="hud-events" class="mono"></pre>
+        </details>
+
+        <details>
+          <summary>Behaviours</summary>
+          <div id="layers"></div>
+          <div class="row wrap">
+            <select id="sel-behaviour"></select>
+            <button id="btn-start-beh">Start</button>
+            <button id="btn-stop-all">Stop all</button>
+          </div>
+          <div id="params"></div>
+        </details>
+
+        <details>
+          <summary>Record &amp; replay</summary>
+          <div class="row wrap">
+            <button id="btn-record">Record</button>
+            <span id="rec-actions" hidden>
+              <button id="btn-rec-replay">Replay</button>
+              <button id="btn-rec-download">Download .rec</button>
+            </span>
+            <span id="rec-note" class="unit"></span>
+          </div>
+          <p class="note">Drop a .rec file anywhere on the page to replay it, or open <code>?replay=/reports/…/x.rec</code>.</p>
+        </details>
+
+        <details>
+          <summary>Scenarios</summary>
+          <div class="row wrap">
+            <select id="sel-scenario"></select>
+            <input type="number" id="inp-seed" value="1" min="1" step="1" title="seed" />
+            <button id="btn-run">Run</button>
+            <span id="run-status" class="unit"></span>
+          </div>
+        </details>
+
+        <p class="note">URL: <code>?terrain= &amp;balance=A|B|0 &amp;tone= &amp;pin=1 &amp;seed= &amp;characters= &amp;dev=1 &amp;replay=</code></p>
+      </aside>
     </div>
 
-    <!-- Replay mode (shown instead of #panel when a .rec file is loaded) -->
+    <!-- Replay mode (shown instead of the live UI when a .rec file is loaded) -->
     <div id="replay-panel" hidden>
       <h1 id="rp-title">Replay</h1>
       <table id="rp-info">
