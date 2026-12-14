@@ -17,7 +17,7 @@ const turn = Number(opt('turn', '0'));
 const world = await createWorld({ seed });
 const terrain = flatTerrain(world);
 const c = spawnOnTerrain(world, terrain, { heading: 0 });
-const cc = new CharacterController(c);
+const pj = opt('params', ''); const cc = new CharacterController(c, pj ? { params: JSON.parse(pj) } : {});
 const dt = 1 / 60;
 const total = 1 + T + 3;
 let steps = 0;
@@ -30,16 +30,18 @@ for (let i = 0; i < Math.round(total / dt); i++) {
   const on = t >= 1 && t < 1 + T;
   const a = turn * Math.max(0, t - 1);
   cc.setVelocity(on ? V * Math.sin(a) : 0, on ? V * Math.cos(a) : 0);
+  const pu = opt('push', ''); if (pu && i === 30) c.applyImpulse('pelvis', JSON.parse(pu));
   world.step();
   cc.update();
   for (const e of cc.events) {
-    if (e.type === 'footstep') { steps++; const d = cc.loco?.debug; const s = c.sensors; console.log(`  STEP ${e.foot} t=${t.toFixed(2)} at (${e.x.toFixed(3)},${e.z.toFixed(3)}) tgt (${d?.target[0]!.toFixed(3)},${d?.target[2]!.toFixed(3)}) com (${s.com[0]!.toFixed(3)},${s.com[2]!.toFixed(3)}) vel (${s.comVel[0]!.toFixed(2)},${s.comVel[2]!.toFixed(2)}) xi (${d?.xi[0]!.toFixed(3)},${d?.xi[1]!.toFixed(3)}) tiltDir (${s.tiltDirection[0]!.toFixed(2)},${s.tiltDirection[2]!.toFixed(2)}) tilt ${(s.tilt*57.3).toFixed(1)}`); }
+    if (e.type === 'footstep') { steps++; const d = cc.loco?.debug; const s = c.sensors; console.log(`  STEP ${e.foot} t=${t.toFixed(2)} at (${e.x.toFixed(3)},${e.z.toFixed(3)}) tgt (${d?.target[0]!.toFixed(3)},${d?.target[2]!.toFixed(3)}) com (${s.com[0]!.toFixed(3)},${s.com[2]!.toFixed(3)}) vel (${s.comVel[0]!.toFixed(2)},${s.comVel[2]!.toFixed(2)}) xi (${d?.xi[0]!.toFixed(3)},${d?.xi[1]!.toFixed(3)}) tiltDir (${s.tiltDirection[0]!.toFixed(2)},${s.tiltDirection[2]!.toFixed(2)}) tilt ${(s.tilt*57.3).toFixed(1)} predXi (${d?.predXi[0]!.toFixed(3)},${d?.predXi[1]!.toFixed(3)}) h ${d?.h.toFixed(3)} w ${d?.omega.toFixed(2)}`); }
     if (e.type !== 'footstep') console.log(`  t=${t.toFixed(2)} event ${JSON.stringify(e)}`);
   }
+  if (process.env.SWDBG && cc.loco && cc.loco.debug.phase === 1) { const d = cc.loco.debug, k = d.swingSide, f = k === 0 ? c.sensors.footL : c.sensors.footR; console.log(`   sw${k} t=${t.toFixed(3)} s=${d.swingS.toFixed(2)} foot=(${f.position[0]!.toFixed(3)},${f.position[1]!.toFixed(3)},${f.position[2]!.toFixed(3)}) fvz=${f.velocity[2]!.toFixed(2)} tgt=(${d.target[0]!.toFixed(3)},${d.target[2]!.toFixed(3)}) comz=${c.sensors.com[2]!.toFixed(3)} c=${f.contact?1:0}`); }
   if (i % Math.round(every / dt) === 0) {
     const s = c.sensors, st = s.states, p = c.rig.pelvis * STATE_STRIDE;
     const d = cc.loco?.debug;
-    console.log(`t=${t.toFixed(2)} ${cc.state.mode.padEnd(10)} ${cc.state.gait.padEnd(5)} com=(${s.com[0]!.toFixed(2)},${s.com[2]!.toFixed(2)}) v=${cc.state.speed.toFixed(2)} pelY=${st[p + 1]!.toFixed(3)} tilt=${(s.tilt * 57.3).toFixed(1)} ph=${d ? d.phase : '-'} sw=${d ? d.swingSide : '-'} s=${d ? d.swingS.toFixed(2) : '-'} short=${d ? d.shortfall.toFixed(2) : '-'} steps=${steps} cL=${s.footL.contact ? 1 : 0}${s.footR.contact ? 1 : 0} ffc=${d ? d.ffClamp.toFixed(2) : '-'} pelP=${(Math.asin(-s.pelvisForward[1]!)*57.3).toFixed(1)} chP=${(Math.asin(-s.chestForward[1]!)*57.3).toFixed(1)} roll=${(Math.asin(s.pelvisLeft[1]!)*57.3).toFixed(1)} cop=(${s.cop![0]!.toFixed(3)}) fL=${s.footL.position[0]!.toFixed(3)} fR=${s.footR.position[0]!.toFixed(3)} vx=${s.comVel[0]!.toFixed(2)} xix=${d ? d.xi[0]!.toFixed(3) : '-'}`);
+    console.log(`t=${t.toFixed(2)} ${cc.state.mode.padEnd(10)} ${cc.state.gait.padEnd(5)} com=(${s.com[0]!.toFixed(2)},${s.com[2]!.toFixed(2)}) v=${cc.state.speed.toFixed(2)} pelY=${st[p + 1]!.toFixed(3)} tilt=${(s.tilt * 57.3).toFixed(1)} ph=${d ? d.phase : '-'} sw=${d ? d.swingSide : '-'} s=${d ? d.swingS.toFixed(2) : '-'} short=${d ? d.shortfall.toFixed(2) : '-'} steps=${steps} sat=${sat()} cL=${s.footL.contact ? 1 : 0}${s.footR.contact ? 1 : 0} ffc=${d ? d.ffClamp.toFixed(2) : '-'} pelP=${(Math.asin(-s.pelvisForward[1]!)*57.3).toFixed(1)} chP=${(Math.asin(-s.chestForward[1]!)*57.3).toFixed(1)} roll=${(Math.asin(s.pelvisLeft[1]!)*57.3).toFixed(1)} cop=(${s.cop![0]!.toFixed(3)}) fL=${s.footL.position[0]!.toFixed(3)} fR=${s.footR.position[0]!.toFixed(3)} vx=${s.comVel[0]!.toFixed(2)} xix=${d ? d.xi[0]!.toFixed(3) : '-'}`);
   }
 }
 world.dispose();

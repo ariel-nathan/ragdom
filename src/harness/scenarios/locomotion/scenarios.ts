@@ -63,6 +63,11 @@ export const LOCO_SCENARIOS: readonly LocoSpec[] = [
   // stage 1: straight walking on flat with start / stop
   straight('loco-walk-1.4', 1.4, 10, 1),
   straight('loco-walk-0.8', 0.8, 10, 1),
+  // stage 1 staircase: 30 s at each speed
+  straight('loco-stair-0.8', 0.8, 30, 1),
+  straight('loco-stair-1.0', 1.0, 30, 1),
+  straight('loco-stair-1.2', 1.2, 30, 1),
+  straight('loco-stair-1.4', 1.4, 30, 1),
   {
     name: 'loco-start-stop', stage: 1, duration: T0 + 12, speed: 1.4, endStill: true,
     command: (t, o) => { const on = (t >= T0 && t < T0 + 4) || (t >= T0 + 7 && t < T0 + 10); o.vx = 0; o.vz = on ? 1.4 : 0; o.gait = GAIT_AUTO; },
@@ -98,7 +103,7 @@ export interface LocoRun {
   readonly seed: number;
   readonly dt: number;
   readonly n: number;
-  /** Per step: t, cmdVx, cmdVz, comX, comZ, vx, vz, pelvisY, pitch, roll, contactL, contactR, footLx, footLz, footRx, footRz, loco active (1/0), fallen (1/0) */
+  /** Per step: t, cmdVx, cmdVz, comX, comZ, vx, vz, pelvisY, pitch, roll, contactL, contactR, footLx, footLz, footRx, footRz, loco active (1/0), fallen (1/0), loco phase (-1 none), ankleSatL, ankleSatR, hipSatL, hipSatR, tilt toward heading (+ forward, rad, signed) */
   readonly data: Float64Array;
   readonly footsteps: { t: number; foot: 'l' | 'r'; x: number; z: number }[];
   readonly modes: { t: number; mode: string }[];
@@ -106,7 +111,7 @@ export interface LocoRun {
   readonly hash: string;
   readonly msPerStep: number;
 }
-export const COLS = 18;
+export const COLS = 24;
 
 /** Small seed-dependent push at t = 0.5 s so seeds differ (the simulation itself is deterministic). */
 function seedPush(seed: number): Vec3 {
@@ -128,6 +133,8 @@ export async function runLocomotion(spec: LocoSpec, seed: number, params?: Parti
   const sp = seedPush(seed);
   let h = 2166136261 >>> 0;
   const mix = (x: number): void => { const q = Math.round(x * 1e5) | 0; h = Math.imul(h ^ (q & 0xffff), 16777619) >>> 0; h = Math.imul(h ^ (q >>> 16), 16777619) >>> 0; };
+  const jt = new Float32Array(c.rig.jointCount * 4);
+  const aL = c.rig.jointIndex('ankle_l'), aR = c.rig.jointIndex('ankle_r'), hL = c.rig.jointIndex('hip_l'), hR = c.rig.jointIndex('hip_r');
   const w0 = performance.now();
   for (let i = 0; i < n; i++) {
     const t = i * dt;
@@ -153,6 +160,9 @@ export async function runLocomotion(spec: LocoSpec, seed: number, params?: Parti
     data[o + 12] = s.footL.position[0]!; data[o + 13] = s.footL.position[2]!;
     data[o + 14] = s.footR.position[0]!; data[o + 15] = s.footR.position[2]!;
     data[o + 16] = cc.loco ? 1 : 0; data[o + 17] = cc.state.mode === 'fallen' ? 1 : 0;
+    data[o + 18] = cc.loco ? cc.loco.debug.phase : -1;
+    if (c.readJointTorques && c.readJointTorques(jt)) { data[o + 19] = jt[4 * aL + 3]!; data[o + 20] = jt[4 * aR + 3]!; data[o + 21] = jt[4 * hL + 3]!; data[o + 22] = jt[4 * hR + 3]!; }
+    data[o + 23] = s.tilt * (s.tiltDirection[0]! * Math.sin(cc.state.heading) + s.tiltDirection[2]! * Math.cos(cc.state.heading));
     mix(st[p]!); mix(st[p + 1]!); mix(st[p + 2]!);
   }
   const msPerStep = (performance.now() - w0) / n;

@@ -8,7 +8,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { judgeLocomotion, LOCO_SCENARIOS, PLANNED, runLocomotion } from '../src/harness/scenarios/locomotion/index.js';
+import { judgeLocomotion, LOCO_SCENARIOS, PLANNED, runLocomotion, staircaseRow, type StairRow } from '../src/harness/scenarios/locomotion/index.js';
 import type { Check } from '../src/harness/types.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -20,11 +20,13 @@ const selected = LOCO_SCENARIOS.filter((s) => (!stages || stages.includes(s.stag
 
 interface Row { scenario: string; seed: number; pass: boolean; checks: Check[]; hash: string; msPerStep: number }
 const rows: Row[] = [];
+const stair: StairRow[] = [];
 let detBad = 0, detN = 0;
 for (const spec of selected) {
   for (const seed of seeds) {
     const run = await runLocomotion(spec, seed, params);
     const checks = judgeLocomotion(run, spec);
+    stair.push(staircaseRow(run, spec));
     rows.push({ scenario: spec.name, seed, pass: checks.every((c) => c.pass), checks, hash: run.hash, msPerStep: run.msPerStep });
   }
   const again = await runLocomotion(spec, seeds[0]!, params);
@@ -45,10 +47,14 @@ for (const spec of selected) {
   const val = (name: string): string => { const c = r0.checks.find((x) => x.name === name || x.name === `info: ${name}`); return c ? c.value.toFixed(2) : '-'; };
   lines.push(`${spec.name.padEnd(w)}${String(spec.stage).padEnd(6)}${`${rs.filter((r) => r.pass).length}/${rs.length}`.padEnd(7)}${f || '-'} | fellAt ${val('fell at')} steps ${val('footsteps')} v ${val('mean speed')}`);
 }
+lines.push('', 'walking table (from 2 s after the command start until 0.5 s before a fall or the command end; per seed):');
+lines.push('scenario         seed  cmd  survived steps  speed  stepL (model)  DS s (model)  pelvisY  chestPitch  ankleSat SS/DS  hipSat  fall');
+const f2 = (x: number, d = 2): string => (Number.isFinite(x) ? x.toFixed(d) : '-');
+for (const r of stair) lines.push(`${r.scenario.padEnd(17)}${String(r.seed).padEnd(6)}${f2(r.commanded, 1).padEnd(5)}${f2(r.survived, 1).padEnd(9)}${String(r.steps).padEnd(7)}${f2(r.speed).padEnd(7)}${`${f2(r.stepLength)} (${f2(r.stepLengthModel)})`.padEnd(15)}${`${f2(r.dsTime)} (${f2(r.dsModel)})`.padEnd(14)}${f2(r.pelvisY, 3).padEnd(9)}${f2(r.chestPitchDeg, 1).padEnd(12)}${`${f2(r.ankleSatSingle)}/${f2(r.ankleSatDouble)}`.padEnd(16)}${f2(r.hipSat).padEnd(8)}${r.fall}`);
 lines.push('', `determinism: ${detN - detBad}/${detN} scenarios reproduce the seed-${seeds[0]} hash`);
 lines.push(`not built yet: ${PLANNED.join(', ')}`);
 lines.push('', `PASS ${rows.filter((r) => r.pass).length}/${rows.length} runs`);
 console.log(lines.join('\n'));
 const outDir = resolve(root, values.out!);
 mkdirSync(outDir, { recursive: true });
-writeFileSync(join(outDir, 'summary.json'), JSON.stringify({ seeds, rows, determinism: { n: detN, bad: detBad } }, null, 1));
+writeFileSync(join(outDir, 'summary.json'), JSON.stringify({ seeds, params, stair, rows, determinism: { n: detN, bad: detBad } }, null, 1));

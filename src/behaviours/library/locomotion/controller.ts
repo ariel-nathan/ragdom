@@ -74,6 +74,10 @@ export interface LocomotionDebug {
   swingTime: number;
   dsTime: number;
   ffClamp: number;
+  /** Capture point predicted at touchdown when the step was first planned (x, z), and the ω / pendulum height used. */
+  readonly predXi: Float64Array;
+  omega: number;
+  h: number;
 }
 
 export interface LocomotionController extends Behaviour {
@@ -97,6 +101,12 @@ const TORSO_KP = 900, TORSO_KD = 90;
 const SPLIT_LEN = 0.08;
 /** Extra lateral offset of the foothold beyond the periodic-gait one (m). */
 const LAT_MARGIN = 0.03;
+/** Extra distance the capture point is kept inside the foot that stays, at lift-off (m): the load reaches a new
+ *  foot late and the ankle cannot move the centre of pressure to the sole's outer edge, so a capture point that
+ *  overshoots the periodic offset cannot be brought back. */
+const DS_LAT_MARGIN = 0.02;
+/** Largest distance of the measured centre of pressure from the stance sole centre used in the prediction (m). */
+const COP_REACH = 0.2;
 /** A swing foot touching the ground within this distance of its foothold (m) has landed. */
 const TD_NEAR = 0.12;
 
@@ -163,7 +173,7 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
 
   const debug: LocomotionDebug = {
     phase: 0, swingSide: -1, swingS: 0, gait: 0, stridePhase: 0, vCmd, heading: 0, turnRate: 0, xi, target, shortfall: 0, standing: false,
-    steps: 0, swingTime: 0, dsTime: 0, ffClamp: 1,
+    steps: 0, swingTime: 0, dsTime: 0, ffClamp: 1, predXi: new Float64Array(2), omega: 0, h: 0,
   };
 
   // ---- helpers -------------------------------------------------------------------------------------------
@@ -252,10 +262,19 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
     const s = v.t / v.swingDur;
     if (!first && s > 0.8) return;
     const tau = Math.max(0, v.swingDur - v.t);
-    // centre of pressure: the stance sole centre
+    // the capture point diverges from the centre of pressure: the measured one under the stance foot (the sole
+    // centre is a poor stand-in: a foot placed ahead loads its heel, the ankle and the torso servo move it), kept
+    // within the sole; the stance sole centre stays the frame of the reach limits
     const px = planted[3 * st]!, pz = planted[3 * st + 2]!;
+    const cop = ctx.sensors.cop;
+    let cx = px, cz = pz;
+    if (cop && cop[0] === cop[0] && contact[st] === 1) {
+      const ox = cop[0]! - px, oz = cop[2]! - pz, ol = Math.sqrt(ox * ox + oz * oz), om = COP_REACH;
+      cx = px + (ol > om ? ox * om / ol : ox); cz = pz + (ol > om ? oz * om / ol : oz);
+    }
     const e = Math.exp(v.omega * tau);
-    const tdx = px + (xi[0]! - px) * e, tdz = pz + (xi[1]! - pz) * e;
+    const tdx = cx + (xi[0]! - cx) * e, tdz = cz + (xi[1]! - cz) * e;
+    if (first) { debug.predXi[0] = tdx; debug.predXi[1] = tdz; }
     const T = v.swingDur + Math.max(0.05, gp.doubleSupport);
     const sp = Math.sqrt(vCmd[0]! * vCmd[0]! + vCmd[1]! * vCmd[1]!);
     const eT = Math.exp(v.omega * T);
@@ -536,7 +555,7 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
       const st = 1 - v.sw, side = v.sw === 0 ? 1 : -1;
       const W = Math.max(params.minWidth, gp.stepWidth * params.stepWidthScale);
       const T = v.swingDur + v.dsDur;
-      const bIn = W / (1 + Math.exp(v.omega * T)) * Math.exp(v.omega * v.dsDur);
+      const bIn = W / (1 + Math.exp(v.omega * T)) * Math.exp(v.omega * v.dsDur) + DS_LAT_MARGIN;
       const latSt = footPos[3 * st]! * lx + footPos[3 * st + 2]! * lz;
       const latXi = xi[0]! * lx + xi[1]! * lz;
       const pLat = latXi + DS_KXI * (latXi - (latSt + side * bIn));
@@ -659,13 +678,14 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
       const ph = s.pendulumHeight ?? s.comHeight;
       v.h = Math.max(0.4, ph === ph ? ph : 0.9);
       v.omega = Math.sqrt(G / v.h);
+      debug.omega = v.omega; debug.h = v.h;
       xi[0] = com[0]! + vel[0]! / v.omega; xi[1] = com[2]! + vel[2]! / v.omega;
       updateCommand(ctx);
       checkGiveUp(ctx);
       if (v.phase !== PHASE_LOST) {
         logic(ctx);
         ensurePlanted();
-        if (v.shortfall > params.recoverDistance && !v.recoverSent) { v.recoverSent = true; recEv.distance = v.shortfall; ctx.emit('recover', recEv); }
+        if (params.recoverHandOver > 0.5 && v.shortfall > params.recoverDistance && !v.recoverSent) { v.recoverSent = true; recEv.distance = v.shortfall; ctx.emit('recover', recEv); }
       }
       if (v.gaitSent !== v.gait) { v.gaitSent = v.gait; gaitEv.gait = v.gait === GAIT_RUN ? 'run' : 'walk'; ctx.emit('gaitChanged', gaitEv); }
       // stride phase between touchdowns

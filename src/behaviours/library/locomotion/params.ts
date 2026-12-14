@@ -81,4 +81,8 @@ export const LOCOMOTION_PARAMS = {
     default: 0.55, min: 0.2, max: 2, unit: 'm',
     doc: 'Ask for a hand-over to the balance controller when the capture point runs further than this beyond where the gait can place the next foot.',
   },
+  recoverHandOver: {
+    default: 1, min: 0, max: 1, step: 1,
+    doc: '1: emit recover (the director hands over to bodyBalanceB) when the capture point is out of reach; 0: never (pure walking, for judging the gait alone).',
+  },
 } as const;

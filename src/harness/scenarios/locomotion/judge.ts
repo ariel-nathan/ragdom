@@ -19,6 +19,7 @@
 import { expectAtLeast, expectAtMost, expectTrue } from '../../checks.js';
 import type { Check } from '../../types.js';
 import { COLS, type LocoRun, type LocoSpec } from './scenarios.js';
+import { createGaitParams, gaitAt, GAIT_WALK } from '../../../behaviours/library/locomotion/gait.js';
 
 export const TARGETS = {
   speedErrFrac: 0.15,
@@ -117,4 +118,53 @@ export function judgeLocomotion(run: LocoRun, spec: LocoSpec): Check[] {
   out.push(info('recover hand-overs', run.modes.filter((x) => x.mode === 'recovering').length));
   out.push(expectAtMost('wall time per step', run.msPerStep, TARGETS.msPerStep, 'ms'));
   return out;
+}
+
+/** One row of the speed-staircase table (measured over the walking part: 2 s after the command until a fall or the command ends). */
+export interface StairRow {
+  scenario: string; seed: number; commanded: number; survived: number; steps: number;
+  speed: number; stepLength: number; stepLengthModel: number; dsTime: number; dsModel: number;
+  pelvisY: number; chestPitchDeg: number; ankleSatSingle: number; ankleSatDouble: number; hipSat: number;
+  /** Fall direction relative to the heading: 'fwd' | 'back' | 'side' | '-' (no fall). */
+  fall: string;
+}
+
+export function staircaseRow(run: LocoRun, spec: LocoSpec): StairRow {
+  const { data, n } = run;
+  const col = (i: number, c: number): number => data[i * COLS + c]!;
+  let fellAt = Infinity, fallIdx = -1;
+  for (let i = 0; i < n; i++) if (col(i, 17) > 0 || col(i, 7) < 0.6) { fellAt = col(i, 0); fallIdx = i; break; }
+  let cmdEnd = 0;
+  for (let i = 0; i < n; i++) if (Math.hypot(col(i, 1), col(i, 2)) > 0.05) cmdEnd = col(i, 0);
+  const t0 = 3, t1 = Math.min(cmdEnd, fellAt - 0.5);
+  let m = 0, v = 0, py = 0, pitch = 0, ds = 0, ssN = 0, ssSat = 0, dsN = 0, dsSat = 0, hip = 0;
+  for (let i = 0; i < n; i++) {
+    const t = col(i, 0);
+    if (t < t0 || t >= t1) continue;
+    m++; v += Math.hypot(col(i, 5), col(i, 6)); py += col(i, 7); pitch += col(i, 8);
+    const ph = col(i, 18);
+    if (ph === 0) { ds++; dsN++; dsSat += col(i, 19) > 0 || col(i, 20) > 0 ? 1 : 0; }
+    else if (ph === 1) { ssN++; const stanceL = col(i, 10) > 0 && col(i, 11) === 0; ssSat += (stanceL ? col(i, 19) : col(i, 20)) > 0 ? 1 : 0; }
+    hip += col(i, 21) > 0 || col(i, 22) > 0 ? 1 : 0;
+  }
+  const fs = run.footsteps.filter((f) => f.t >= t0 && f.t < t1);
+  let len = 0;
+  for (let k = 1; k < fs.length; k++) len += Math.hypot(fs[k]!.x - fs[k - 1]!.x, fs[k]!.z - fs[k - 1]!.z);
+  const g = gaitAt(GAIT_WALK, spec.speed, createGaitParams());
+  let fall = '-';
+  if (fallIdx >= 0) {
+    const j = Math.max(0, fallIdx - 6), along = col(j, 23), tilt = Math.max(Math.abs(along), 1e-6);
+    // tilt magnitude from pitch/roll is not stored; classify by the signed along-heading tilt against the total
+    fall = Math.abs(col(j, 9)) > Math.abs(along) ? 'side' : along > 0 ? 'fwd' : 'back';
+    void tilt;
+  }
+  const dt = run.dt;
+  return {
+    scenario: run.scenario, seed: run.seed, commanded: spec.speed,
+    survived: Math.min(fellAt, cmdEnd) - 1, steps: run.footsteps.length,
+    speed: m ? v / m : NaN, stepLength: fs.length > 1 ? len / (fs.length - 1) : NaN, stepLengthModel: g.stepLength,
+    dsTime: fs.length > 1 ? (ds * dt) / (fs.length - 1) : NaN, dsModel: g.doubleSupport,
+    pelvisY: m ? py / m : NaN, chestPitchDeg: m ? (pitch / m) * D : NaN,
+    ankleSatSingle: ssN ? ssSat / ssN : NaN, ankleSatDouble: dsN ? dsSat / dsN : NaN, hipSat: m ? hip / m : NaN, fall,
+  };
 }
