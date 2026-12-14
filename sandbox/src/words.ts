@@ -84,7 +84,16 @@ export function severityWord(sev: number): string {
  * Condition chips for the status line: the injury stage in plain words, then what is happening to the
  * wounds. Unconscious and dead are shown in the state pill instead (they are what the body is doing).
  */
-export function conditionWords(c: { stage: InjuryStage; bleeding: boolean; handOnWound: boolean; bandaged: boolean }): string[] {
+/** Bleed classes, mildest first (the injury model's BleedClass). */
+export const BLEED_ORDER = ['none', 'trickle', 'steady', 'heavy', 'arterial'] as const;
+/** The worst of some bleed classes ('none' for none). */
+export function worstBleed(classes: Iterable<string>): string {
+  let best = 0;
+  for (const c of classes) best = Math.max(best, (BLEED_ORDER as readonly string[]).indexOf(c));
+  return BLEED_ORDER[best]!;
+}
+
+export function conditionWords(c: { stage: InjuryStage; bleeding: boolean; handOnWound: boolean; bandaged: boolean; worst?: string }): string[] {
   const out: string[] = [];
   switch (c.stage) {
     case 'wounded': out.push('Wounded'); break;
@@ -94,7 +103,7 @@ export function conditionWords(c: { stage: InjuryStage; bleeding: boolean; handO
   }
   if (c.stage === 'healthy' || c.stage === 'dead') return out;
   if (c.bandaged) out.push('Bandaged');
-  else if (c.bleeding) out.push('Bleeding');
+  else if (c.bleeding) out.push(c.worst === 'arterial' ? 'Arterial bleed' : c.worst === 'heavy' ? 'Bleeding heavily' : 'Bleeding');
   if (c.handOnWound) out.push('Hand on wound');
   return out;
 }
@@ -123,6 +132,8 @@ export interface StateInputs {
   readonly injuryStage?: InjuryStage;
   /** The protective fall layer: falling until it settles, then down. */
   readonly fall?: 'falling' | 'down';
+  /** Walking (experimental locomotion): measured speed m/s. */
+  readonly walking?: number;
 }
 
 export function characterState(s: StateInputs): CharacterState {
@@ -130,6 +141,7 @@ export function characterState(s: StateInputs): CharacterState {
   if (s.injuryStage === 'unconscious') return { label: 'Unconscious', tone: 'down' };
   if (s.fall === 'falling') return { label: 'Falling', tone: 'bad' };
   if (s.fall === 'down') return { label: 'Down', tone: 'down' };
+  if (s.walking !== undefined) return { label: `Walking ${s.walking.toFixed(1)} m/s`, tone: 'busy' };
   if (LYING.includes(s.posture)) return { label: 'Down', tone: 'down' };
   if (LOW.includes(s.posture)) return { label: s.posture === 'kneeling' ? 'On its knees' : 'On the ground', tone: 'down' };
   if (s.balanceLost) return { label: 'Falling', tone: 'bad' };

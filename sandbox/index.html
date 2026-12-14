@@ -43,7 +43,8 @@
           <tr><td>Shift + drag</td><td>keep pushing while the button is held</td></tr>
           <tr><td><kbd>P</kbd> / <kbd>H</kbd></td><td>Push or Hit tool (Hit: click to wound, drag to aim and hit harder)</td></tr>
           <tr><td><kbd>B</kbd></td><td>bandage the wounds</td></tr>
-          <tr><td><kbd>W</kbd></td><td>show / hide the wound dots</td></tr>
+          <tr><td><kbd>O</kbd></td><td>show / hide the wound dots</td></tr>
+          <tr><td><kbd>W</kbd> / <kbd>S</kbd></td><td>walk / stop (Developer &gt; Walking, experimental): straight ahead along the start heading only, it cannot turn yet</td></tr>
           <tr><td>Drag empty space</td><td>orbit &middot; right-drag pan &middot; wheel zoom</td></tr>
           <tr><td><kbd>R</kbd></td><td>reset</td></tr>
           <tr><td><kbd>Space</kbd></td><td>pause / play</td></tr>
@@ -75,6 +76,14 @@
           <button data-speed="0.25">&frac14;</button>
           <button data-speed="0.1">&#8530;</button>
         </div>
+        <span class="sep" id="walk-sep" hidden></span>
+        <div id="walk" class="seg" hidden title="Walk straight ahead along the start heading (W walk, S stop). Experimental: no turning yet.">
+          <button data-walk="0">Stand</button>
+          <button data-walk="0.2">0.2</button>
+          <button data-walk="0.4">0.4</button>
+          <button data-walk="0.6">0.6</button>
+          <button data-walk="0.8" class="risky" title="0.8 m/s and faster: falls after a few steps today">0.8+ (falls)</button>
+        </div>
         <span class="sep"></span>
         <label id="ground"><span class="lbl">Ground</span> <select id="sel-terrain" title="Ground"></select></label>
       </div>
@@ -103,6 +112,9 @@
               <option value="classic">held (old)</option>
               <option value="off">off (balance only)</option>
             </select>
+          </div>
+          <div class="row">
+            <label class="inline" title="Experimental locomotion: the character walks straight ahead (W / S, speeds in the toolbar); it replaces the standing balance while moving. Changing it resets. Remembered; ?walking=1"><input type="checkbox" id="chk-walking" /> Walking (experimental)</label>
           </div>
           <div class="row">
             <label for="sel-falls">Falls</label>
@@ -153,7 +165,7 @@
             <label class="inline"><input type="checkbox" id="chk-ov-support" /> Support</label>
             <label class="inline"><input type="checkbox" id="chk-ov-feet" /> Feet</label>
             <label class="inline"><input type="checkbox" id="chk-ov-steps" /> Footsteps</label>
-            <label class="inline" title="Wound dots on the body, live and in recordings (W)"><input type="checkbox" id="chk-ov-wounds" checked /> Wounds</label>
+            <label class="inline" title="Wound dots on the body, live and in recordings (O)"><input type="checkbox" id="chk-ov-wounds" checked /> Wounds</label>
           </div>
         </details>
 
@@ -225,7 +237,7 @@
           </div>
         </details>
 
-        <p class="note">URL: <code>?terrain= &amp;balance=A|B|0 &amp;arms=natural|classic|off &amp;falls=protective|old &amp;tone= &amp;pin=1 &amp;seed= &amp;characters= &amp;dev=1 &amp;replay=</code></p>
+        <p class="note">URL: <code>?terrain= &amp;balance=A|B|0 &amp;arms=natural|classic|off &amp;falls=protective|old &amp;walking=1 &amp;tone= &amp;pin=1 &amp;seed= &amp;characters= &amp;dev=1 &amp;replay=</code></p>
       </aside>
     </div>
 
@@ -251,11 +263,11 @@
       <ul id="rp-eventlist"></ul>
       <div class="row">
         <label class="inline"><input type="checkbox" id="rp-follow" checked /> Follow (F)</label>
-        <label class="inline"><input type="checkbox" id="rp-wounds" checked /> Wounds (W)</label>
+        <label class="inline"><input type="checkbox" id="rp-wounds" checked /> Wounds (O)</label>
         <button id="rp-live">Back to live</button>
       </div>
       <p class="hint">Space play/pause &middot; &larr; &rarr; step (Shift: 10) &middot; Home/End &middot; R restart<br />
-        1-4 speed (1x, 0.5x, 0.25x, 0.1x) &middot; F follow &middot; W wounds &middot; drop a .rec file to load another</p>
+        1-4 speed (1x, 0.5x, 0.25x, 0.1x) &middot; F follow &middot; O wounds &middot; drop a .rec file to load another</p>
     </div>
     <div id="replay-bar" hidden>
       <div class="row">

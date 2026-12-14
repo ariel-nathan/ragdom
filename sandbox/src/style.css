@@ -304,6 +304,8 @@ body.dev-open #toolbar { left: calc(50% - 170px); }
 #toolbar .seg button, #subbar .seg button { border: 0; border-radius: 0; padding: 0 9px; background: #2a313c; color: var(--muted); }
 #toolbar .seg button + button, #subbar .seg button + button { border-left: 1px solid #424b59; }
 #toolbar .seg button.on, #subbar .seg button.on { background: #434c5a; color: var(--ink); }
+#toolbar #walk button.risky { color: #ffcf7a; }
+#walk-sep[hidden], #walk[hidden] { display: none; }
 #tools button.on[data-tool="hit"] { background: #6a2a2a; color: #ffe3df; }
 #toolbar button.active { background: #5a4a1e; border-color: #a8852e; }
 

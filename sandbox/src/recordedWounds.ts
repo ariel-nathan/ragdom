@@ -2,7 +2,9 @@
  * Wounds in recordings. Live mode writes self-sufficient marks (source 'scenario') on the recording:
  *
  *   injury:wound     character, id, part (body name), lx ly lz (point in the body's frame), kind, zone, severity,
- *                    bleeding, bandaged (written at the hit, and for wounds already there when recording starts)
+ *                    bleeding, bandaged, bleedClass, arterial (artery or '') (written at the hit, and for wounds
+ *                    already there when recording starts)
+ *   injury:bleedClass    character, wound, from, to   (none | trickle | steady | heavy | arterial)
  *   injury:bleedStart / injury:bleedStop   character, wound (id), reason (stop: clotted | bandaged | healed)
  *   injury:bandage   character            (every open wound bandaged)
  *   injury:heal      character            (every wound closed)
@@ -15,7 +17,7 @@
  */
 import { POSE_STRIDE } from '../../src/core/types';
 import type { RecordedEvent, Recording } from '../../src/harness/types';
-import { conditionWords } from './words';
+import { conditionWords, worstBleed } from './words';
 
 export interface RecWound {
   readonly id: number;
@@ -26,6 +28,9 @@ export interface RecWound {
   bleeding: boolean;
   bandaged: boolean;
   pressure: boolean;
+  /** Bleed class ('' in recordings made before classes existed). */
+  bleedClass: string;
+  readonly arterial: string;
 }
 
 export interface RecWoundState {
@@ -69,11 +74,13 @@ export function woundStateAt(rec: Recording, events: readonly RecordedEvent[], s
         wounds.push({
           id: num(d.id, -1), character: ci, body: bodyIndex(rec, ci, d.part), local: [num(d.lx), num(d.ly), num(d.lz)],
           bleeding: d.bleeding !== false, bandaged: d.bandaged === true, pressure: false,
+          bleedClass: typeof d.bleedClass === 'string' ? d.bleedClass : '', arterial: typeof d.arterial === 'string' ? d.arterial : '',
         });
         break;
       }
       case 'injury:bleedStart': for (const w of wounds) if (mine(w) && w.id === id) w.bleeding = true; break;
       case 'injury:bleedStop': for (const w of wounds) if (mine(w) && w.id === id) w.bleeding = false; break;
+      case 'injury:bleedClass': if (typeof d.to === 'string') for (const w of wounds) if (mine(w) && w.id === id) w.bleedClass = d.to; break;
       case 'injury:bandage': for (const w of wounds) if (mine(w)) w.bandaged = true; break;
       case 'injury:pressure': for (const w of wounds) if (mine(w)) w.pressure = w.id === id ? d.on === true : false; break;
       case 'injury:stageChanged': if (typeof d.to === 'string') stage.set(ci, d.to); break;
@@ -95,6 +102,7 @@ export function recConditions(s: RecWoundState, character: number): string[] {
     bleeding: ws.some((w) => w.bleeding),
     handOnWound: ws.some((w) => w.pressure),
     bandaged: ws.length > 0 && ws.every((w) => w.bandaged),
+    worst: worstBleed(ws.filter((w) => w.bleeding).map((w) => w.bleedClass)),
   });
 }
 
