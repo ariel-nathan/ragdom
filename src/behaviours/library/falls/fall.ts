@@ -55,7 +55,7 @@ export interface FallParams {
   consciousness: number; passiveTone: number; start: 'balanceLost' | 'direct' | 'descend'; reactTime: number;
   strength: number; descendTime: number; descendTone: number; descendFallDistance: number;
   descendFeedback: number; descendAnkleGain: number; descendHipGain: number; descendLateralGain: number; descendLead: number;
-  descendTolerance: number; descendKneelTime: number; descendLoadN: number; descendHold: number; descendHandLead: number; descendWait: number; descendBeginTolerance: number; descendBeginSpeed: number; descendBeginTime: number; descendIntegral: number; descendHandShare: number; descendToeLead: number; descendHandTouchN: number; descendLeanTime: number; descendHandWeightN: number; descendRoute: 'kneel' | 'sit'; descendSitLetGoY: number; descendSitHandBack: number; descendLieTime: number; descendSitSideReach: number; descendSinkSpeed: number; descendSitSideBack: number; descendSitTouchY: number; descendForearm: number; descendForearmY: number; descendForearmTime: number; descendHeadSpeed: number; descendForearmShare: number; descendForearmYield: number; descendAssist: number; descendSide: 'none' | 'left' | 'right'; descendSideShift: number; descendSideAbd: number; rollDoneSpeed: number; rollDoneTime: number;
+  descendTolerance: number; descendKneelTime: number; descendLoadN: number; descendHold: number; descendHandLead: number; descendWait: number; descendBeginTolerance: number; descendBeginSpeed: number; descendBeginTime: number; descendIntegral: number; descendHandShare: number; descendToeLead: number; descendHandTouchN: number; descendLeanTime: number; descendHandWeightN: number; descendRoute: 'kneel' | 'sit'; descendSitLetGoY: number; descendSitHandBack: number; descendLieTime: number; descendSitSideReach: number; descendSinkSpeed: number; descendSitSideBack: number; descendSitTouchY: number; descendForearm: number; descendForearmY: number; descendForearmTime: number; descendHeadSpeed: number; descendForearmShare: number; descendForearmYield: number; descendFootFriction: number; descendAssist: number; descendSide: 'none' | 'left' | 'right'; descendSideShift: number; descendSideAbd: number; rollDoneSpeed: number; rollDoneTime: number;
   braceTone: number; headTone: number; trunkTone: number; legTone: number;
   yieldTone: number; yieldDamping: number; trunkYieldTone: number; yieldTime: number;
   settleDelay: number; settleSpeed: number; settleTimeout: number; relaxTime: number;
@@ -437,6 +437,13 @@ export class BodyFall {
   update(ctx: BehaviourContext): BehaviourStatus {
     const S = this.S, p = this.params, s = ctx.sensors, dt = ctx.dt;
     if (S[4] !== 1) this.onStart(ctx);
+    // falls and descents opt out of the optional muscle gravity compensation (gravity is meant to act here)
+    ctx.out.gravityScale?.fill(0);
+    // staged kneel descent: slippery feet (descendFootFriction) from the hands stage on, so the feet can slide back and the
+    // knees reach the floor (with the heels down the ankle limit holds the knees ~0.4 m up)
+    if (p.descendFootFriction !== 1 && this.dc >= 2 && p.descendRoute === 'kneel' && this.debug.phase < PHASE_SETTLE && ctx.out.frictionScale) {
+      ctx.out.frictionScale[this.feet[0]!] = p.descendFootFriction; ctx.out.frictionScale[this.feet[1]!] = p.descendFootFriction;
+    }
     if (this.dcWait === 1 && this.descentWait(ctx)) return 'running';
     S[0] = ctx.elapsed;
     const t = ctx.elapsed;
