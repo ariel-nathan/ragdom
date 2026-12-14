@@ -30,6 +30,7 @@ import type { RigInfo } from '../rig/types.js';
 import type { PartContacts } from '../sensors/types.js';
 import { CONTACT_STRIDE } from '../backend/types.js';
 import { STATE_STRIDE } from '../core/types.js';
+import { hypot3 } from '../core/math.js';
 
 export interface InertiaGainsOptions {
   /**
@@ -84,7 +85,7 @@ export function createInertiaGains(rig: RigInfo, o: InertiaGainsOptions): Inerti
     const axes = jd.type === 'hinge' ? [jd.axis] : [jd.swing1.axis, jd.swing2.axis, jd.twistAxis];
     nAxes[j] = axes.length;
     for (let a = 0; a < axes.length; a++) {
-      const v = axes[a]!, l = Math.hypot(v[0], v[1], v[2]) || 1;
+      const v = axes[a]!, l = hypot3(v[0], v[1], v[2]) || 1;
       rot(qx, qy, qz, qw, v[0] / l, v[1] / l, v[2] / l, axesLocal, 9 * j + 3 * a);
     }
     iRest[j] = Math.max(1e-9, rig.jointChainInertia[j]!);

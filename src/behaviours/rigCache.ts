@@ -5,6 +5,7 @@
  */
 import type { JointDef, RigInfo } from '../rig/types.js';
 import { createLimitFrames } from '../rig/limits.js';
+import { hypot3 } from '../core/math.js';
 
 export const KIND_HINGE = 0;
 export const KIND_SWING_TWIST = 1;
@@ -52,7 +53,7 @@ const caches = new WeakMap<RigInfo, RigCache>();
 const DEG = Math.PI / 180;
 
 function unit3(v: readonly number[], what: string): [number, number, number] {
-  const l = Math.hypot(v[0]!, v[1]!, v[2]!);
+  const l = hypot3(v[0]!, v[1]!, v[2]!);
   if (!(l > 1e-9)) throw new Error(`rig: zero axis for ${what}`);
   return [v[0]! / l, v[1]! / l, v[2]! / l];
 }

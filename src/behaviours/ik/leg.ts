@@ -19,6 +19,7 @@
 import type { PoseArray, RigInfo } from '../../rig/types.js';
 import { clampJointToLimits } from '../pose.js';
 import { conjInto, mulInto } from '../quat.js';
+import { hypot3 } from '../../core/math.js';
 import {
   frameFromXY, frameFromYZ, mat3MulTN, matrixFromQuat, quatFromMatrix, solveTwoBone, type TwoBoneResult,
 } from './twoBone.js';
@@ -123,8 +124,8 @@ export function createLegIk(rig: RigInfo, side: 'l' | 'r'): LegIk {
   const soleOffsetWorld0 = [sole0[0]! - ankle0[0], sole0[1]! - ankle0[1], sole0[2]! - ankle0[2]];
   const soleLocal = new Float64Array(3); // in the foot body frame
   rot(Rf0inv, 0, soleOffsetWorld0, 0, soleLocal, 0);
-  const L1 = Math.hypot(knee0[0] - hip0[0], knee0[1] - hip0[1], knee0[2] - hip0[2]);
-  const L2 = Math.hypot(ankle0[0] - knee0[0], ankle0[1] - knee0[1], ankle0[2] - knee0[2]);
+  const L1 = hypot3(knee0[0] - hip0[0], knee0[1] - hip0[1], knee0[2] - hip0[2]);
+  const L2 = hypot3(ankle0[0] - knee0[0], ankle0[1] - knee0[1], ankle0[2] - knee0[2]);
   // rest segment frames (y = up along the segment, z ≈ forward, x = hinge axis)
   const Bt0 = new Float64Array(9), Bs0 = new Float64Array(9);
   frameFromYZ([hip0[0] - knee0[0], hip0[1] - knee0[1], hip0[2] - knee0[2]], 0, [0, 0, 1], 0, Bt0);
@@ -136,7 +137,7 @@ export function createLegIk(rig: RigInfo, side: 'l' | 'r'): LegIk {
     const kd = rig.def.parts[shin]!.joint!;
     if (kd.type !== 'hinge') throw new Error('createLegIk: knee must be a hinge');
     const ax = kd.axis;
-    const al = Math.hypot(ax[0], ax[1], ax[2]);
+    const al = hypot3(ax[0], ax[1], ax[2]);
     const dot = (ax[0] * Bt0[0]! + ax[1] * Bt0[1]! + ax[2] * Bt0[2]!) / al;
     if (Math.abs(dot) < 0.99) throw new Error('createLegIk: knee hinge axis is not perpendicular to the sagittal leg plane');
     kneeAxis[0] = ax[0] / al; kneeAxis[1] = ax[1] / al; kneeAxis[2] = ax[2] / al;

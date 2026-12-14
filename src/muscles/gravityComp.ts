@@ -52,6 +52,7 @@ import type { RigInfo } from '../rig/types.js';
 import type { PartContacts } from '../sensors/types.js';
 import { CONTACT_STRIDE } from '../backend/types.js';
 import { GRAVITY, STATE_STRIDE } from '../core/types.js';
+import { hypot3 } from '../core/math.js';
 
 export interface GravityCompensationOptions {
   /** Overall scale (0 = off: the whole path is skipped). Typical 1. */
@@ -120,7 +121,7 @@ export function createGravityCompensation(backend: PhysicsBackend, rig: RigInfo,
     rot(qx, qy, qz, qw, jd.anchor[0] - rig.partRestPosition[3 * c]!, jd.anchor[1] - rig.partRestPosition[3 * c + 1]!, jd.anchor[2] - rig.partRestPosition[3 * c + 2]!, anchorLocal, 3 * j);
     if (jd.type === 'hinge') {
       isHinge[j] = 1;
-      const a = jd.axis, l = Math.hypot(a[0], a[1], a[2]) || 1;
+      const a = jd.axis, l = hypot3(a[0], a[1], a[2]) || 1;
       rot(qx, qy, qz, qw, a[0] / l, a[1] / l, a[2] / l, axisLocal, 3 * j);
     }
   }
