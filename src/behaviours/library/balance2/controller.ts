@@ -180,8 +180,6 @@ export const BALANCE_B_TUNING = {
   // within a frame (measured at lateral push 75: 0.45 then 0.00 m·g); the first recovery step is then taken by the inner foot, crossing in
   // front of the loaded outer foot (crossover up to crossPickMax m beyond its line), instead of lifting the only loaded foot (0 = off)
   crossPick: 0, crossPickV: 0.9, crossPickLat: 1.5, crossPickMax: 0.25,
-  // slopeXi: the planning capture point moved slopeXi x h x tan(slope) along the downhill direction of the terrain plane (0 = off)
-  slopeXi: 0,
   durScale: 0.75, durFloor: 0.24, tdGate: 0, accSpeed: 0.8, fastPeak: 0.42, fastOuter: 0.6, closePlain: 1, durSpeedMin: 0,
   // horizontal travel profile exponents (see buildTravel; 2/2 = minimum jerk)
   travP: 2, travQ: 2,
@@ -337,6 +335,14 @@ export const BALANCE_B_TUNING = {
   // while the body is slow: COM speed below closeDegV, capture point within closeDegM of the support edge (or outside
   // it), closeDegT s after the landing (the trailing foot goes beside the new one, where the capture point is heading)
   closeDeg: 0, closeDegV: 0.35, closeDegM: 0.02, closeDegT: 0.05, closeDegLon: 0.12, closeDegShift: 0.08, closeDegLat: 0,
+  // dragGo: a trailing foot still touching but unloaded (load < dragLoad) and sliding (sole speed > dragV m/s) is lifted into its
+  // closing step at once instead of being dragged: the judge's lift-off is the start of the slide (1 = always, 2 = only when the
+  // stance needs re-placing anyway (abnormalStance), 3 = as 2 but still only once the body is over the new foot, 0 = off)
+  // dragSpd: only while the body moves slower than dragSpd m/s (a fast body still needs the double support of the closing wait).
+  // Level ground only (on the ledge an early closing step lands 0.15-0.23 m off its target)
+  // (round 20 default dragGo 3: push 60 pass 63 -> 76 of 80, lift-offs without step event 140 -> 119 in the decide set; dragGo 1/2
+  // close too early: double-push-opposite loses 20 of 20, the second push lands in the closing swing; dragSpd 0 = no limit)
+  dragGo: 3, dragLoad: 0.1, dragV: 0.1, dragSpd: 0,
   closeEarly: 0.03, closeOff: 0, // (round 8, level ground only: push 30 pass 70 -> 80, push 75 7 -> 18; on slopes it cost slope-up pass) closeOff: closeOff: s off the ground (0 = off)
   // planner capturability test: longest step sequence (0 = off); see planner.ts and BalanceBDebug.notCapturable
   // capMargin (m): notCapturable only beyond this residual (push 60-75 recoveries miss by <= 1.1 m in the model, falls at
@@ -702,10 +708,6 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     }
     // planning capture point (kept separate from ξ: the place for model terms such as angular momentum)
     xiP[0] = xi[0]!; xiP[1] = xi[1]!;
-    if (BALANCE_B_TUNING.slopeXi !== 0 && planeOk && gPlane[1]! > 0.5) {
-      const k = BALANCE_B_TUNING.slopeXi * h / gPlane[1]!;
-      xiP[0] += k * gPlane[0]!; xiP[1] += k * gPlane[2]!;
-    }
   }
 
   /**
@@ -1727,7 +1729,9 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     // (sooner when the trailing foot has already come off the ground unloaded: the judge's lift-off is then, and a
     // step event more than 0.1 s later no longer matches it)
     const trOff = v.lastFoot >= 0 && touching[1 - v.lastFoot] === 0 && load[1 - v.lastFoot]! < 0.1;
-    const closeAfter = BALANCE_B_TUNING.closeEarly > 0 && trOff ? BALANCE_B_TUNING.closeEarly : 0.12;
+    const trDrag = BALANCE_B_TUNING.dragGo > 0 && (BALANCE_B_TUNING.dragSpd === 0 || v.speed < BALANCE_B_TUNING.dragSpd) && v.lastFoot >= 0 && touching[1 - v.lastFoot] === 1 && load[1 - v.lastFoot]! < BALANCE_B_TUNING.dragLoad
+      && footVel[3 * (1 - v.lastFoot)]! ** 2 + footVel[3 * (1 - v.lastFoot) + 2]! ** 2 > BALANCE_B_TUNING.dragV * BALANCE_B_TUNING.dragV && levelGround();
+    const closeAfter = BALANCE_B_TUNING.closeEarly > 0 && (trOff || trDrag) ? BALANCE_B_TUNING.closeEarly : 0.12;
     // closeOff: a trailing foot that is off the ground follows at once, without waiting for the body to be over the new foot
     const offGo = (BALANCE_B_TUNING.closeOff > 0 && trOff && (BALANCE_B_TUNING.closeOffLevel === 0 || levelGround()) && BALANCE_B_TUNING.closeEarly > 0
       && touchOff[1 - v.lastFoot]! * dt >= BALANCE_B_TUNING.closeOff && clearance[1 - v.lastFoot]! > 0.006) || (trailAct && TG.trailGo === 2);
@@ -1740,11 +1744,11 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     const setGo = (BALANCE_B_TUNING.closeSet > 0 && v.setT >= BALANCE_B_TUNING.closeSetT)
       || (BALANCE_B_TUNING.closeDeg > 0 && sinceLand >= BALANCE_B_TUNING.closeDegT && v.speed < BALANCE_B_TUNING.closeDegV
         && v.marginNow < BALANCE_B_TUNING.closeDegM && v.marginNow > -0.1 && staggered());
-    if (params.recentre && (v.refHold || offGo || setGo) && v.lastFoot >= 0 && sinceLand > closeAfter && v.speed < 0.8 && stance[0] === 1 && stance[1] === 1) {
+    if (params.recentre && (v.refHold || offGo || setGo || trDrag) && v.lastFoot >= 0 && sinceLand > closeAfter && v.speed < 0.8 && stance[0] === 1 && stance[1] === 1) {
       const tr = 1 - v.lastFoot, ld = v.lastFoot;
       (ga[0] = xi[0]!, ga[1] = xi[1]!, ga[2] = 0, clampToRectA(rect[ld]!, ga, v2));
       const dIn = Math.sqrt((xi[0]! - v2[0]!) ** 2 + (xi[1]! - v2[1]!) ** 2);
-      if ((load[tr]! < 0.25 || setGo) && (dIn < 0.03 || offGo || setGo) && (offGo || abnormalStance() >= 0 || (setGo && BALANCE_B_TUNING.closeDeg > 0))) {
+      if ((load[tr]! < 0.25 || setGo) && (dIn < 0.03 || offGo || setGo || (trDrag && BALANCE_B_TUNING.dragGo < 3)) && (offGo || (trDrag && BALANCE_B_TUNING.dragGo === 1) || abnormalStance() >= 0 || (setGo && BALANCE_B_TUNING.closeDeg > 0))) {
         v.setT = 0;
         // (closeDeg 2: the step is planned as a recovery step from the capture point, replanned in the swing)
         if (setGo && BALANCE_B_TUNING.closeDeg >= 2) {
