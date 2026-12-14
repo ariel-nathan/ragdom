@@ -6,6 +6,11 @@ import { describe, expect, it } from 'vitest';
 import { createWorld } from '../../../src/world/index.js';
 import { bodyBalanceB } from '../../../src/behaviours/library/balance2/index.js';
 import { startDescent, startFall } from '../../../src/behaviours/library/falls/index.js';
+import { armsCounterbalance } from '../../../src/behaviours/library/armsCounterbalance.js';
+import { breathe } from '../../../src/behaviours/library/breathe.js';
+import { flinch } from '../../../src/behaviours/library/flinch.js';
+import { relax } from '../../../src/behaviours/library/relax.js';
+import { PRIORITY } from '../../../src/behaviours/types.js';
 import { flatTerrain } from '../../../src/harness/scenarios/terrain.js';
 import { holdSpawnPose, spawnOnTerrain } from '../../../src/harness/scenarios/terrainSpawn.js';
 
@@ -39,6 +44,38 @@ describe('bodyFall entry points (real world)', () => {
     }
     // measured before the fix: 0.826 m at the call, 0.891 m 0.25 s later (blended against the standing rest pose)
     expect(maxY - y0).toBeLessThan(0.01);
+    w.dispose();
+  });
+
+  it('a capability arriving after the start cuts the remaining fade-in: full weight on the next step', async () => {
+    const w = await createWorld({ seed: 3 });
+    const c = spawnOnTerrain(w, flatTerrain(w), {});
+    c.behaviours.start(bodyBalanceB);
+    holdSpawnPose(c);
+    for (let i = 0; i < 30; i++) w.step();
+    const a = startFall(c, {}); // unimpaired: FALL_FADE_IN 0.05 (3 steps)
+    w.step();
+    expect(a.weight).toBeLessThan(0.5);
+    startFall(c, { injuredLegL: true, capLegL: 0 });
+    w.step();
+    expect(a.weight).toBe(1);
+    w.dispose();
+  });
+
+  it('startFall stops every body-owning layer below it by priority band and keeps condition and reaction layers', async () => {
+    const w = await createWorld({ seed: 4 });
+    const c = spawnOnTerrain(w, flatTerrain(w), {});
+    const bal = c.behaviours.start(bodyBalanceB);
+    holdSpawnPose(c);
+    const idle = c.behaviours.start(breathe, {}, { priority: PRIORITY.idle });
+    const arms = c.behaviours.start(armsCounterbalance, {}, { priority: PRIORITY.upperBody });
+    const cond = c.behaviours.start(relax, {}, { priority: PRIORITY.condition }); // stands in for a tone-scaling condition layer
+    const react = c.behaviours.start(flinch, {}, { priority: PRIORITY.reaction });
+    for (let i = 0; i < 10; i++) w.step();
+    startFall(c, { start: 'direct' });
+    expect([bal.status, idle.status, arms.status]).toEqual(['stopped', 'stopped', 'stopped']);
+    expect(cond.status).not.toBe('stopped');
+    expect(react.status).not.toBe('stopped');
     w.dispose();
   });
 });

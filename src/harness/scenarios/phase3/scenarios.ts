@@ -102,6 +102,10 @@ interface Spec {
   /** Wounded leg: a bullet through this leg part during stance (InjuryDirector), then the fall at balanceLost with that leg's
    * injuredLeg flag and the director's consciousness and strength. */
   readonly wound?: WoundSpec;
+  /** Wounded leg, director path: the InjuryDirector owns the fall (collapse 'falls', as in the viewer); the scenario only
+   * marks fallStart when the director's bodyFall layer appears. Protective mode only. Without it the scenario owns the
+   * fall (director collapse 'none', startFall at balanceLost with the director's caps). */
+  readonly directorFall?: boolean;
 }
 
 interface WoundSpec {
@@ -174,6 +178,13 @@ function make(spec: Spec, mode: FallMode): AfterStepScenario {
       takeOver(ctx.character, mode, true, spec.fall);
       return;
     }
+    if (spec.directorFall) {
+      if (ctx.character.behaviours.layers.some((l) => l.behaviour === 'bodyFall' && l.status === 'running')) {
+        s.taken = true;
+        ctx.mark('fallStart', { cause: 'balanceLost', by: 'director' });
+      }
+      return;
+    }
     if (ctx.character.behaviours.events.some((e) => e.type === 'balanceLost')) {
       s.taken = true;
       ctx.mark('fallStart', { cause: 'balanceLost' });
@@ -210,7 +221,8 @@ function make(spec: Spec, mode: FallMode): AfterStepScenario {
       const c = spawnOnTerrain(world, terrain, spec.spawn ?? {});
       c.behaviours.start(bodyBalanceB);
       holdSpawnPose(c);
-      if (spec.wound) directors.set(world, new InjuryDirector(c));
+      // the scenario owns the fall unless directorFall (then the director starts it, like the viewer)
+      if (spec.wound) directors.set(world, new InjuryDirector(c, { collapse: spec.directorFall ? 'falls' : 'none' }));
     },
     // pushes first, then the hand-over check (a direct start happens on the push step, after the impulse)
     onStep: stepScript(metaAt0(meta), at(0, markRigRoles), ...shot, ...pushes, handover),
@@ -287,6 +299,10 @@ export function fallSpecs(): Spec[] {
     out.push({ family: 'wounded', variant: `knee-${side}`, description: `Bullet (12 N·s, front) into the ${L} knee (top of the shin) at ${WOUND_TIME} s; fall at balanceLost with injuredLeg${side.toUpperCase()}.`, pushes: [], wound: { part: `shin_${side}`, local: [0, 0.17, 0.06], impulse: 12 } });
     out.push({ family: 'wounded', variant: `thigh-${side}`, description: `Three bullets (12 N·s, front) through the ${L} thigh at ${WOUND_TIME}, 1.5 and 2 s (one does not bring it down); fall at balanceLost with injuredLeg${side.toUpperCase()}.`, pushes: [], wound: { part: `thigh_${side}`, local: [0, 0, 0.08], impulse: 12, damage: 1, again: [1.5, 2] } });
   }
+  // the same wounds with the director owning the fall (the viewer's path): what the user sees
+  for (const w of out.filter((o) => o.family === 'wounded')) {
+    out.push({ ...w, family: 'woundedDir', description: `${w.description} Director path: the InjuryDirector starts the fall itself (collapse 'falls').`, directorFall: true });
+  }
   return out;
 }
 
@@ -296,7 +312,7 @@ function scale(v: Vec3, k: number): Vec3 {
 
 export function buildPhase3Scenarios(modes: readonly FallMode[] = FALL_MODES): AfterStepScenario[] {
   const out: AfterStepScenario[] = [];
-  for (const spec of fallSpecs()) for (const m of modes) out.push(make(spec, m));
+  for (const spec of fallSpecs()) for (const m of modes) if (!spec.directorFall || m === 'protective') out.push(make(spec, m));
   return out;
 }
 
