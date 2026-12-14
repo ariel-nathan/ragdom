@@ -125,9 +125,9 @@ export interface WalkRun {
 export const WALK_COL = {
   t: 0, cmdVx: 1, cmdVz: 2, comX: 3, comZ: 4, vx: 5, vz: 6, pelvisY: 7, headY: 8, pitch: 9, roll: 10,
   contactL: 11, contactR: 12, slipL: 13, slipR: 14, penL: 15, penR: 16, tracked: 17, fallen: 18, assist: 19,
-  mode: 20, ground: 21,
+  mode: 20, ground: 21, trackErr: 22,
 } as const;
-export const WALK_COLS = 22;
+export const WALK_COLS = 23;
 const MODES = ['idle', 'moving', 'stopping', 'turning', 'recovering', 'fallen', 'yielded'];
 
 function seedPush(seed: number): Vec3 {
@@ -192,6 +192,7 @@ export async function runWalk(spec: WalkSpec, seed: number, track?: Partial<Trac
     data[o + 17] = cc.state.tracked ? 1 : 0; data[o + 18] = cc.state.mode === 'fallen' ? 1 : 0;
     data[o + 19] = cc.state.assist; data[o + 20] = MODES.indexOf(cc.state.mode);
     data[o + 21] = terrain.heightAt(s.com[0]!, s.com[2]!);
+    data[o + 22] = cc.state.tracked && cc.tracker ? cc.tracker.debug.trackErr : Number.NaN;
     mix(st[pel]!); mix(st[pel + 1]!); mix(st[pel + 2]!);
   }
   const msPerStep = (performance.now() - w0) / n;
@@ -218,6 +219,10 @@ export interface WalkJudgement {
   /** Assist used: mean and max fraction of body weight over the run. */
   readonly assistMean: number;
   readonly assistMax: number;
+  /** Pelvis height above the ground under the COM, mean over the steady windows (m): the sag measure. */
+  readonly pelvisMean: number;
+  /** Tracked gait: COM velocity error against the reference, mean over the steady windows (m/s; NaN off the tracker). */
+  readonly trackErr: number;
   /** Fraction of the steady windows on the tracked gait. */
   readonly trackedFrac: number;
   /** Boundary switches: count, max pelvis-height jump (m) and max speed jump (m/s) over ±0.1 s around each switch. */
@@ -241,7 +246,7 @@ export function judgeWalk(run: WalkRun, spec: WalkSpec): WalkJudgement {
   const pushT = spec.pushes?.[0]?.time ?? Infinity;
   const inSteady = (t: number): boolean => spec.steady.some(([a, b]) => t >= a && t < b) && t < fellAt - 0.5 && t < pushT;
   let vs = 0, vn = 0, tr = 0;
-  const slips: number[] = [], headY: number[] = [], pitch: number[] = [], roll: number[] = [];
+  const slips: number[] = [], headY: number[] = [], pitch: number[] = [], roll: number[] = [], pelY: number[] = [], tErr: number[] = [];
   for (let i = 0; i < n; i++) {
     const t = at(i, C.t);
     if (!inSteady(t)) continue;
@@ -250,6 +255,7 @@ export function judgeWalk(run: WalkRun, spec: WalkSpec): WalkJudgement {
     tr += at(i, C.tracked);
     for (const k of [C.slipL, C.slipR]) { const v = at(i, k); if (v === v) slips.push(v); }
     headY.push(at(i, C.headY) - at(i, C.ground)); pitch.push(at(i, C.pitch)); roll.push(at(i, C.roll));
+    pelY.push(at(i, C.pelvisY) - at(i, C.ground)); { const e = at(i, C.trackErr); if (e === e) tErr.push(e); }
   }
   const speed = vn ? vs / vn : Number.NaN;
   const mean = (a: number[]): number => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : Number.NaN);
@@ -297,6 +303,6 @@ export function judgeWalk(run: WalkRun, spec: WalkSpec): WalkJudgement {
   if (!(penMax <= 0.03)) failing.push('penetration');
   return {
     pass: failing.length === 0, outcome, fellAt, speed, speedErr, slipMean, slipP95, penMax, headStd, pitchRms, rollRms,
-    assistMean: aSum / n, assistMax: aMax, trackedFrac: vn ? tr / vn : 0, switches, switchDy, switchDv, ordinaryDy: p95(ody), ordinaryDv: p95(odv), endSpeed, failing,
+    pelvisMean: mean(pelY), trackErr: mean(tErr), assistMean: aSum / n, assistMax: aMax, trackedFrac: vn ? tr / vn : 0, switches, switchDy, switchDv, ordinaryDy: p95(ody), ordinaryDv: p95(odv), endSpeed, failing,
   };
 }

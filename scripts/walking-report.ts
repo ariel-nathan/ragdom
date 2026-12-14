@@ -35,7 +35,7 @@ for (const spec of selected) {
 }
 const med = (a: number[]): number => { const b = a.filter(Number.isFinite).sort((x, y) => x - y); return b.length ? b[Math.floor((b.length - 1) / 2)]! : Number.NaN; };
 const w = Math.max(...selected.map((s) => s.name.length)) + 2;
-const lines = [`${'scenario'.padEnd(w)}pass   outcomes (walked/recovered/fell-clean/fell)  fellAt(med)  speed  err    slip mean/p95  pen    headStd pitch/roll  assist mean/max  tracked  switches dy/dv (ordinary p95)   failing (runs)`];
+const lines = [`${'scenario'.padEnd(w)}pass   outcomes (walked/recovered/fell-clean/fell)  fellAt(med)  speed  err    slip mean/p95  pen    headStd pitch/roll  pelvis trkErr assist mean/max  tracked  switches dy/dv (ordinary p95)   failing (runs)`];
 for (const spec of selected) {
   const rs = rows.filter((r) => r.scenario === spec.name), J = rs.map((r) => r.j);
   const oc = ['walked', 'recovered', 'fell-clean', 'fell'].map((o) => J.filter((j) => j.outcome === o).length).join('/');
@@ -43,7 +43,7 @@ for (const spec of selected) {
   for (const j of J) for (const f of j.failing) failing[f] = (failing[f] ?? 0) + 1;
   const fl = Object.entries(failing).map(([k, v]) => `${k} (${v})`).join('; ') || '-';
   const sw = J.reduce((a, j) => a + j.switches, 0);
-  lines.push(`${spec.name.padEnd(w)}${`${J.filter((j) => j.pass).length}/${J.length}`.padEnd(7)}${oc.padEnd(45)}${f2(med(J.map((j) => j.fellAt)), 1).padEnd(13)}${f2(med(J.map((j) => j.speed))).padEnd(7)}${f2(med(J.map((j) => j.speedErr))).padEnd(7)}${`${f2(med(J.map((j) => j.slipMean)), 3)}/${f2(med(J.map((j) => j.slipP95)), 3)}`.padEnd(15)}${f2(Math.max(...J.map((j) => j.penMax)), 3).padEnd(7)}${f2(med(J.map((j) => j.headStd)), 3).padEnd(8)}${`${f2(med(J.map((j) => j.pitchRms)), 1)}/${f2(med(J.map((j) => j.rollRms)), 1)}`.padEnd(12)}${`${f2(med(J.map((j) => j.assistMean)), 3)}/${f2(Math.max(...J.map((j) => j.assistMax)), 3)}`.padEnd(17)}${f2(med(J.map((j) => j.trackedFrac))).padEnd(9)}${`${sw} ${f2(Math.max(0, ...J.map((j) => j.switchDy)), 3)}/${f2(Math.max(0, ...J.map((j) => j.switchDv)))} (${f2(med(J.map((j) => j.ordinaryDy)), 3)}/${f2(med(J.map((j) => j.ordinaryDv)))})`.padEnd(32)}${fl}`);
+  lines.push(`${spec.name.padEnd(w)}${`${J.filter((j) => j.pass).length}/${J.length}`.padEnd(7)}${oc.padEnd(45)}${f2(med(J.map((j) => j.fellAt)), 1).padEnd(13)}${f2(med(J.map((j) => j.speed))).padEnd(7)}${f2(med(J.map((j) => j.speedErr))).padEnd(7)}${`${f2(med(J.map((j) => j.slipMean)), 3)}/${f2(med(J.map((j) => j.slipP95)), 3)}`.padEnd(15)}${f2(Math.max(...J.map((j) => j.penMax)), 3).padEnd(7)}${f2(med(J.map((j) => j.headStd)), 3).padEnd(8)}${`${f2(med(J.map((j) => j.pitchRms)), 1)}/${f2(med(J.map((j) => j.rollRms)), 1)}`.padEnd(12)}${f2(med(J.map((j) => j.pelvisMean)), 3).padEnd(7)}${f2(med(J.map((j) => j.trackErr))).padEnd(7)}${`${f2(med(J.map((j) => j.assistMean)), 3)}/${f2(Math.max(...J.map((j) => j.assistMax)), 3)}`.padEnd(17)}${f2(med(J.map((j) => j.trackedFrac))).padEnd(9)}${`${sw} ${f2(Math.max(0, ...J.map((j) => j.switchDy)), 3)}/${f2(Math.max(0, ...J.map((j) => j.switchDv)))} (${f2(med(J.map((j) => j.ordinaryDy)), 3)}/${f2(med(J.map((j) => j.ordinaryDv)))})`.padEnd(32)}${fl}`);
 }
 const tp = (track ?? {}) as Record<string, number>;
 lines.push('', (tp.rootAssistMax ?? 0) > 0 ? `MODE: ASSISTED (tracked-gait root assist cap ${tp.rootAssistMax} m·g)` : 'MODE: pure physics (root assist off)');
