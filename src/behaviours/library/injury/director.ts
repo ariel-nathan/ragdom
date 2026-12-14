@@ -62,6 +62,12 @@ export interface InjuryDirectorOptions {
   /** Seconds a reach may run without 'reached' or 'unreachable' before it is treated as lost (a 'hand' timeout event; the
    *  other hand tries if it can). Default 3. */
   readonly reachTimeout?: number;
+  /** Spare an injured leg through the balance layer's favourLeft / favourRight: favour = min(favourMax, favourGain ×
+   *  lost capability) per leg (default true, 0.6, 0.9: a 10 N·s thigh bullet (capability 0.67) → 0.3; ≥ 0.67 lost → 0.6,
+   *  the balance owner's tested maximum). */
+  readonly legFavour?: boolean;
+  readonly favourMax?: number;
+  readonly favourGain?: number;
   /** Sustained guarding (hunch over a torso wound, an unusable arm held in): default true. */
   readonly guard?: boolean;
   /** armReach params for the hold (defaults: press 0.6, speed 1.6). */
@@ -100,6 +106,8 @@ export class InjuryDirector {
   private limpLayer: LayerHandle | null = null;
   private limpDead = false;
   private kneeCmd = Number.NaN;
+  private favourCmdL = 0;
+  private favourCmdR = 0;
   private readonly opts: Required<Omit<InjuryDirectorOptions, 'config' | 'onEvent' | 'reachParams' | 'reactionParams' | 'conditionParams'>>;
   private readonly V = new Float64Array(12);
 
@@ -108,6 +116,7 @@ export class InjuryDirector {
     this.opts = {
       reach: options.reach ?? true, reachDelay: options.reachDelay ?? 0.3, reachMinSeverity: options.reachMinSeverity ?? 0.1,
       reachTimeout: options.reachTimeout ?? 3, guard: options.guard ?? true,
+      legFavour: options.legFavour ?? true, favourMax: options.favourMax ?? 0.6, favourGain: options.favourGain ?? 0.9,
       limpWhenUnconscious: options.limpWhenUnconscious ?? true, sinkCrouch: options.sinkCrouch ?? true,
       baseKneeBend: options.baseKneeBend ?? 8, sinkKneeBend: options.sinkKneeBend ?? 30, balanceId: options.balanceId ?? 'bodyBalanceB',
     };
@@ -179,6 +188,7 @@ export class InjuryDirector {
     this.manageReach();
     this.manageCollapse();
     this.manageCrouch();
+    this.manageFavour();
     const cb = this.options.onEvent;
     if (cb) for (const e of this.events) cb(e);
   }
@@ -367,6 +377,20 @@ export class InjuryDirector {
       this.limpLayer = null;
       this.limpDead = false;
     }
+  }
+
+  /** Spare injured legs through the balance layer (favourLeft / favourRight; it glides to the value at 0.5 / s).
+   *  Commanded in steps of 0.05, only on change; off (0) once unconscious (the collapse owns the legs). */
+  private manageFavour(): void {
+    if (!this.opts.legFavour) return;
+    const m = this.model, on = m.stage < STAGE_UNCONSCIOUS;
+    const f = (cap: number): number => (on ? Math.round(20 * Math.min(this.opts.favourMax, this.opts.favourGain * (1 - cap))) / 20 : 0);
+    const fl = f(m.limb[2]!), fr = f(m.limb[3]!);
+    if (fl === this.favourCmdL && fr === this.favourCmdR) return;
+    const bal = this.character.behaviours.layers.find((l) => l.behaviour === this.opts.balanceId && l.status === 'running');
+    if (!bal?.setParams) return;
+    bal.setParams({ favourLeft: fl, favourRight: fr } as never);
+    this.favourCmdL = fl; this.favourCmdR = fr;
   }
 
   /** Weakening: a slow, tired crouch through the balance layer's kneeBend (rate-limited, changed in whole degrees). */

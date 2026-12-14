@@ -237,9 +237,10 @@ describe('injury layers', () => {
     const make = (): { s: ReturnType<Lib['createBehaviourStack']>; st: InstanceType<Inj['InjuryBodyState']> } => {
       const st = new I.InjuryBodyState();
       st.limb[0] = 0.5; st.limb[3] = 0.6; st.S[1] = 0.9; st.S[0] = 0.8;
+      st.S[7] = 0.1; st.S[8] = -0.05; st.S[10] = 0.7; // sustained guard: hunch, lean, right arm held in
       const s = B.createBehaviourStack(rig, B.createRng(5));
       s.start(I.createInjuryConditionDef(st), {}, { priority: B.PRIORITY.condition, fadeIn: 0 });
-      s.start(I.createHitReactionDef(st), { favour: 1 }, { priority: B.PRIORITY.reactionHigh, fadeIn: 0 });
+      s.start(I.createHitReactionDef(st), {}, { priority: B.PRIORITY.reactionHigh, fadeIn: 0 });
       return { s, st };
     };
     const T = 12.5;

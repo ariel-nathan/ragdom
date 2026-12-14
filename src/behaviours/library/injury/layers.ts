@@ -136,8 +136,6 @@ export function createHitReactionDef(state: InjuryBodyState) {
       legLatency: { default: 0.12, min: 0, max: 0.5, unit: 's', doc: 'Delay of the struck leg\'s withdrawal (the impulse moves it first).' },
       guardRate: { default: 0.6, min: 0.05, max: 10, unit: '1/s', doc: 'How fast the sustained guarding posture (hunch over a torso wound, injured arm held in) follows its target (fraction of the target per second).' },
       guard: { default: 1, min: 0, max: 2, doc: 'Scale on the sustained guarding posture.' },
-      favourRate: { default: 0.8, min: 0.05, max: 10, unit: '1/s', doc: 'How fast the sustained favouring of an injured leg builds up (fraction per second).' },
-      favour: { default: 0, min: 0, max: 2, doc: 'Off by default: a pose-only favour does not move load off the leg (the balance re-centres; measured struck-foot share unchanged) and makes the stance step for seconds. Sustained favouring of an injured leg: knee / hip flexion of that leg (shorter, unloaded) and a trunk lean over the good leg, by its lost capability.' },
     },
     create(params, rig: RigInfo) {
       const J = upperJoints(rig);
@@ -149,7 +147,6 @@ export function createHitReactionDef(state: InjuryBodyState) {
       const legJ = [rig.jointIndex('hip_l'), rig.jointIndex('hip_r'), rig.jointIndex('knee_l'), rig.jointIndex('knee_r'), rig.jointIndex('ankle_l'), rig.jointIndex('ankle_r')];
       const D = new Float64Array(3);
       const slots = state.slots;
-      const FV = new Float64Array(2); // ramped favour per leg
       const GV = new Float64Array(4); // ramped guard: trunk flexion, lateral bend, arm in L, arm in R
       return {
         update(ctx) {
@@ -236,17 +233,6 @@ export function createHitReactionDef(state: InjuryBodyState) {
             if (zone === Z_PELVIS) {
               for (let q = 0; q < 2; q++) { A[20 + q] = A[20 + q]! + 8 * w; A[22 + q] = A[22 + q]! + 14 * w; A[24 + q] = A[24 + q]! + 7 * w; }
             }
-          }
-          // sustained favouring of an injured leg (persists while the capability is down)
-          const step = params.favourRate * dt;
-          for (let k = 0; k < 2; k++) { const want = (1 - state.limb[2 + k]!) * params.favour, f = FV[k]!; FV[k] = want > f ? Math.min(want, f + step) : Math.max(want, f - step); }
-          const fL = FV[0]!, fR = FV[1]!;
-          if (fL > 0.01 || fR > 0.01) {
-            any = true;
-            A[20] = A[20]! + 5 * DEG * fL; A[22] = A[22]! + 14 * DEG * fL; A[24] = A[24]! + 8 * DEG * fL;
-            A[21] = A[21]! + 5 * DEG * fR; A[23] = A[23]! + 14 * DEG * fR; A[25] = A[25]! + 8 * DEG * fR;
-            const lean = (fR - fL) * 3 * DEG; // lateral bend toward the good leg (left +)
-            A[1] = A[1]! + 0.4 * lean; A[4] = A[4]! + 0.6 * lean;
           }
           // sustained guarding: hunch over a torso wound and lean toward it, an injured arm held in against the body
           const gs = params.guardRate * dt;

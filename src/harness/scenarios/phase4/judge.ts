@@ -155,11 +155,17 @@ function reactionChecks(rec: Recording, spec: Phase4Spec): Check[] {
     for (let i = H; i < Math.min(n, H + U); i++) if (lL[i]! < minShare) minShare = lL[i]!;
     out.push(expectAtMost(`reaction: struck foot unloads (load share within ${REACT.unloadWindow} s)`, minShare, REACT.unloadMax, ''));
     if (label === 'thigh') {
+      // settled standing: both feet down, from 1 s after the hit and 1 s after the last foot landing (a recovery step
+      // landing on the spared foot loads it for seconds: the balance's drift back is slow by design)
       const cL = T('contactL'), cR = T('contactR');
+      let last = H;
+      for (const e of rec.events) if (e.type === 'footDown' && e.step > last) last = e.step;
+      const from = Math.max(H, last) + stepOf(REACT.settleAfter);
       let s = 0, k = 0;
-      for (let i = H + 60; i < n; i++) if (cL[i]! > 0 && cR[i]! > 0) { s += lL[i]!; k++; }
-      const mean = k > 0 ? s / k : Number.NaN;
-      out.push(expectAtMost('leg wound: struck foot load share (both feet down, 1 s after the hit to the end)', mean, REACT.legLoadMax, ''));
+      for (let i = from; i < n; i++) if (cL[i]! > 0 && cR[i]! > 0) { s += lL[i]!; k++; }
+      out.push(info('leg wound: settled standing frames', k));
+      if (k >= stepOf(REACT.settleMinTime)) out.push(expectAtMost('leg wound: struck foot load share (settled standing)', s / k, REACT.legLoadMax, ''));
+      else out.push(info('leg wound: not settled long enough to judge the load share (frames)', k));
     }
   }
   if (label === 'shoulder' || label === 'upperBack') {

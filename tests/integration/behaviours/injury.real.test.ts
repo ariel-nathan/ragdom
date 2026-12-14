@@ -62,9 +62,28 @@ describe('InjuryDirector (real world)', () => {
     }
     expect(types.slice(0, 5), types.join(',')).toEqual(['hit', 'wound', 'bleedStart', 'stun', 'stageChanged']);
     expect(types).toContain('pressure');
+    const hands = types.filter((t) => t === 'hand');
+    expect(hands.length).toBeGreaterThanOrEqual(2); // start, reached
     expect(reachedAt).toBeGreaterThan(0);
     expect(minDist).toBeLessThan(0.15);
     expect(d.stage).toBe('wounded');
+    d.dispose();
+  }, 60_000);
+
+  it('a disabled left arm: the right hand goes to a chest wound', async () => {
+    const { world, c } = await standing(3);
+    const d = new InjuryDirector(c);
+    for (let k = 0; k < 60; k++) { world.step(); d.update(); }
+    d.applyHit({ part: 'upperarm_l', direction: [1, 0, 0], impulse: 10, kind: 'bullet', damage: 1 });
+    for (let k = 0; k < 30; k++) { world.step(); d.update(); }
+    const chest = d.applyHit({ part: 'spine_upper', direction: [0, 0, -1], impulse: 10, kind: 'bullet', damage: 0.6 }); // (0.9 would be an instant kill: chest lethal 0.9)
+    const starts: string[] = [];
+    for (let k = 0; k < 150; k++) {
+      world.step(); d.update();
+      for (const e of d.events) if (e.type === 'hand' && e.state === 'start' && e.woundId === chest.id) starts.push(e.hand);
+    }
+    expect(starts[0]).toBe('right');
+    expect(d.heldWound).toBe(chest.id);
     d.dispose();
   }, 60_000);
 });
