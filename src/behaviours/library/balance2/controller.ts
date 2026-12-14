@@ -27,6 +27,13 @@ export type BalanceBParams = Readonly<InferParams<typeof BALANCE_B_PARAMS>>;
 
 const S = STATE_STRIDE;
 const G = GRAVITY;
+
+/** Forward lean of the shin from the vertical (rad) for a hip dy above, df ahead of and dl beside the ankle (two-bone, knee forward). */
+function shinLean(dy: number, df: number, dl: number, l1: number, l2: number): number {
+  const v2 = dy * dy + dl * dl, Lh = Math.min(Math.sqrt(df * df + v2), l1 + l2 - 1e-6);
+  const c = Math.min(Math.max((l2 * l2 + Lh * Lh - l1 * l1) / (2 * l2 * Lh), -1), 1);
+  return Math.atan2(df, Math.sqrt(v2)) + Math.acos(c);
+}
 export const MODE_STAND = 0;
 export const MODE_SHIFT = 1;
 export const MODE_SWING = 2;
@@ -226,12 +233,22 @@ export const BALANCE_B_TUNING = {
   // descSwOnly: with descDrive the touchdown goal is the swing reach height only (the stance legs' predicted reach drops with a long
   // swing's predicted hip travel and took the pelvis to the floor)
   descSwOnly: 0,
+  // descCo > 0: with descA, the pelvis height profile and the stance heel pitch are planned together. The profile is the single owner
+  // of the pelvis height: the pose height target is the profile (descRef ignored) and the stance feed-forward vertical force is exactly
+  // m (g - profile acceleration), no height-error term (descDrive adds its PD on top if set). The flat-foot height of each stance leg
+  // (the lowest pelvis at which its flat foot needs no more than hrStop - hrMargin dorsiflexion at the hip predicted for touchdown) is
+  // computed; the touchdown goal is raised toward it by coRaise (1 = never plan the heel up). While the planned goal still needs the
+  // heel up (or a stance heel is up by more than hrOn), the profile's load stays inside what the toe carries: m (g - a) <= coToe m g
+  // (the toe edge is 0.20 m ahead of the ankle: 0.82 m g at 120 N m), and never below coMin m g
+  descCo: 0, coRaise: 1, coToe: 0.8, coMin: 0.4,
   // heelRise > 0: the stance foot's pitch is commanded. When the stance leg's IK needs more dorsiflexion than hrStop - hrMargin (deg; the
   // ankle's physical stop is 25 deg), the foot target pitches heel-up about its toe edge by the excess (at most hrRate rad/s change), so
   // the ankle stays inside its range under the PD instead of sitting on the stop while the foot rocks on its toe (stance load chatter at
   // ~9 Hz in long swings). While the heel is up by more than hrOn rad the foot's support rectangle is the toe strip (hrStrip m long), and
   // the foot-roll give-up rules read the tilt beyond the commanded pitch
   heelRise: 0, hrStop: 25, hrMargin: 5, hrRate: 4, hrOn: 0.03, hrStrip: 0.03,
+  // hrModes: modes in which the heel may rise (bit 1 STAND, 2 SHIFT, 4 SWING); elsewhere a raised heel comes down at hrRate
+  hrModes: 7,
   // descPred: fraction of the remaining swing time over which descA predicts the hip for the stance legs' reach (1 = to touchdown)
   descPred: 1,
   // descUp > 0: before swing phase descUp, when the touchdown height is above the profile, the profile rises toward it at pelvisRise m/s
@@ -2011,7 +2028,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         wb = wa2 + wb2 > 1e-6 ? wb2 / (wa2 + wb2) : 0.5;
       }
       const mg = M * G * ff;
-      const drive = BALANCE_B_TUNING.descDrive > 0 && v.descOn && v.mode === MODE_SWING;
+      const drive = (BALANCE_B_TUNING.descDrive > 0 || BALANCE_B_TUNING.descCo > 0) && v.descOn && v.mode === MODE_SWING;
       // Every stance foot pushes in the SAME direction, from the overall centre of pressure toward the COM, in
       // proportion to its share of the weight: no internal splaying force between the feet (with per-foot
       // directions toward the COM a wide stance commanded large opposing friction forces, and the lighter
@@ -2210,7 +2227,25 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
           if (ys < debug.descGoal[1]!) debug.descGoal[1] = ys;
           if (ys < goal && !(BALANCE_B_TUNING.descDrive > 0 && BALANCE_B_TUNING.descSwOnly > 0)) goal = ys;
         }
-        if (!v.descOn) { v.descOn = true; v.descY = BALANCE_B_TUNING.descRef > 0 ? P[1]! : v.pelvisPoseY; v.descV = 0; }
+        const co = BALANCE_B_TUNING.descCo > 0;
+        let heelPlan = false;
+        if (co) {
+          let gf = -Infinity;
+          for (let k = 0; k < 2; k++) {
+            if (stance[k] !== 1) continue;
+            ik[k]!.hipWorld(pelvisCmd, 0, Qdes, 0, hipW, 0);
+            const yk = flatFootY(k, hipW[0]! + vel[0]! * trem * BALANCE_B_TUNING.descPred, hipW[2]! + vel[2]! * trem * BALANCE_B_TUNING.descPred) + (pelvisCmd[1]! - hipW[1]!);
+            if (yk > gf) gf = yk;
+            if (hrTh[k]! > BALANCE_B_TUNING.hrOn) heelPlan = true;
+          }
+          debug.descGoal[1] = gf;
+          if (gf > goal) { goal += (gf - goal) * BALANCE_B_TUNING.coRaise; if (goal < gf - 1e-3) heelPlan = true; }
+        }
+        if (!v.descOn) {
+          v.descOn = true;
+          if (co) { v.descY = P[1]!; v.descV = Math.min(Math.max(-pelvisVy[0]!, -0.3), 1); }
+          else { v.descY = BALANCE_B_TUNING.descRef > 0 ? P[1]! : v.pelvisPoseY; v.descV = 0; }
+        }
         if (BALANCE_B_TUNING.descDrive > 0) {
           let g0 = Infinity;
           for (let k = 0; k < 2; k++) if (stance[k] === 1 && planted[3 * k + 1]! < g0) g0 = planted[3 * k + 1]!;
@@ -2220,10 +2255,17 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
         const a = BALANCE_B_TUNING.descA, d = v.descY - goal;
         const v0 = v.descV;
         v.descV = descentStepV(d, v.descV, a, dt);
+        if (co) {
+          // load bounds: m (g - acc) in [coMin, coToe while the heel is (planned) up, else 1 + (1 - coMin)] m g
+          const accLo = heelPlan && BALANCE_B_TUNING.heelRise > 0 ? G * (1 - BALANCE_B_TUNING.coToe) : -G * (1 - BALANCE_B_TUNING.coMin);
+          const accHi = G * (1 - BALANCE_B_TUNING.coMin);
+          const acc = Math.min(Math.max((v.descV - v0) / dt, Math.min(accLo, accHi)), accHi);
+          v.descV = v0 + acc * dt;
+        }
         v.descAcc = (v.descV - v0) / dt;
         v.descY -= v.descV * dt;
         if (BALANCE_B_TUNING.descUp > 0 && d < 0 && s < BALANCE_B_TUNING.descUp) { v.descV = 0; v.descY = Math.min(goal, v.descY + BALANCE_B_TUNING.pelvisRise * dt); }
-        descHip = BALANCE_B_TUNING.descRef > 0 && !(BALANCE_B_TUNING.descDrive > 0) ? Math.max(v.descY, P[1]! - BALANCE_B_TUNING.descRef) : v.descY;
+        descHip = BALANCE_B_TUNING.descRef > 0 && !(BALANCE_B_TUNING.descDrive > 0) && !co ? Math.max(v.descY, P[1]! - BALANCE_B_TUNING.descRef) : v.descY;
       }
     }
     if (!(v.mode === MODE_SWING && v.swingHold === 0)) v.descOn = false;
@@ -2338,6 +2380,22 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   }
 
   /**
+   * Lowest hip height (world y) at which stance leg k's flat foot needs no more than hrStop - hrMargin dorsiflexion with the hip at
+   * (hx, hz): sagittal two-bone model (knee forward) about the planted ankle, bisection on the height; no allocation.
+   */
+  function flatFootY(k: number, hx: number, hz: number): number {
+    const L = ik[k]!, l1 = L.thighLength, l2 = L.shinLength;
+    const fx = Math.sin(plantedYaw[k]!), fz = Math.cos(plantedYaw[k]!);
+    const ax = planted[3 * k]! - fx * ankleBack, az = planted[3 * k + 2]! - fz * ankleBack, ay = planted[3 * k + 1]! + ankleUp;
+    const df = (hx - ax) * fx + (hz - az) * fz, dl = (hx - ax) * fz - (hz - az) * fx;
+    const lim = (BALANCE_B_TUNING.hrStop - BALANCE_B_TUNING.hrMargin) * Math.PI / 180;
+    let lo = 0.15, hi = Math.sqrt(Math.max(0.0225, (l1 + l2) * (l1 + l2) - df * df - dl * dl));
+    if (shinLean(hi, df, dl, l1, l2) > lim) return ay + hi;
+    for (let i = 0; i < 18; i++) { const m = 0.5 * (lo + hi); if (shinLean(m, df, dl, l1, l2) > lim) lo = m; else hi = m; }
+    return ay + hi;
+  }
+
+  /**
    * Stance leg IK to the planted sole (solePt, footQ from nrm / fwd); with heelRise the foot pitches heel-up about its toe edge by the
    * dorsiflexion the flat-foot solution needs beyond hrStop - hrMargin, rate-limited, and the leg is solved again to that foot.
    */
@@ -2353,7 +2411,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     fx /= fl; fy /= fl; fz /= fl;
     const sx = L.knee[0]! - L.ankle[0]!, sy = L.knee[1]! - L.ankle[1]!, sz = L.knee[2]! - L.ankle[2]!;
     const dorsi = Math.atan2(sx * fx + sy * fy + sz * fz, sx * nrm[0]! + sy * nrm[1]! + sz * nrm[2]!);
-    const want = Math.max(0, dorsi - (T.hrStop - T.hrMargin) * Math.PI / 180);
+    const want = (T.hrModes & (1 << v.mode)) !== 0 ? Math.max(0, dorsi - (T.hrStop - T.hrMargin) * Math.PI / 180) : 0;
     debug.heel[2 + k] = dorsi;
     const prev = hrTh[k]!, lim = T.hrRate * dt;
     const th = Math.min(Math.max(want, prev - lim), prev + lim);
