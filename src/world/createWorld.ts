@@ -34,7 +34,7 @@
 import type { Quat, Rng, Vec3 } from '../core/types.js';
 import { FIXED_DT, POSE_STRIDE, STATE_STRIDE } from '../core/types.js';
 import { CONTACT_STRIDE } from '../backend/types.js';
-import type { BodyId, CreateBackend, PhysicsBackend, QueryFilter, QueryHit } from '../backend/types.js';
+import type { BackendOptions, BodyId, CreateBackend, PhysicsBackend, QueryFilter, QueryHit } from '../backend/types.js';
 import type { BehaviourStack, BehaviourWorld, ControlFrame, CreateBehaviourStack } from '../behaviours/types.js';
 import type { RigDefinition, RigInfo } from '../rig/types.js';
 import type { CreateSensorSystem, GroundProbe, PartContacts, SensorInput, SensorSystem } from '../sensors/types.js';
@@ -60,6 +60,11 @@ export interface WorldDeps {
   readonly createRng: (seed: number) => Rng;
   /** Default: the Jolt backend. Ignored when WorldOptions.backend is given. */
   readonly createBackend?: CreateBackend;
+  /**
+   * Extra options for the backend this world creates itself (penetration slop, iterations; not substeps, which
+   * WorldOptions.substeps sets). Ignored when WorldOptions.backend is given.
+   */
+  readonly backendOptions?: Omit<BackendOptions, 'substeps'>;
   /** WorldDeps.quality / allowSleep / muscles / groundProbeRange are defaults; the same WorldOptions fields override them. */
   readonly quality?: QualityPolicyOptions;
   /** Let character parts sleep when at rest. Default true. */
@@ -918,7 +923,7 @@ export function createWorldWith(deps: WorldDeps): CreateWorld {
   return async (options: WorldOptions = {}): Promise<World> => {
     let backend = options.backend;
     const owns = !backend;
-    if (!backend) backend = await (deps.createBackend ?? createJoltBackend)({ substeps: options.substeps ?? 2 });
+    if (!backend) backend = await (deps.createBackend ?? createJoltBackend)({ ...deps.backendOptions, substeps: options.substeps ?? 2 });
     else if (options.substeps !== undefined) backend.setSubsteps(options.substeps);
     return new WorldImpl(backend, owns, deps, options);
   };

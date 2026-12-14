@@ -197,10 +197,19 @@ export const DEFAULT_VELOCITY_ITERATIONS = 40;
  * load share is 0.475, and both feet sit rolled 3 mrad the same way. At 1 mm or less (0.5 mm measured)
  * the position solver flattens the feet: 0.500 and 0.2 mm, and mirrored small pushes are half as
  * asymmetric.
- * It is NOT the default yet. The controllers were tuned with feet that may sink up to 2 cm, notably
- * into the rough height field. At 0.5 mm the phase 2 decision suite drops from 1524 to 1442 of 1810
- * (rough-terrain quiet standing 10 -> 0 of 10) and phase 3 protective from 450 to 425 of 540
- * (reports/mir). Changing it needs a balance / falls retune first.
+ * It is NOT the default yet. The controllers were tuned with feet that may sink up to 2 cm. Standing still a foot
+ * sinks only 1-1.7 mm, but a tilted foot landing in a recovery step digs its edge up to 22 mm into the ground
+ * (push-090-75 seed 4) and that embedding steadies it; with a hard contact the same foot pivots on its edge, the
+ * ankle runs into its inversion limit (> 5 deg, a sanity failure) and the stance slides. Contact-precision study
+ * (2026-12, ten seeds, scripts/dev/contact-probe.ts and the phase 2/3 judges; SINEW_BACKEND selects the options):
+ *  - 0.5 mm: phase 2 decide 1524 -> 1442 passes, 1008 -> 980 recovered (rough quiet 10 -> 0 of 10: box feet chatter
+ *    on the height field's internal edges).
+ *  - 1 mm + enhancedInternalEdgeRemoval: rough quiet back to 10/10; decide 1473 / 990 (push 75 41 -> 24 passes, 80 -> 72
+ *    recovered, push 100 79 -> 70, rough push recovered 30 -> 19, hit 30/60 -9/-10); phase 3 779 -> 720 of 2080
+ *    (knockout 89 -> 57: the sunk stance before a staged side-sit no longer settles, so the descent is abandoned;
+ *    slope 16 -> 6, ledge 20 -> 14). 0.5 mm + edge removal: 1456 / 983.
+ *  - neither more position iterations (6-16) nor more velocity iterations (60, 80) nor Baumgarte 0.05-0.3 restore it.
+ * Changing it needs a balance / falls retune for hard foot contacts first.
  * The transient bias of the velocity solver itself stays at any slop: it shrinks with more iterations
  * or substeps (tests/integration/world/mirror.real.test.ts).
  */
@@ -214,6 +223,12 @@ export interface BackendOptions {
   readonly positionIterations?: number; // default 4
   /** Contact penetration slop (m). Default DEFAULT_PENETRATION_SLOP (2 cm, Jolt's). */
   readonly penetrationSlop?: number;
+  /**
+   * Remove ghost contacts of dynamic bodies with the internal edges of a mesh / height field (Jolt
+   * mEnhancedInternalEdgeRemoval). Default false. Needed with a penetration slop of 1 mm or less on height fields
+   * (rough ground): without it box feet chatter on the triangle edges (DEFAULT_PENETRATION_SLOP).
+   */
+  readonly enhancedInternalEdgeRemoval?: boolean;
   /** Upper bounds, for preallocation. */
   readonly maxBodies?: number; // default 2048
   readonly maxContacts?: number; // default 4096 (contact buffer capacity; extra contacts are dropped)

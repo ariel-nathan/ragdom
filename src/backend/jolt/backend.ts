@@ -314,6 +314,8 @@ export interface JoltBackendOptions extends BackendOptions {
    * gain more from these than from extra substeps. Default 10. 0 = keep the base value.
    */
   readonly boostPositionIterations?: number;
+  /** Experiment: raw Jolt PhysicsSettings fields (e.g. { mBaumgarte: 0.1 }) applied after the defaults. */
+  readonly physicsSettings?: Readonly<Record<string, number | boolean>>;
 }
 
 export const createJoltBackend: CreateBackend = async (options?: BackendOptions): Promise<PhysicsBackend> => {
@@ -345,6 +347,7 @@ class JoltBackend implements PhysicsBackend {
   private baseSubsteps: number;
   private readonly phys: Jolt.PhysicsSettings;
   private readonly basePosIter: number;
+  private readonly edgeRemoval: boolean;
   private readonly boostPosIter: number;
   private curPosIter: number;
   private baseVelIter: number;
@@ -467,9 +470,12 @@ class JoltBackend implements PhysicsBackend {
     phys.mNumPositionSteps = o.positionIterations ?? 4;
     phys.mBaumgarte = 0.2;
     phys.mPenetrationSlop = Math.max(0, o.penetrationSlop ?? DEFAULT_PENETRATION_SLOP);
+    const raw = (o as JoltBackendOptions).physicsSettings;
+    if (raw) for (const k of Object.keys(raw)) (phys as unknown as Record<string, number | boolean>)[k] = raw[k]!;
     this.ps.SetPhysicsSettings(phys);
     this.phys = phys;
     this.basePosIter = phys.mNumPositionSteps;
+    this.edgeRemoval = o.enhancedInternalEdgeRemoval ?? false;
     this.boostPosIter = Math.max(0, Math.floor((o as JoltBackendOptions).boostPositionIterations ?? 10));
     this.curPosIter = this.basePosIter;
     this.baseVelIter = Math.max(1, Math.floor(phys.mNumVelocitySteps));
@@ -544,6 +550,7 @@ class JoltBackend implements PhysicsBackend {
     bcs.mMaxAngularVelocity = desc.maxAngularVelocity ?? 47;
     bcs.mAllowSleeping = desc.allowSleep ?? true;
     if (desc.ccd) bcs.mMotionQuality = J.EMotionQuality_LinearCast;
+    if (this.edgeRemoval && desc.motion === 'dynamic') bcs.mEnhancedInternalEdgeRemoval = true;
     const meshLike = desc.shape.kind === 'mesh' || desc.shape.kind === 'heightField';
     if (desc.motion !== 'static' || (!meshLike && desc.layer !== 'world')) bcs.mAllowDynamicOrKinematic = true;
     if (desc.mass !== undefined && desc.motion !== 'static') {
@@ -558,10 +565,11 @@ class JoltBackend implements PhysicsBackend {
       }
     }
     const group = desc.group ?? -1;
-    // Not enabled: BodyCreationSettings.mEnhancedInternalEdgeRemoval on character parts. It only
-    // removes ghost contacts with the internal edges of ONE body (mesh / height field / compound),
-    // so it cannot help at seams between separate static boxes (stairs built from boxes), and on a
-    // height field it worsened the sensors' bumps test (pendulumHeight error 18.9 mm vs < 15 mm).
+    // BackendOptions.enhancedInternalEdgeRemoval (off by default): BodyCreationSettings.mEnhancedInternalEdgeRemoval on
+    // dynamic bodies. It only removes ghost contacts with the internal edges of ONE body (mesh / height field / compound),
+    // so it cannot help at seams between separate static boxes (stairs built from boxes). At the default 2 cm slop it
+    // is not needed (and it worsened the sensors' bumps test then: pendulumHeight error 18.9 mm vs < 15 mm); at a
+    // penetration slop of 1 mm or less it is required on height fields (see DEFAULT_PENETRATION_SLOP).
     let sub = -1;
     if (group >= 0) {
       const g = this.groupFor(group);
