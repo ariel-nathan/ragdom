@@ -210,6 +210,10 @@ wound that no longer bleeds fades on the same clock.
   and capable (≥ 0.7) and no other wound bleeds enough for a hand (an arterial one gets both regardless). Two hands
   press harder: the bleed × (1 − `pressureFactor2` 0.8) instead of × (1 − `pressureFactor` 0.6). The `pressure` event
   carries `hands` (1 or 2); `wound.pressureHands` reads it.
+- Chest and abdomen: stacked (armReach `stack: true`: one hand on the wound, the other palm on its back, pressing
+  through it; measured seed 1: hands 0.1–0.3 cm apart across, 7 cm along the normal). The neck stays side by side (the
+  stack on the throat is not ready: 7–17 mm into the neck). A stacked hold that loses a hand goes on with the other,
+  unstacked.
 - Only on the front (the entry within 45° of straight ahead: local z > 0 and z ≥ |x|). A flank, side-of-neck or back
   wound gets one hand: two hands side by side there drift off the wound.
 - A thigh (or other limb) wound gets one hand while standing (a second costs balance). The second hand would join
