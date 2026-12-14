@@ -178,6 +178,8 @@ export interface AnimRun {
    *  below about 0.9 m/s; NaN when there was no run-out or it did not end. */
   readonly runOutSteps: number;
   readonly runOutDist: number;
+  /** Braking impulse (N s) the run-out assist applied (its runOutAssist event; 0 when runOutAssist is 0 or never fired). */
+  readonly runOutAssistImpulse: number;
   /** From the take-over until the horizontal COM speed first falls below 0.2 m/s (not fallen): balance steps and COM
    *  distance (m); NaN when it never does. */
   readonly stopSteps: number;
@@ -232,6 +234,7 @@ export async function runAnim(spec: AnimSpec, seed: number, spine = 2, source: '
   let switchPos = Number.NaN, switchCom = Number.NaN, switchNow = Number.NaN, pendingSwitch = -1;
   const comBefore = [0, 0, 0], impulse: [number, number, number] = [0, 0, 0];
   let fellAt = Number.NaN, fallReason = '', balSteps = 0, returned = false, returnAt = Number.NaN;
+  let roAssist = 0;
   let roSteps = Number.NaN, roDist = Number.NaN, stopSteps = Number.NaN, stopDist = Number.NaN;
   const com0 = [Number.NaN, 0, 0];
   const comPos = (s: Float32Array, out: number[]): void => {
@@ -314,6 +317,7 @@ export async function runAnim(spec: AnimSpec, seed: number, spine = 2, source: '
       if (e.behaviour !== bodyBalanceB.id) continue;
       if (e.type === 'step') balSteps++;
       else if (e.type === 'runOutEnd' && !(roSteps === roSteps)) { roSteps = Number(e.data?.steps); roDist = Number(e.data?.distance); }
+      else if (e.type === 'runOutAssist') roAssist += Number(e.data?.impulse);
     }
     // run-out / stopping distance from the take-over
     if (takeovers > 0 && !(stopDist === stopDist) && !(fellAt === fellAt)) {
@@ -427,7 +431,7 @@ export async function runAnim(spec: AnimSpec, seed: number, spine = 2, source: '
     slipMean: slips.length ? slips.reduce((a, b) => a + b, 0) / slips.length : Number.NaN, slipP95: quantile(slips, 0.95), slipMax,
     footPenMax: footPen, speed, speedErr: Math.abs(speed - want), turnRate, turnErr: spec.turn !== undefined && turnRate === turnRate ? Math.abs(turnRate - spec.turn) : Number.NaN,
     takeovers, takeoverReason: reason, takeoverPart: tPart, takeoverAt: tAt, switchPosJump: switchPos, switchComJump: switchNow, switchComStep: switchCom, velClamp,
-    outcome, fellAt, fallReason, balanceSteps: balSteps, runOutSteps: roSteps, runOutDist: roDist, stopSteps, stopDist, returned, returnAt, returnSpeedJump: returned ? retSpeedJump : Number.NaN,
+    outcome, fellAt, fallReason, balanceSteps: balSteps, runOutSteps: roSteps, runOutDist: roDist, runOutAssistImpulse: roAssist, stopSteps, stopDist, returned, returnAt, returnSpeedJump: returned ? retSpeedJump : Number.NaN,
     returnHeightJump: returned ? retHeightJump : Number.NaN, baseSpeedJump: quantile(baseJumps, 0.95),
     maxPenetration: maxPen, maxLimitDeg: maxLim, hasNaN: nan, msAnimated: nA ? msA / nA : Number.NaN, msPhysical: nP ? msP / nP : Number.NaN,
     hash: h.toString(16).padStart(8, '0'), events,
