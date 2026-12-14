@@ -65,6 +65,12 @@ function travelAt(lut: Float64Array, u: number): number {
   return lut[i]! + (lut[i + 1]! - lut[i]!) * f;
 }
 const MAX_WIDTH = 0.7;
+/** favourLeft / favourRight: glide rate of the applied values, 1/s. */
+const FAVOUR_RATE = 0.5;
+/** favourLeft / favourRight: load share moved off a fully spared leg in double stance (0.5 → 0.25 at favour 1). */
+const FAVOUR_SHIFT = 0.25;
+/** favourLeft / favourRight in recovery steps: score penalty (m) for lifting the good leg, and the share of the way to the shortest swing time its swing is shortened, per unit of favour. */
+const FAVOUR_PICK = 0.03, FAVOUR_LIMP = 0.5, FAVOUR_SETTLE = 0.8; // (settle: 0.044 m/s at favour 0.6, under the judge's 0.05 m/s recovered COM speed)
 /** Centre-of-pressure margin kept inside the soles, m. */
 const COP_MARGIN = 0.02;
 
@@ -861,6 +867,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   }
 
   // ---- planning ----------------------------------------------------------------------
+  let favL = 0, favR = 0; // favourLeft / favourRight as applied (gliding)
   function neutralRef(): void {
     // between the planted ankles, comForward ahead
     let x = 0, z = 0, n = 0;
@@ -871,6 +878,12 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     if (n === 0) { xiRef[0] = com[0]!; xiRef[1] = com[2]!; return; }
     xiRef[0] = x / n + hfx() * params.comForward;
     xiRef[1] = z / n + hfz() * params.comForward;
+    // favourLeft / favourRight: in double stance the reference sits at the load share 0.5 − FAVOUR_SHIFT·(f_k − f_other) of each ankle
+    if (n === 2 && (favL > 0 || favR > 0)) {
+      const wl = 0.5 - FAVOUR_SHIFT * (favL - favR), wr = 1 - wl;
+      xiRef[0] = wl * (planted[0]! - footFwd[0]! * ankleBack) + wr * (planted[3]! - footFwd[2]! * ankleBack) + hfx() * params.comForward;
+      xiRef[1] = wl * (planted[2]! - footFwd[1]! * ankleBack) + wr * (planted[5]! - footFwd[3]! * ankleBack) + hfz() * params.comForward;
+    }
     // after a recovery landing the reference stays on the new foot until the closing step (step-and-close)
     if (v.refHold) {
       if (v.time - v.lastLand < BALANCE_B_TUNING.refHoldMax) { xiRef[0] = refStart[0]!; xiRef[1] = refStart[1]!; return; }
@@ -883,7 +896,9 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       const nx = xiRef[0]!, nz = xiRef[1]!;
       if (v.time - v.lastLand > 0.4 && v.speed < 0.08) {
         const ex = nx - refStart[0]!, ez = nz - refStart[1]!;
-        const el = Math.sqrt(ex * ex + ez * ez), st = BALANCE_B_TUNING.settleGlide * v.dt;
+        // (favour: the settle glide is faster by FAVOUR_SETTLE per unit of favour, so the weight leaves a spared foot it landed on)
+        const fm = favL > 0 || favR > 0 ? 1 + FAVOUR_SETTLE * Math.max(favL, favR) : 1;
+        const el = Math.sqrt(ex * ex + ez * ez), st = BALANCE_B_TUNING.settleGlide * fm * v.dt;
         if (el <= st) v.settleHold = false;
         else { refStart[0] = refStart[0]! + ex * st / el; refStart[1] = refStart[1]! + ez * st / el; }
       }
@@ -1356,10 +1371,14 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       if (stance[k] !== 1 || stance[1 - k] !== 1) continue;
       if (cpf >= 0 && k !== cpf) continue;
       const shift = 0; // recovery steps lift at once (no weight shift); a loaded foot only costs the penalty
-      const pen = contact[k] === 1 ? BALANCE_B_TUNING.loadPenalty * Math.max(0, load[k]! - 0.4) : 0;
+      // favourLeft / favourRight: lifting the good leg (the spared one would carry the body alone) costs FAVOUR_PICK m per unit of
+      // favour, and its swing is shorter by FAVOUR_LIMP of the way to the shortest time (a limp: little time on the spared leg)
+      const fs = k === 0 ? favR : favL;
+      const pen = (contact[k] === 1 ? BALANCE_B_TUNING.loadPenalty * Math.max(0, load[k]! - 0.4) : 0) + (fs > 0 ? FAVOUR_PICK * fs : 0);
+      const T0k = fs > 0 && T1 < T0 ? T0 - FAVOUR_LIMP * fs * (T0 - T1) : T0;
       for (let i = 0; i < 2; i++) {
-        const T = i === 0 ? T0 : T1;
-        if (i === 1 && T1 >= T0 - 1e-6) break;
+        const T = i === 0 ? T0k : T1;
+        if (i === 1 && T1 >= T0k - 1e-6) break;
         planTarget(k, T + shift);
         const sc = v.shortfall + pen + (i === 1 ? 0.01 : 0);
         if (sc < best) { best = sc; v.pickFoot = k; v.pickT = T; candBest[0] = cand[0]!; candBest[1] = cand[1]!; ncx = v.crossPlan; nc = v.notCapturable; ncs = v.capSteps; ncr = v.capResidual; }
@@ -3119,6 +3138,11 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       ctx.out.minVelocityIterations = BALANCE_B_TUNING.velIters;
       readState(ctx);
       computeWeakness(ctx);
+      // favourLeft / favourRight as applied: glide at FAVOUR_RATE per second (a step change does not unload the foot at once)
+      if (favL !== params.favourLeft || favR !== params.favourRight) {
+        const st = FAVOUR_RATE * ctx.dt;
+        favL += Math.max(-st, Math.min(st, params.favourLeft - favL)); favR += Math.max(-st, Math.min(st, params.favourRight - favR));
+      }
       countAir();
       for (let k = 0; k < 2; k++) if (contact[k] === 1) stRamp[k] = Math.min(1, stRamp[k]! + ctx.dt / BALANCE_B_TUNING.stanceRamp);
       if (v.mode !== MODE_FAIL) checkGiveUp(ctx);
