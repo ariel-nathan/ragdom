@@ -524,6 +524,13 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
     Qdes[0] = cy * sx; Qdes[1] = cx * sy; Qdes[2] = -sy * sx; Qdes[3] = cy * cx;
   }
 
+  /** Heel rise of foot k (rad): the trailing foot in double support while walking, ramping to params.heelRise over
+   *  the nominal double-support time; 0 otherwise. */
+  function heelRiseOf(k: number): number {
+    if (!(params.heelRise > 0) || v.phase !== PHASE_DOUBLE || v.firstStep || v.standT > 0 || v.standingSent || k !== v.sw) return 0;
+    return params.heelRise * Math.PI / 180 * smooth01(v.t / Math.max(0.05, v.dsDur));
+  }
+
   function writeLegs(ctx: BehaviourContext): void {
     const out = ctx.out;
     const gy = v.phase === PHASE_SWING ? groundH[1 - v.sw]! : 0.5 * (groundH[0]! + groundH[1]!);
@@ -546,6 +553,14 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
         nrm[0] = plantedN[3 * k]!; nrm[1] = plantedN[3 * k + 1]!; nrm[2] = plantedN[3 * k + 2]!;
         if (contact[k] === 1) { nrm[0] = footNrm[3 * k]!; nrm[1] = footNrm[3 * k + 1]!; nrm[2] = footNrm[3 * k + 2]!; }
         fwd[0] = Math.sin(plantedYaw[k]!); fwd[1] = 0; fwd[2] = Math.cos(plantedYaw[k]!);
+        const rise = heelRiseOf(k);
+        if (rise > 0) {
+          // push-off: the trailing foot rolls onto its toe (pivot at the front of the sole): the sole centre rises and
+          // moves back toward the pivot by the rotation, the sole normal tilts forward
+          const sn = Math.sin(rise), cs = Math.cos(rise);
+          sA[0] = sA[0]! + fwd[0]! * footHZ * (1 - cs); sA[2] = sA[2]! + fwd[2]! * footHZ * (1 - cs); sA[1] = sA[1]! + footHZ * sn;
+          nrm[0] = plantedN[3 * k]! * cs + fwd[0]! * sn; nrm[1] = plantedN[3 * k + 1]! * cs; nrm[2] = plantedN[3 * k + 2]! * cs + fwd[2]! * sn;
+        }
         footRotation(nrm, 0, fwd, 0, mat, footQ, 0);
         kneeDir[0] = fwd[0]!; kneeDir[1] = 0; kneeDir[2] = fwd[2]!;
         ik[k]!.solve(pelvisCmd, 0, Qdes, 0, sA, 0, footQ, 0, kneeDir, 0, out.pose);
@@ -743,7 +758,13 @@ export function createLocomotionController(params: LocomotionParams, rig: RigInf
         if (w < 1e-3) continue;
         // single support: the commanded centre of pressure of the capture-point tracking law (planTarget)
         const ss = v.phase === PHASE_SWING;
-        const px = ss ? copCmd[0]! : footPos[3 * k]! - ex, pz = ss ? copCmd[1]! : footPos[3 * k + 2]! - ez;
+        let px = ss ? copCmd[0]! : footPos[3 * k]! - ex, pz = ss ? copCmd[1]! : footPos[3 * k + 2]! - ez;
+        const rz = heelRiseOf(k);
+        if (rz > 0) { // a rising heel puts the pressure on the ball of the foot
+          const u = Math.min(1, rz / (params.heelRise * Math.PI / 180)), hx = Math.sin(plantedYaw[k]!), hz2 = Math.cos(plantedYaw[k]!);
+          const bx = footPos[3 * k]! + hx * footHZ * SOLE_USE, bz = footPos[3 * k + 2]! + hz2 * footHZ * SOLE_USE;
+          px = px + (bx - px) * u; pz = pz + (bz - pz) * u;
+        }
         const fy = w * fyT;
         const fx = fy * (com[0]! - px) / h, fz = fy * (com[2]! - pz) / h;
         tq.arg[0] = px; tq.arg[1] = com[1]! - h; tq.arg[2] = pz; tq.arg[3] = fx; tq.arg[4] = fy; tq.arg[5] = fz;
