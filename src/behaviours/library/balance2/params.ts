@@ -184,6 +184,10 @@ export const BALANCE_B_PARAMS = {
     default: 0.5, min: 0.25, max: 1.5, unit: 's',
     doc: 'splitFoot: duration of the commanded step.',
   },
+  liftLeg: {
+    default: 0, min: 0, max: 2, unit: '',
+    doc: 'Single-support stance: 0 none, 1 lift the left foot, 2 the right. The weight moves over the other foot, the named foot comes up about 5 cm and stays in the air (it is never stepped on); when the stance foot cannot hold the body, balanceLost {reason: \'singleSupport\'}. Back to 0 sets the foot down where it was.',
+  },
   recentre: {
     default: true,
     doc: 'After a recovery, take a small closing step to restore a normal stance.',
