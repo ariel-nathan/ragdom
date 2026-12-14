@@ -46,7 +46,8 @@
  *    (the balance behaviour's hang); gravity and the trunk's motion swing the arms, so they
  *    lag the trunk and settle. (bodyBalanceB holds them at tone 0.45: a 3.7 Hz shoulder that
  *    moved 1–2° under a 30–75 N·s push; tone 0 costs balance and breaks wrist limits in falls.)
- *  - Danger from trunk angular speed and tilt only (the stability margin saturates as soon
+ *  - Danger from trunk angular speed and tilt only (tilt above a held-posture baseline: a deliberate hunch or lean
+ *    held still from another layer is not a threat, see HOLD_TAU) (the stability margin saturates as soon
  *    as a foot lifts for a step), with a `deadband` (0.3): 30–60 N·s pushes stay passive,
  *    75 N·s sideways gets a fast abduction (≈50° on the side away from the fall within 0.4 s).
  *    Direction from the horizontal COM velocity in the chest frame (sensors.fallDirection
@@ -75,6 +76,11 @@ const DEG = Math.PI / 180;
 /** natural style: trunk tilt (rad) over which "falling" ramps 0 → 1; a forward fall ramps earlier (FWD0 → FWD1): arms
  *  moving during a forward topple lift the rear foot (a lift-off without a step event, 0/10 forward 100 N·s passes). */
 const FALL0 = 0.5, FALL1 = 0.9, FWD0 = 0.3, FWD1 = 0.6;
+/** natural style: a held trunk tilt is a posture, not a threat. The tilt danger counts the tilt above a baseline that
+ *  follows the tilt (time constant HOLD_TAU s) while the trunk is still (angular speed < HOLD_OMEGA rad/s) and drops at
+ *  once when the trunk straightens; a moving trunk freezes it. (A hurt character's hunch, tilt 0.43, read as a
+ *  sustained threat kept the free arm windmilling 0.6-0.7 m out from the pelvis for as long as the hunch lasted.) */
+const HOLD_TAU = 1.2, HOLD_OMEGA = 0.3;
 
 export const armsCounterbalance = defineBehaviour({
   id: 'armsCounterbalance',
@@ -128,6 +134,8 @@ export const armsCounterbalance = defineBehaviour({
     const footL = rig.footL, footR = rig.footR;
     // N: 0 falling (0..1, smoothed); per arm k a trackDof triple at index 1 + k (N[3 + 3k] value, velocity, target): step swing
     const N = new Float64Array(9);
+    /** natural: held-tilt baseline (rad), see HOLD_TAU. */
+    const TB = new Float64Array(1);
     // idle sway noise per arm: shoulder flexion, abduction, elbow
     const swayN: (SmoothNoise | null)[] = [null, null, null, null, null, null];
 
@@ -137,7 +145,9 @@ export const armsCounterbalance = defineBehaviour({
       const w = s.trunkAngVel;
       const omega = Math.sqrt(w[0]! * w[0]! + w[1]! * w[1]! * 0.1 + w[2]! * w[2]!);
       let d = (omega - 0.6) / 2.4;
-      const d3 = (s.tilt - 0.12) / 0.45;
+      if (omega < HOLD_OMEGA) TB[0] = TB[0]! + (s.tilt - TB[0]!) * Math.min(1, dt / HOLD_TAU);
+      if (s.tilt < TB[0]!) TB[0] = s.tilt;
+      const d3 = (s.tilt - TB[0]! - 0.12) / 0.45;
       if (d3 > d) d = d3;
       const raw = d;
       d = ((d - params.deadband) / (1 - params.deadband)) * params.gain;
@@ -267,7 +277,7 @@ export const armsCounterbalance = defineBehaviour({
         phase[1] = phase[0]! + 0.5 + ctx.rng.range(-0.15, 0.15);
         F.fill(0); T.fill(0); engaged = false;
         if (natural) {
-          N.fill(0);
+          N.fill(0); TB[0] = 0;
           for (let i = 0; i < 6; i++) swayN[i] = new SmoothNoise(ctx.rng.fork(21 + i), 0.18 + 0.03 * i, 1);
         }
       },
