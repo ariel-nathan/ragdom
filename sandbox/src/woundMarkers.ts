@@ -4,11 +4,19 @@
  * white when bandaged. While it bleeds the dot's size follows the bleed class (trickle small ... heavy large) and an
  * arterial bleed pulses fast (about 2 beats a second, on the sim / playback clock). Live (from the directors) and in the recording player (from the recorded marks).
  * Shown or hidden by the one "Wounds" switch.
+ * With a skinned Body style (mannequin, model) the dot sits on the drawn skin, which is fuller than the physics shapes
+ * (SkinLayer.skinPoint); with the shapes style, on the shape where the hit landed.
  */
 import * as THREE from 'three';
 import type { InjuryDirector } from '../../src/behaviours/library/injury/index';
 import { recWoundWorld, type RecWound } from './recordedWounds';
 import { watchWoundsShown } from './woundsPref';
+
+/** The drawn body surface (sandbox/src/skin SkinLayer): body index of a part, and a point moved onto the skin. */
+export interface SkinSurface {
+  bodyOf(character: number, part: number): number;
+  skinPoint(key: string, body: number, p: ArrayLike<number>, out: Float64Array): boolean;
+}
 
 const geo = new THREE.SphereGeometry(0.02, 12, 8);
 /** Dot scale while bleeding, by bleed class ('' = unknown: older recordings). */
@@ -26,7 +34,7 @@ export class WoundMarkers {
   private readonly p = new Float64Array(3);
   private readonly unwatch: () => void;
 
-  constructor(scene: THREE.Scene) {
+  constructor(scene: THREE.Scene, private readonly skin?: SkinSurface) {
     this.group.renderOrder = 12;
     scene.add(this.group);
     this.unwatch = watchWoundsShown((on) => { this.group.visible = on; });
@@ -39,9 +47,14 @@ export class WoundMarkers {
   update(directors: readonly InjuryDirector[], time = 0): void {
     this.time = time;
     let n = 0;
-    for (const d of directors) {
-      for (const w of d.wounds) this.put(n++, d.woundWorldPoint(w, this.p), w);
-    }
+    directors.forEach((d, ci) => {
+      for (const w of d.wounds) {
+        d.woundWorldPoint(w, this.p);
+        const body = this.skin ? this.skin.bodyOf(ci, w.partIndex) : -1;
+        if (body >= 0) this.skin!.skinPoint(`L${ci}:${w.id}`, body, this.p, this.p);
+        this.put(n++, this.p, w);
+      }
+    });
     this.hideFrom(n);
   }
 
@@ -49,7 +62,11 @@ export class WoundMarkers {
   updateRecorded(wounds: readonly RecWound[], frame: Float32Array, time = 0): void {
     this.time = time;
     let n = 0;
-    for (const w of wounds) if (recWoundWorld(w, frame, this.p)) this.put(n++, this.p, w);
+    for (const w of wounds) {
+      if (!recWoundWorld(w, frame, this.p)) continue;
+      this.skin?.skinPoint(`R${w.character}:${w.id}`, w.body, this.p, this.p);
+      this.put(n++, this.p, w);
+    }
     this.hideFrom(n);
   }
 

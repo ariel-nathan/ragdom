@@ -21,7 +21,7 @@ import type { FootEvent } from './footMarkers';
 import { characterState, conditionWords, worstBleed, type CharacterState } from './words';
 import { startFall } from '../../src/behaviours/library/falls/index';
 import { CharacterController } from '../../src/behaviours/library/locomotion/characterController';
-import { InjuryDirector, type HitKind, type InjuryEvent, type Wound } from '../../src/behaviours/library/injury/index';
+import { InjuryDirector, JOINT_SLOTS, type HitKind, type InjuryEvent, type Wound } from '../../src/behaviours/library/injury/index';
 import type { Vec3 } from '../../src/core/types';
 import { bodyLocalPoint } from './recordedWounds';
 
@@ -63,7 +63,13 @@ export interface LiveOptions {
   readonly falls?: FallsChoice;
   /** Experimental walking (locomotion CharacterController per character; needs balance on). */
   readonly walking?: boolean;
+  /** Unhurt characters tire in long staggers (bodyBalanceB staggerFatigue + hipsLow; B only). Default off. */
+  readonly tire?: boolean;
 }
+
+/** bodyBalanceB params of "Tire in long staggers" (on) and their defaults (off). */
+export const TIRE_PARAMS = { staggerFatigue: 0.15, hipsLow: 0.8 } as const;
+const TIRE_OFF = { staggerFatigue: 0, hipsLow: 0 } as const;
 
 /** Walking speeds offered (m/s). Up to 0.6 holds today; 0.8 and above falls after a few steps (locomotion stage 1). */
 export const WALK_SPEEDS = [0.2, 0.4, 0.6, 0.8] as const;
@@ -125,6 +131,7 @@ export class LiveSession {
   private armsChoice: ArmsChoice = 'natural';
   private fallsChoice: FallsChoice = 'protective';
   private walkingOn = false;
+  private tireOn = false;
   /** Per character (walking on): the locomotion controller, its start heading (rad, 0 = +Z) and the commanded speed. */
   walkers: (CharacterController | undefined)[] = [];
   private walkHeading: number[] = [];
@@ -155,6 +162,7 @@ export class LiveSession {
     s.armsChoice = opts.arms ?? 'natural';
     s.fallsChoice = opts.falls ?? 'protective';
     s.walkingOn = (opts.walking ?? false) && opts.balance;
+    s.tireOn = opts.tire ?? false;
     s.terrain = buildTerrain(world, opts.terrain);
     for (let i = 0; i < opts.characters; i++) spawnStanding(world, { position: s.terrain.spawnAt(i * SPACING, 0) });
     s.tone.tone = opts.tone;
@@ -289,7 +297,8 @@ export class LiveSession {
   /**
    * One CharacterController per character over the running bodyBalanceB. It swaps balance and the locomotion layer
    * itself; falls stay with the injury director (handleFalls false: the director starts the fall on the locomotion
-   * layer's balanceLost too, one owner).
+   * layer's balanceLost too, one owner). The director is the controller's `locomotion` handle: a wounded walker slows
+   * and favours the hurt leg. Called after startInjuries.
    */
   private startWalkers(): void {
     this.walkers = [];
@@ -297,7 +306,10 @@ export class LiveSession {
     this.walkCmd = [];
     if (!this.walkingOn) return;
     for (const c of this.characters) {
-      this.walkers[c.id] = new CharacterController(c, { startBalance: false, handleFalls: false });
+      const cc = new CharacterController(c, { startBalance: false, handleFalls: false });
+      this.walkers[c.id] = cc;
+      // the director drives the walk's condition (setCondition: speed cap from strength, favour of a hurt leg: a limp)
+      this.injuries[c.id]?.setLocomotion(cc);
       this.walkHeading[c.id] = Number.isFinite(c.sensors.heading) ? c.sensors.heading : 0;
       this.walkCmd[c.id] = 0;
     }
@@ -321,9 +333,6 @@ export class LiveSession {
   /** Arms over the balance layer (PRIORITY.upperBody: a wound reach and reactions above it still take the arms). */
   private startArms(ci: number, fadeIn: boolean): void {
     if (this.armsChoice === 'off') return;
-    // Walking (experimental): no arms layer. armsCounterbalance over the locomotion layer makes it fall within ~6 s at
-    // 0.4 m/s (without it: 20 s, 8 m); the locomotion layer swings the arms itself.
-    if (this.walkingOn) return;
     const info = this.startBehaviour(ci, armsCounterbalance as unknown as AnyDef, { style: this.armsChoice }, { priority: PRIORITY.upperBody }, fadeIn);
     if (info) this.armsLayers.push(info);
   }
@@ -337,12 +346,32 @@ export class LiveSession {
     if (this.opts.balance) for (const c of this.characters) this.startArms(c.id, true);
   }
 
+  get tire(): boolean {
+    return this.tireOn;
+  }
+
+  /** "Tire in long staggers" on / off, live: sets the params of every running bodyBalanceB (the controller carries them
+   *  over when it hands back from walking; startBase applies them after a reset). */
+  setTire(on: boolean): void {
+    this.tireOn = on;
+    const p = on ? TIRE_PARAMS : TIRE_OFF;
+    for (const c of this.characters) {
+      for (const h of c.behaviours.layers) {
+        if (h.behaviour !== bodyBalanceB.id || h.status === 'stopped') continue;
+        const info = this.userLayers.find((u) => u.handle === h);
+        if (info) info.params = { ...info.params, ...p };
+        h.setParams?.(p);
+      }
+    }
+  }
+
   private startBase(): void {
     this.toneLayers = [];
     this.armsLayers = [];
     for (const c of this.characters) {
       if (this.opts.balance) {
-        this.startBehaviour(c.id, balanceDef(this.opts.balanceImpl) as unknown as AnyDef, {}, { priority: 0 }, false);
+        const tire = this.tireOn && this.opts.balanceImpl === 'B' ? TIRE_PARAMS : {};
+        this.startBehaviour(c.id, balanceDef(this.opts.balanceImpl) as unknown as AnyDef, tire, { priority: 0 }, false);
         this.startArms(c.id, false);
       } else c.behaviours.start(createToneController(1).def, {}, { fadeIn: 0, priority: 0 }); // rest pose at nominal tone
       const h = c.behaviours.start(this.tone.def, {}, { fadeIn: 0, priority: 100 });
@@ -443,9 +472,10 @@ export class LiveSession {
       `pain / stun    ${fmt(m.pain)} / ${fmt(m.stun)}`,
       `limbs          L arm ${fmt(m.limb[0]!, 2)}  R arm ${fmt(m.limb[1]!, 2)}  L leg ${fmt(m.limb[2]!, 2)}  R leg ${fmt(m.limb[3]!, 2)}`,
       `hand           ${d.heldWound >= 0 ? `${d.heldHand} on #${d.heldWound}` : '-'}`,
+      ...jointLines(d.jointCapabilities),
     ];
     for (const w of d.wounds) {
-      lines.push(`#${w.id} ${w.kind} ${w.part} (${w.zone}) sev ${fmt(w.severity, 2)}  ${fmt(w.bleedRate * 1000)} ml/s ${w.bleedClass}${w.arterial ? ` ${w.arterial} artery` : ''}${w.pressure ? ' pressed' : ''}${w.bandaged ? ' bandaged' : ''}${w.bleeding ? '' : ' stopped'}`);
+      lines.push(`#${w.id} ${w.kind} ${w.part} (${w.zone}) ${w.damageType} sev ${fmt(w.severity, 2)}  ${fmt(w.bleedRate * 1000)} ml/s ${w.bleedClass}${w.arterial ? ` ${w.arterial} artery` : ''}${w.pressure ? ' pressed' : ''}${w.bandaged ? ' bandaged' : ''}${w.bleeding ? '' : ' stopped'}`);
     }
     return lines.join('\n');
   }
@@ -456,6 +486,10 @@ export class LiveSession {
       case 'hit': d = `${e.kind} ${e.part} (${e.zone}) sev=${fmt(e.severity, 2)} J=${fmt(e.impulse)}`; break;
       case 'wound': d = `#${e.wound.id} ${e.wound.part} bleed=${fmt(e.wound.bleedRate0 * 1000)} ml/s`; break;
       case 'limbImpaired': d = `${e.limb} capability=${fmt(e.capability, 2)}`; break;
+      case 'jointImpaired': d = `${e.joint} capability=${fmt(e.capability, 2)} loose=${fmt(e.loose, 2)} ${e.damageType} #${e.woundId}`; break;
+      case 'legGone': d = `${e.limb} ${e.phase}${e.phase === 'stagger' ? ` ${fmt(e.delay, 2)} s` : ''}`; break;
+      case 'bleedClass': d = `#${e.woundId} ${e.from} -> ${e.to}`; break;
+      case 'hand': d = `${e.hand} ${e.state} #${e.woundId}`; break;
       case 'bleedStart': d = `#${e.woundId} ${e.part} ${fmt(e.rate * 1000)} ml/s`; break;
       case 'bleedStop': d = `#${e.woundId} ${e.reason}`; break;
       case 'pressure': d = `#${e.woundId} ${e.on ? 'on' : 'off'}`; break;
@@ -627,7 +661,7 @@ export class LiveSession {
 
   startRecording(): void {
     this.recorder = new Recorder(this.world, { scenario: 'live-session', seed: this.seed, diagnosticsEvery: 5, expectedSteps: 3600 });
-    this.recorder.setMeta({ source: 'sandbox live', characters: this.characters.length, tone: this.tone.tone, pinned: this.pinnedFlag, terrain: this.opts.terrain, balance: this.opts.balance ? this.opts.balanceImpl : 'off', arms: this.armsChoice, falls: this.fallsChoice, walking: this.walkingOn });
+    this.recorder.setMeta({ source: 'sandbox live', characters: this.characters.length, tone: this.tone.tone, pinned: this.pinnedFlag, terrain: this.opts.terrain, balance: this.opts.balance ? this.opts.balanceImpl : 'off', arms: this.armsChoice, falls: this.fallsChoice, walking: this.walkingOn, tire: this.tireOn });
     // Wounds that already exist when recording starts, so the recording stands on its own.
     this.injuries.forEach((d, ci) => {
       if (d.stage !== 'healthy') this.mark('injury:stageChanged', { character: ci, from: 'healthy', to: d.stage, bloodLoss: d.bloodLoss });
@@ -719,6 +753,16 @@ export class LiveSession {
 }
 
 /** Recording mark data for an injury event: enough for the player to rebuild wounds and conditions. */
+/** Per-joint capability, 0..1 (1 = unhurt), as a small table: a row per limb, proximal to distal (JOINT_SLOTS order). */
+function jointLines(j: ArrayLike<number>): string[] {
+  const cols = (xs: string[]): string => xs.map((x) => x.padEnd(9)).join('').trimEnd();
+  const row = (name: string, l: number): string => `  ${name}   ${cols([0, 1, 2].map((k) => j[l * 3 + k]!.toFixed(2)))}`;
+  return [
+    `joints    ${cols(['shoulder', 'elbow', 'wrist'])}`, row('L arm', 0), row('R arm', 1),
+    `          ${cols(['hip', 'knee', 'ankle'])}`, row('L leg', 2), row('R leg', 3),
+  ];
+}
+
 function injuryMarkData(ci: number, e: InjuryEvent, d: InjuryDirector, c: Character): Record<string, number | string | boolean> {
   switch (e.type) {
     case 'bleedStart': return { character: ci, wound: e.woundId, part: e.part };
@@ -731,6 +775,8 @@ function injuryMarkData(ci: number, e: InjuryEvent, d: InjuryDirector, c: Charac
     }
     case 'stageChanged': return { character: ci, from: e.from, to: e.to, bloodLoss: e.bloodLoss };
     case 'limbImpaired': return { character: ci, limb: e.limb, capability: e.capability };
+    case 'jointImpaired': return { character: ci, joint: e.joint, capability: e.capability, loose: e.loose, wound: e.woundId, damageType: e.damageType };
+    case 'legGone': return { character: ci, limb: e.limb, phase: e.phase, delay: e.delay };
     case 'stun': return { character: ci, level: e.level };
     case 'knockout': return { character: ci, duration: e.duration };
     case 'unconscious': case 'dead': return { character: ci, cause: e.cause };
