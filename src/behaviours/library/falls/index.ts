@@ -26,7 +26,7 @@
 import { defineBehaviour } from '../../params.js';
 import { PRIORITY, type LayerHandle } from '../../types.js';
 import type { Character } from '../../../world/types.js';
-import { createBodyFall, type FallParams } from './fall.js';
+import { createBodyFall, type BodyFall, type FallParams } from './fall.js';
 import { FALL_PARAMS } from './params.js';
 
 /** Priority of the fall layer: above reactions (30-40), below overrides (limp / death, 100). */
@@ -61,14 +61,36 @@ export const bodyFall = defineBehaviour({
  * from the next step): a late capability must never leave a buckled joint driven by the fading balance below. A host
  * that updates capabilities with layer.setParams directly should do the same (layer.completeFadeIn()) or call startFall.
  */
-export function startFall(character: Character, params: Partial<FallParams> = {}): LayerHandle {
+/**
+ * The bodyFall layer handle with per-joint capability: setJointCapability(joint, cap) (joint index or name; cap 0 limp ..
+ * 1 full, negative clears it; the joint then uses min(limb cap, joint cap)). A value below 1 also cuts the rest of the
+ * fade-in (as a capability passed to startFall does).
+ */
+export type FallLayerHandle = LayerHandle & { setJointCapability(joint: number | string, cap: number): void };
+
+function withJointCapability(character: Character, h: LayerHandle): FallLayerHandle {
+  const fh = h as FallLayerHandle;
+  if (typeof fh.setJointCapability === 'function') return fh;
+  Object.defineProperty(fh, 'setJointCapability', {
+    value(joint: number | string, cap: number): void {
+      const j = typeof joint === 'string' ? character.rig.jointNames.indexOf(joint) : joint;
+      if (!(j >= 0 && j < character.rig.jointCount)) throw new RangeError(`setJointCapability: unknown joint ${String(joint)}`);
+      const impl = (h as unknown as { impl?: BodyFall }).impl;
+      impl?.setJointCapability(j, cap);
+      if (cap >= 0 && cap < 1) h.completeFadeIn?.();
+    },
+  });
+  return fh;
+}
+
+export function startFall(character: Character, params: Partial<FallParams> = {}): FallLayerHandle {
   const impaired = impairs(params);
   for (const l of character.behaviours.layers) {
     if (l.behaviour !== 'bodyFall' || l.status !== 'running') continue;
     const { start: _ignored, ...live } = params;
     if (Object.keys(live).length > 0) l.setParams?.(live as never);
     if (impaired) l.completeFadeIn?.();
-    return l;
+    return withJointCapability(character, l);
   }
   // the body-owning layers below are stopped when the fall takes the body: at once, or for a staged descent at the end of
   // its wait (the balance keeps the body until it is at rest over both feet; the hook is set on the instance by a per-call
@@ -76,7 +98,7 @@ export function startFall(character: Character, params: Partial<FallParams> = {}
   const staged = params.start === 'descend' && (params.descendFeedback ?? (FALL_PARAMS.descendFeedback.default as number)) > 0;
   if (!staged) {
     stopBodyLayers(character);
-    return character.behaviours.start(bodyFall, params as never, { priority: FALL_PRIORITY, fadeIn: impaired ? IMPAIRED_FADE_IN : FALL_FADE_IN });
+    return withJointCapability(character, character.behaviours.start(bodyFall, params as never, { priority: FALL_PRIORITY, fadeIn: impaired ? IMPAIRED_FADE_IN : FALL_FADE_IN }));
   }
   const def = defineBehaviour({
     id: bodyFall.id, doc: bodyFall.doc, params: FALL_PARAMS,
@@ -86,7 +108,7 @@ export function startFall(character: Character, params: Partial<FallParams> = {}
       return b;
     },
   });
-  return character.behaviours.start(def, params as never, { priority: FALL_PRIORITY, fadeIn: impaired ? IMPAIRED_FADE_IN : FALL_FADE_IN });
+  return withJointCapability(character, character.behaviours.start(def, params as never, { priority: FALL_PRIORITY, fadeIn: impaired ? IMPAIRED_FADE_IN : FALL_FADE_IN }));
 }
 
 /**
@@ -120,7 +142,7 @@ function impairs(params: Partial<FallParams>): boolean {
  * `descendTone`; at the first non-foot contact it continues like any fall (yield, settle, lying rest, atRest event).
  * `strength` and `consciousness` (0..1) scale the active tones; update them live with layer.setParams.
  */
-export function startDescent(character: Character, params: Partial<FallParams> = {}): LayerHandle {
+export function startDescent(character: Character, params: Partial<FallParams> = {}): FallLayerHandle {
   return startFall(character, { ...params, start: 'descend' });
 }
 
