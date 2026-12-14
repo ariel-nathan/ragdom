@@ -11,3 +11,8 @@ export { createLocomotionController, CMD_FACING, CMD_GAIT, CMD_VX, CMD_VZ, PHASE
 export { createGaitParams, froude, gaitAt, selectGait, GAIT_RUN, GAIT_WALK, RUN_TO_WALK, WALK_TO_RUN, JOG_TO_RUN_LABEL, type GaitParams } from './gait.js';
 export { LOCOMOTION_PARAMS } from './params.js';
 export { createProceduralReference, createReferenceOutput, type LocomotionReference, type ReferenceInput, type ReferenceOutput } from './reference.js';
+export { createGaitSample, type GaitPoseSource, type GaitSample } from './gaitSource.js';
+export { createProceduralGait, type ProceduralGait, type ProceduralGaitOptions } from './proceduralGait.js';
+export { createGaitTracker, TRACK_LAYER_ID, type GaitTracker, type TrackDebug, type TrackParams } from './tracker.js';
+export { TRACK_PARAMS } from './trackerParams.js';
+export type { TrackedGaitOptions } from './characterController.js';

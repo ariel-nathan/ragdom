@@ -42,7 +42,19 @@
  *  - strength below stopStrength (0.45): the walk decelerates (as for a zero command) and below 0.35 m/s hands to
  *    bodyBalanceB (warm start, without waiting for a full stop), where the
  *    injury director's sink / descent act; walking is allowed again above stopStrength + 0.1.
- * Off must be off: nothing here runs unless a CharacterController is created.
+ * Tracked gait (options.tracked, off by default): above upSpeed (0.8 m/s) the walk is animation-driven: the gaitTrack
+ * layer (tracker.ts) makes the physical body follow a kinematic gait reference (the procedural walk / jog of
+ * proceduralGait.ts, or a host GaitPoseSource). Hand-overs happen at a touchdown so both layers agree on which foot
+ * supports, and cross-fade over TRACK_FADE:
+ *  - physical walker → tracked gait: the walker's acceleration-limited command reaches upSpeed (and the body moves at
+ *    upSpeed − 0.15 or faster): at its next footstep the tracker starts from that foot, the walker's command and heading.
+ *  - tracked gait → physical walker: the tracker's command falls to downSpeed (0.6): at its next footstep the walker
+ *    starts warm (warmStart: no gait initiation; the other foot swings first) and walks on or stops as before.
+ *  - tracked gait → recovering: the tracker's 'recover' (a push or hit: velocity error, momentum jump or capture-point
+ *    error beyond its thresholds) starts bodyBalanceB warm on the moving body, as the walker's does; walking resumes
+ *    through the physical walker (it hands up again once fast enough).
+ * Off must be off: nothing here runs unless a CharacterController is created, and nothing of the tracked gait unless
+ * options.tracked.enabled.
  */
 import type { Character } from '../../../world/types.js';
 import type { LayerHandle } from '../../types.js';
@@ -54,6 +66,9 @@ import { CMD_FACING, CMD_GAIT, CMD_VX, CMD_VZ, createLocomotionController, PHASE
 import { GAIT_RUN, JOG_TO_RUN_LABEL } from './gait.js';
 import { LOCOMOTION_PARAMS } from './params.js';
 import type { LocomotionReference } from './reference.js';
+import type { GaitPoseSource } from './gaitSource.js';
+import { createGaitTracker, TRACK_LAYER_ID, type GaitTracker, type TrackParams } from './tracker.js';
+import { TRACK_PARAMS } from './trackerParams.js';
 
 /** Behaviour id of the locomotion layer (stable: hosts and other directors match layers by it). */
 export const LOCOMOTION_LAYER_ID = 'locomotion';
@@ -95,6 +110,8 @@ export interface LocomotionState {
    *  and the force on the pelvis (world N). Show it: every assisted number must say so. */
   assist: number;
   readonly assistForce: Float64Array;
+  /** The tracked gait (animation-driven walk) has the body. */
+  tracked: boolean;
 }
 
 /** Optional bounded assists (fractions of body weight; all 0 = pure physics, the default). See LOCOMOTION_PARAMS. */
@@ -128,6 +145,20 @@ export interface CharacterControllerOptions {
   /** Rate at which applied favour follows setCondition's favour (1/s, default 0.6: 0 → 0.6 over 1 s, about a stride
    *  at the limp speeds). A step change mid-stride is not passed on as a step. Infinity = at once. */
   readonly favourRate?: number;
+  /** Tracked gait above upSpeed (default: off). See the header. */
+  readonly tracked?: TrackedGaitOptions;
+}
+
+export interface TrackedGaitOptions {
+  readonly enabled?: boolean;
+  /** Hand up to the tracked gait at this commanded speed (m/s, default 0.8). */
+  readonly upSpeed?: number;
+  /** Hand back to the physical walker at this commanded speed (m/s, default 0.6). */
+  readonly downSpeed?: number;
+  /** Params of the gaitTrack layer (TRACK_PARAMS). */
+  readonly params?: Partial<TrackParams>;
+  /** Pose source (default: the procedural walk / jog). */
+  readonly source?: GaitPoseSource;
 }
 
 /** Speed cap while favouring a leg by f ≥ 1/3: LIMP_SPEED − LIMP_SPEED_DROP·f (m/s; 0.4 at 1/3, 0.32 at 0.6, 0.2 at 1).
@@ -138,9 +169,11 @@ const LIMP_SPEED = 0.5, LIMP_SPEED_DROP = 0.3;
 /** Too weak to walk: hand to bodyBalanceB (warm) once the COM is slower than this (m/s). */
 const WEAK_HANDOVER_SPEED = 0.35;
 const LOCO_FADE_IN = 0.15, LOCO_FADE_OUT = 0.3, BAL_FADE_OUT = 0.15, BAL_FADE_IN = 0.3;
+/** Cross-fade between the physical walker and the tracked gait (s). */
+const TRACK_FADE = 0.25;
 
 export class CharacterController {
-  readonly state: LocomotionState = { mode: 'idle', gait: 'stand', speed: 0, phase: 0, heading: 0, contactL: true, contactR: true, assist: 0, assistForce: new Float64Array(3) };
+  readonly state: LocomotionState = { mode: 'idle', gait: 'stand', speed: 0, phase: 0, heading: 0, contactL: true, contactR: true, assist: 0, assistForce: new Float64Array(3), tracked: false };
   /** Events of the last update() (new array each update; host-side, not on the physics hot path). */
   events: LocomotionEvent[] = [];
   /** bodyBalanceB has announced a step that has not landed yet (no hand-over to walking until it lands). */
@@ -164,12 +197,20 @@ export class CharacterController {
   private readonly favourRate: number;
   /** Favour as applied (left, right): follows condition.favour* at favourRate. */
   readonly favourApplied = new Float64Array(2);
+  /** The live tracked-gait layer while it has the body (debug), else null. */
+  tracker: GaitTracker | null = null;
+  private trackLayer: LayerHandle | null = null;
+  private readonly trackDef;
+  private readonly trackOpts: { enabled: boolean; up: number; down: number; params: Partial<TrackParams>; source: GaitPoseSource | null };
+  private readonly trackInit = new Float64Array(4);
 
   constructor(readonly character: Character, options: CharacterControllerOptions = {}) {
     this.reference = options.reference ?? null;
     this.handleFalls = options.handleFalls ?? true;
     this.stopStrength = options.stopStrength ?? 0.45;
-    this.walkSpeedCap = options.walkSpeedCap ?? 1.4;
+    const tr = options.tracked;
+    this.trackOpts = { enabled: tr?.enabled ?? false, up: tr?.upSpeed ?? 0.8, down: tr?.downSpeed ?? 0.6, params: { ...(tr?.params ?? {}) }, source: tr?.source ?? null };
+    this.walkSpeedCap = options.walkSpeedCap ?? (this.trackOpts.enabled ? 3.5 : 1.4);
     this.favourRate = options.favourRate ?? 0.6;
     const self = this;
     this.def = defineBehaviour({
@@ -181,6 +222,19 @@ export class CharacterController {
         if (self.reference) c.setReference(self.reference);
         self.loco = c;
         return c;
+      },
+    });
+    this.trackDef = defineBehaviour({
+      id: TRACK_LAYER_ID,
+      doc: 'Tracked gait: the physical body follows a kinematic gait reference (procedural walk / jog or a host animation) with stiff muscles; hands disturbances to the balancer.',
+      params: TRACK_PARAMS,
+      create(params, rig) {
+        const t = createGaitTracker(params, rig);
+        if (self.trackOpts.source) t.setSource(self.trackOpts.source);
+        const i = self.trackInit;
+        t.init(i[0]!, i[1]!, i[2]!, i[3]!);
+        self.tracker = t;
+        return t;
       },
     });
     this.params = { ...(options.params ?? {}) };
@@ -201,7 +255,10 @@ export class CharacterController {
   setFacing(heading: number): void { this.cmd[CMD_FACING] = heading; this.sync(); }
   /** GAIT_AUTO (from speed), GAIT_WALK_CMD, GAIT_JOG_CMD, GAIT_RUN_CMD (layer: -1 auto, 0 walk, >= 1 run mechanics). */
   setGait(g: number): void { this.cmd[CMD_GAIT] = g; this.sync(); }
-  private sync(): void { if (this.loco) { this.capCommand(); this.loco.command.set(this.cmdOut); } }
+  private sync(): void {
+    if (this.loco) { this.capCommand(); this.loco.command.set(this.cmdOut); }
+    if (this.tracker) { this.capCommand(); this.tracker.command.set(this.cmdOut); }
+  }
 
   /** Injury / health condition (partial: missing keys keep their values). Live: the locomotion layer and the
    *  controller's own bodyBalanceB get strength / favour at once. */
@@ -264,6 +321,7 @@ export class CharacterController {
    *  bodyBalanceB (fade, s) and do nothing until resume(). Layers the host started are left alone. */
   stop(fade = 0.1, mode: LocomotionMode = 'yielded'): void {
     this.dropLoco(fade);
+    this.dropTrack(fade);
     if (this.ownBalance && this.balLayer && this.balLayer.status === 'running') { this.saveBalanceParams(this.balLayer); this.balLayer.stop(fade); }
     this.locoLayer = null; this.loco = null; this.balLayer = null; this.ownBalance = false;
     this.setMode(mode, this.character.sensors.time);
@@ -276,6 +334,35 @@ export class CharacterController {
     if (!l || l.status !== 'running') return;
     l.setParams?.({ assistForward: 0, assistLateral: 0, assistUpright: 0, assistLift: 0 } as never);
     l.stop(fade);
+  }
+
+  /** Stop the tracked-gait layer; its root assist ends at once. */
+  private dropTrack(fade: number): void {
+    const l = this.trackLayer;
+    this.trackLayer = null; this.tracker = null;
+    if (!l || l.status !== 'running') return;
+    l.setParams?.({ rootAssistMax: 0 } as never);
+    l.stop(fade);
+  }
+
+  /** Physical walker → tracked gait at a touchdown of foot `landed` (0 left, 1 right). */
+  private startTrack(landed: number): void {
+    const d = this.loco?.debug, s = this.character.sensors, i = this.trackInit;
+    // velocity continuity: the tracker's command starts at the body's speed, along the walker's commanded direction
+    const sp = Math.hypot(s.comVel[0]!, s.comVel[2]!), cx = d ? d.vCmd[0]! : s.comVel[0]!, cz = d ? d.vCmd[1]! : s.comVel[2]!, cl = Math.hypot(cx, cz);
+    i[0] = landed; i[1] = cl > 1e-6 ? cx * sp / cl : 0; i[2] = cl > 1e-6 ? cz * sp / cl : 0; i[3] = d ? d.heading : s.heading;
+    this.trackLayer = this.character.behaviours.start(this.trackDef, this.trackOpts.params as never, { priority: PRIORITY.locomotion, fadeIn: TRACK_FADE, fadeOut: TRACK_FADE });
+    this.dropLoco(TRACK_FADE);
+    this.locoLayer = null; this.loco = null;
+    this.sync();
+  }
+
+  /** Tracked gait → physical walker (warm) at a touchdown of foot `landed`: the other foot swings first. */
+  private startWalkWarm(landed: number): void {
+    const p = { ...this.params, warmStart: 1, firstFoot: landed === 0 ? 1 : 0 };
+    this.locoLayer = this.character.behaviours.start(this.def, p as never, { priority: PRIORITY.locomotion, fadeIn: TRACK_FADE, fadeOut: LOCO_FADE_OUT });
+    this.dropTrack(TRACK_FADE);
+    this.sync();
   }
 
   /** After stop() / a takeover: stand again on a running bodyBalanceB (adopted) or a fresh one, idle. */
@@ -316,6 +403,7 @@ export class CharacterController {
     this.ownBalance = true;
     this.balStepInFlight = false;
     this.dropLoco(LOCO_FADE_OUT);
+    this.dropTrack(0.1);
     this.locoLayer = null;
     this.loco = null;
   }
@@ -329,7 +417,7 @@ export class CharacterController {
     // a fall layer started by someone else (the injury director's startFall / startDescent while walking): fallen at
     // once, nothing restarted under it; the locomotion layer stopped by someone else (no fall): yielded
     if (this.state.mode !== 'fallen' && this.takenOver()) { this.stop(0.1, 'fallen'); this.readState(); return; }
-    if (this.locoLayer?.status === 'stopped') { this.stop(); this.readState(); return; }
+    if (this.locoLayer?.status === 'stopped' || this.trackLayer?.status === 'stopped') { this.stop(); this.readState(); return; }
     if (this.state.mode === 'fallen') { this.readState(); return; } // nothing is started under a fall
     const str = this.condition.strength;
     if (!this.tooWeak && str < this.stopStrength) this.tooWeak = true;
@@ -337,8 +425,19 @@ export class CharacterController {
     const want = !this.tooWeak && (Math.hypot(this.cmd[CMD_VX]!, this.cmd[CMD_VZ]!) > 0.05 || (this.params.stepInPlace ?? 0) > 0.5);
     // forward the (capped) command to the live layer (the same Float64Array slots)
     this.sync();
-    let lost = '', standing = false, recover = false, recovered = false;
+    let lost = '', standing = false, recover = false, recovered = false, locoStep = -1, trackStep = -1;
     for (const e of c.behaviours.events) {
+      const fromTrack = this.trackLayer !== null && e.layer === this.trackLayer.id;
+      if (fromTrack) {
+        if (e.type === 'balanceLost') lost = String(e.data?.reason ?? '');
+        else if (e.type === 'recover') recover = true;
+        else if (e.type === 'footstep') {
+          const d = e.data!;
+          trackStep = d.foot === 'r' ? 1 : 0;
+          this.emit({ type: 'footstep', foot: d.foot === 'r' ? 'r' : 'l', x: Number(d.x), y: Number(d.y), z: Number(d.z), strength: Number(d.strength), time: t });
+        }
+        continue;
+      }
       const fromLoco = this.locoLayer !== null && e.layer === this.locoLayer.id;
       const fromBal = this.balLayer !== null && e.layer === this.balLayer.id;
       if (e.type === 'balanceLost' && (fromLoco || fromBal)) lost = String(e.data?.reason ?? '');
@@ -349,12 +448,14 @@ export class CharacterController {
       else if (fromBal && e.type === 'footDown') this.balStepInFlight = false;
       else if (fromLoco && e.type === 'footstep') {
         const d = e.data!;
+        locoStep = d.foot === 'r' ? 1 : 0;
         this.emit({ type: 'footstep', foot: d.foot === 'r' ? 'r' : 'l', x: Number(d.x), y: Number(d.y), z: Number(d.z), strength: Number(d.strength), time: t });
       }
     }
     if (lost !== '') {
       this.emit({ type: 'balanceLost', reason: lost, time: t });
       this.dropLoco(0.1);
+      this.dropTrack(0.1);
       this.locoLayer = null; this.loco = null;
       if (this.handleFalls) startFall(c);
       this.balLayer = null; this.ownBalance = false;
@@ -366,9 +467,16 @@ export class CharacterController {
       // too weak to walk: do not wait for a full stop on weakening legs; once slow, balance takes over warm
       else if (this.tooWeak && this.state.speed < WEAK_HANDOVER_SPEED) { this.startBalance(0, true); this.setMode('idle', t); }
       else if (standing && !want) { this.startBalance(BAL_FADE_IN); this.setMode('idle', t); }
-      else if (this.loco) {
+      else if (this.tracker) {
+        const d = this.tracker.debug;
+        if (trackStep >= 0 && d.speedCmd <= this.trackOpts.down) this.startWalkWarm(trackStep);
+        const m: LocomotionMode = !want ? 'stopping' : Math.abs(d.turnRate) > 0.6 ? 'turning' : 'moving';
+        this.setMode(m, t);
+      } else if (this.loco) {
         const d = this.loco.debug;
         const m: LocomotionMode = !want ? 'stopping' : Math.abs(d.turnRate) > 0.6 ? 'turning' : 'moving';
+        const up = this.trackOpts.up;
+        if (this.trackOpts.enabled && want && locoStep >= 0 && Math.hypot(d.vCmd[0]!, d.vCmd[1]!) >= up && this.state.speed >= up - 0.15) this.startTrack(locoStep);
         this.setMode(m, t);
       }
     } else if (this.state.mode === 'recovering') {
@@ -396,14 +504,22 @@ export class CharacterController {
     const s = this.character.sensors;
     const want = !this.tooWeak && Math.hypot(this.cmd[CMD_VX]!, this.cmd[CMD_VZ]!) > 0.05;
     this.state.speed = Math.hypot(s.comVel[0]!, s.comVel[2]!);
-    this.state.heading = this.loco ? this.loco.debug.heading : s.heading;
-    this.state.phase = this.loco ? this.loco.debug.stridePhase : 0;
+    const tk = this.tracker;
+    this.state.tracked = tk !== null;
+    this.state.heading = tk ? tk.debug.heading : this.loco ? this.loco.debug.heading : s.heading;
+    this.state.phase = tk ? tk.debug.phase : this.loco ? this.loco.debug.stridePhase : 0;
     this.state.contactL = s.footL.contact; this.state.contactR = s.footR.contact;
     const d = this.loco?.debug, lw = this.locoLayer?.weight ?? 0;
     this.state.assist = d ? d.assistFrac * lw : 0;
     for (let i = 0; i < 3; i++) this.state.assistForce[i] = d ? d.assistF[i]! * lw : 0;
+    if (tk) {
+      const tw = this.trackLayer?.weight ?? 0;
+      this.state.assist += tk.debug.assistFrac * tw;
+      for (let i = 0; i < 3; i++) this.state.assistForce[i] = this.state.assistForce[i]! + tk.debug.assistF[i]! * tw;
+    }
     let g: GaitName = 'stand';
-    if (this.loco && (want || this.loco.debug.phase === PHASE_SWING)) {
+    if (tk) g = tk.debug.speedCmd > 2.1 ? (this.state.speed > JOG_TO_RUN_LABEL ? 'run' : 'jog') : 'walk';
+    else if (this.loco && (want || this.loco.debug.phase === PHASE_SWING)) {
       const run = this.loco.debug.gait === GAIT_RUN;
       g = run ? (this.state.speed > JOG_TO_RUN_LABEL ? 'run' : 'jog') : 'walk';
     }
