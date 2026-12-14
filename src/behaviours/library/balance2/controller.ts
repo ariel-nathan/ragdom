@@ -171,7 +171,8 @@ export const BALANCE_B_TUNING = {
   // favour with staggered feet (thigh-25): favCf scales the comForward offset by 1 - favCf x favour; favRot removes favRot x favour of
   // the offset's component along the sole-to-sole line where it moves the load toward the spared foot, and takes the share between the
   // soles (not the ankles); 0 = off (favRot 2: phase 4 936 -> 938, thigh-left-25 9 -> 10, thigh-right-25 8 -> 9; favCf did not help)
-  favCf: 0, favRot: 0,
+  // (default favRot 2: decide unchanged (no favour there), phase 3 675 -> 676 (only the 120 wounded-thigh / woundedDir runs change))
+  favCf: 0, favRot: 2,
   // slideLoad > 0: in double support a planted foot sliding faster than slideV m/s keeps at least slideLoad of the load (an unloaded
   // foot has no friction: on a slope it slides downhill and the reference chases it)
   slideLoad: 0.15, slideV: 0.15,
