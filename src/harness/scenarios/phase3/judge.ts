@@ -8,7 +8,7 @@
 import { expectAtLeast, expectAtMost, expectTrue } from '../../checks.js';
 import { countNonFinitePoses, countNonFinite } from '../../metrics.js';
 import type { Check, Recording } from '../../types.js';
-import { FALL, LYING, WOUND } from './targets.js';
+import { FALL, KO, LYING, WOUND } from './targets.js';
 
 export interface FallAnalysis {
   readonly fell: boolean;
@@ -325,5 +325,58 @@ export function woundChecks(rec: Recording): Check[] {
     expectAtMost(`wounded leg: injured knee passive drift past its hand-over angle, whole recording (${a.kneeAtHandover.toFixed(0)} deg)`, a.drift, WOUND.maxPassiveDrift, 'deg'),
     expectAtMost('wounded leg: injured knee extension speed (max, from hand-over)', a.maxExtensionSpeed, WOUND.maxExtensionSpeed, 'deg/s'),
     expectAtMost(`wounded leg: no snap at the take-over (max leg/spine/neck joint relative speed in ${WOUND.snapWindow} s; ${a.snapBefore.toFixed(1)} before)`, a.snap, WOUND.maxSnap, 'rad/s'),
+  ];
+}
+
+export interface KnockoutAnalysis {
+  /** A knockout marker was recorded (scenario: `knockout`). */
+  readonly knockedOut: boolean;
+  /** Knockout time (s), NaN without one. */
+  readonly tKO: number;
+  /** Largest commanded tone (tone · toneScale, any joint) and assist count from KO.releaseAfter after the knockout on. */
+  readonly maxTone: number;
+  readonly maxAssists: number;
+  /** Time (s) from the knockout until every part stayed below KO.restSpeed / KO.restAngSpeed for KO.restHold; Infinity = never. */
+  readonly restAfter: number;
+  /** Largest part speed (m/s) and angular speed (rad/s) over the last KO.quietWindow of the run. */
+  readonly quietSpeed: number;
+  readonly quietAngSpeed: number;
+  /** Chest height at the end (m). */
+  readonly chestY: number;
+  readonly nonFinite: number;
+}
+
+/** Knockout family: measured from the `knockout` marker and the knockout probe tracks (koTone, koAssists, koAngSpeed, koChestY). */
+export function analyseKnockout(rec: Recording): KnockoutAnalysis {
+  const N = rec.steps, dt = rec.dt, x = rec.tracks.extra, v = rec.tracks.maxPartSpeed;
+  const sK = rec.events.find((e) => e.type === 'knockout')?.step ?? -1;
+  const tone = x.koTone, as = x.koAssists, w = x.koAngSpeed, cy = x.koChestY;
+  const nonFinite = countNonFinitePoses(rec) + countNonFinite(rec, 'maxPartSpeed');
+  if (sK < 0 || !tone || !as || !w || !cy) return { knockedOut: false, tKO: Number.NaN, maxTone: Number.NaN, maxAssists: Number.NaN, restAfter: Infinity, quietSpeed: Number.NaN, quietAngSpeed: Number.NaN, chestY: Number.NaN, nonFinite };
+  const i0 = Math.min(N, sK + Math.round(KO.releaseAfter / dt));
+  const hold = Math.round(KO.restHold / dt);
+  let restAfter = Infinity, run = 0;
+  for (let i = sK; i < N; i++) {
+    run = v[i]! < KO.restSpeed && w[i]! < KO.restAngSpeed ? run + 1 : 0;
+    if (run >= hold) { restAfter = (i - hold + 1 - sK) * dt; break; }
+  }
+  const q0 = Math.max(sK, N - Math.round(KO.quietWindow / dt));
+  return {
+    knockedOut: true, tKO: sK * dt, maxTone: maxIn(tone, i0, N), maxAssists: maxIn(as, i0, N), restAfter,
+    quietSpeed: maxIn(v, q0, N), quietAngSpeed: maxIn(w, q0, N), chestY: cy[N - 1]!, nonFinite,
+  };
+}
+
+export function koChecks(rec: Recording): Check[] {
+  const a = analyseKnockout(rec);
+  return [
+    expectTrue('knockout: consciousness went to 0 during the run', a.knockedOut),
+    expectAtMost(`knockout: no joint commanded any tone from ${KO.releaseAfter} s after the knockout (max tone x toneScale)`, a.maxTone, 0),
+    expectAtMost(`knockout: no assist from ${KO.releaseAfter} s after the knockout`, a.maxAssists, 0),
+    expectAtMost(`knockout: at rest (every part < ${KO.restSpeed} m/s and < ${KO.restAngSpeed} rad/s for ${KO.restHold} s) within`, a.restAfter, KO.restWithin, 's'),
+    expectAtMost(`knockout: no jitter, max part speed over the last ${KO.quietWindow} s`, a.quietSpeed, KO.quietSpeed, 'm/s'),
+    expectAtMost(`knockout: no jitter, max part angular speed over the last ${KO.quietWindow} s`, a.quietAngSpeed, KO.quietAngSpeed, 'rad/s'),
+    expectAtMost('knockout: slumped, chest height at the end', a.chestY, KO.maxChestY, 'm'),
+    expectAtMost('knockout: finite poses and speeds', a.nonFinite, 0),
   ];
 }

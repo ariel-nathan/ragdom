@@ -85,3 +85,27 @@ export const WOUND = {
   snapWindow: 0.25,
   maxSnap: 12,
 } as const;
+
+/**
+ * Knockout family (consciousness drops to 0 while standing, falling, descending, seated, propped or lying: the injury
+ * director's live update startFall(c, { consciousness: 0 })): the body is let go completely and slumps to rest in a few
+ * seconds without jitter. Reference: the same scenario with every layer stopped and the library `limp` started at the
+ * knockout (a pure ragdoll from that instant) comes to rest within 4 s in 94/110 runs (11 knockout points x 10 seeds) (scripts/dev/p3ko.ts, KOMODE=limp):
+ * the slow ones are folded legs or a seated trunk toppling over on the passive joints, the same with or without the fall layer.
+ */
+export const KO = {
+  /** From this long after the knockout (s) no joint may be commanded any tone and no assist may act. */
+  releaseAfter: 0.1,
+  /** At rest: every part slower than restSpeed (m/s) and restAngSpeed (rad/s) for restHold (s), reached within restWithin
+   * (s) of the knockout. */
+  restSpeed: 0.05,
+  restAngSpeed: 0.5,
+  restHold: 1,
+  restWithin: 4,
+  /** No jitter: over the last quietWindow (s) of the run every part slower than quietSpeed (m/s) and quietAngSpeed (rad/s). */
+  quietWindow: 1,
+  quietSpeed: 0.03,
+  quietAngSpeed: 0.2,
+  /** Slumped: the chest (spine_upper) below this height (m) at the end (the trunk is down, not held up). */
+  maxChestY: 0.35,
+} as const;

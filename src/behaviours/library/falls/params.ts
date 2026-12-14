@@ -5,6 +5,7 @@ export const FALL_PARAMS = {
     doc: 'Protective effort 0..1: scales every active tone and pose weight toward the passive tone (1 = fully protective, 0 = unconscious: passive tone only).',
   },
   passiveTone: { default: 0, min: 0, max: 1, unit: 'tone', doc: 'Tone left at consciousness 0 and on injured limbs (0 = motors off: passive joint friction/damping only).' },
+  koRelease: { default: false, doc: 'Knockout release (experimental, off): at consciousness 0 the layer lets go of the body whatever it was doing: a staged descent (its wait, stages, hand IK and hip assist) is abandoned, every joint gets passiveTone and, at passiveTone 0, a constant command (the pose at the knockout), so nothing re-activates the joints each step and a body at rest can sleep (a target that follows the measured pose wakes the joint constraints every step: the limp body never sleeps and its light parts keep chattering).' },
   start: { default: 'balanceLost', options: ['balanceLost', 'direct', 'descend'], doc: 'Entry: handed over at balanceLost, started directly (thrown, shot, collapse), or descend: a voluntary slow going-down from standing (see descendTime, startDescent).' },
   strength: { default: 1, min: 0, max: 1, doc: 'Muscle strength 0..1 (e.g. the injury director strength): scales every active tone, like consciousness, but leaves the pose weight (a weak body still tries).' },
   descendTime: { default: 2, min: 0.3, max: 8, unit: 's', doc: 'start=descend: time over which the kneel/fold pose is blended in from the standing pose (minimum-jerk).' },

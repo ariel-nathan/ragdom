@@ -20,12 +20,14 @@
  *  4 REST     after the blend, once the sensors report restDwell s at rest: `atRest` is emitted (once) with the
  *             `describeRest` description; the layer keeps holding the relaxed pose and runs until stopped (a get-up takes over).
  * Consciousness c: every tone is passive + c·(active − passive) and the pose weight is scaled by c. Injured limbs: passive
- * tone and pose weight 0.
+ * tone and pose weight 0. koRelease (off by default): at consciousness 0 the layer lets go entirely, a plain ragdoll from that
+ * step (any staged descent abandoned, its wait included; passive tone; a constant command so a body at rest can sleep; no extra
+ * substeps). Measured on the knockout family: the same settle as stopping every layer and starting the library `limp` at that instant.
  * Events: 'fallStart' {start, direction, speed, timeToImpact}, 'fallDirection' {direction} (dominant class changed before
  * impact), 'impact' {part, speed, approach, direction} (speed: contact approach speed, or the part's speed when it was already
  * touching), 'settling' {posture} (the relax blend starts: the body may still be propped on hands / knees), 'lowered'
  * {posture} (once: the trunk is on the ground: "down" for a host), 'atRest' {...RestDescription}; start=descend also
- * 'descentStage' {stage}, 'descentAbandoned' {error} and, with descendAssist > 0, 'descentAssist' {share, maxN} (once).
+ * 'descentStage' {stage}, 'descentAbandoned' {error} (or {reason: 'unconscious'} with koRelease) and, with descendAssist > 0, 'descentAssist' {share, maxN} (once).
  * 'rollDone' {posture, after} (once): after the first impact every part stayed below rollDoneSpeed for rollDoneTime (the roll
  * has finished: a trigger for a get-up).
  */
@@ -36,6 +38,7 @@ import { BACKWARD, COLLAPSE, DESCEND_CROUCH, DESCEND_LIE, DESCEND_QUAD, DESCEND_
 import { describeRest } from './rest.js';
 import { ArmSolver, ARM_DOFS } from '../../ik/armSolver.js';
 import type { QueryHit } from '../../../backend/types.js';
+import { hypot2 } from '../../../core/math.js';
 
 const DEG = Math.PI / 180;
 const STRIDE = 13;
@@ -52,7 +55,7 @@ const REST_CLASSES = ['prone', 'supine', 'side_l', 'side_r'] as const;
 export const PHASE_PROTECT = 0, PHASE_IMPACT = 1, PHASE_ROLL = 2, PHASE_SETTLE = 3, PHASE_REST = 4;
 
 export interface FallParams {
-  consciousness: number; passiveTone: number; start: 'balanceLost' | 'direct' | 'descend'; reactTime: number;
+  consciousness: number; passiveTone: number; koRelease: boolean; start: 'balanceLost' | 'direct' | 'descend'; reactTime: number;
   strength: number; descendTime: number; descendTone: number; descendFallDistance: number;
   descendFeedback: number; descendAnkleGain: number; descendHipGain: number; descendLateralGain: number; descendLead: number;
   descendTolerance: number; descendKneelTime: number; descendLoadN: number; descendHold: number; descendHandLead: number; descendWait: number; descendBeginTolerance: number; descendBeginSpeed: number; descendBeginTime: number; descendIntegral: number; descendHandShare: number; descendToeLead: number; descendHandTouchN: number; descendLeanTime: number; descendHandWeightN: number; descendRoute: 'kneel' | 'sit'; descendSitLetGoY: number; descendSitHandBack: number; descendLieTime: number; descendSitSideReach: number; descendSinkSpeed: number; descendSitSideBack: number; descendSitTouchY: number; descendForearm: number; descendForearmY: number; descendForearmTime: number; descendHeadSpeed: number; descendForearmShare: number; descendForearmYield: number; descendArmYield: number; descendArmYieldTone: number; descendArmYieldDamping: number; descendArmYieldSet: number; descendFootFriction: number; descendAssist: number; descendSide: 'none' | 'left' | 'right' | 'auto'; descendPreset: 'auto' | 'none'; descendSideSitStrength: number; descendSideShift: number; descendSideAbd: number; rollDoneSpeed: number; rollDoneTime: number;
@@ -95,10 +98,8 @@ function buildTable(rig: RigInfo, spec: FallPoseSpec): Float64Array {
   return t;
 }
 
-const minJerk = (x: number): number => {
-  const u = x <= 0 ? 0 : x >= 1 ? 1 : x;
-  return u * u * u * (10 - 15 * u + 6 * u * u);
-};
+// minimum-jerk blend, written out where it is used (a double through a call V8 does not inline is boxed):
+//   q = clamp(x, 0, 1); q·q·q·(10 - 15·q + 6·q·q)
 
 export class BodyFall {
   readonly debug: FallDebug;
@@ -119,6 +120,9 @@ export class BodyFall {
   private readonly spU: number;
   /** Measured pose captured at the REST hold (4 floats per joint). */
   private readonly hold: Float32Array;
+  /** koRelease: 1 while knocked out (consciousness 0), and the pose held as the constant target from the knockout on. */
+  private ko = 0;
+  private readonly koPose: Float32Array;
   /** start=descend: the measured pose at the start, blended toward the descent pose (4 floats per joint). */
   private readonly startPose: Float32Array;
   private readonly feet: Int32Array;
@@ -201,8 +205,10 @@ export class BodyFall {
     const J = rig.jointCount;
     this.J = J;
     this.hold = new Float32Array(J * 4);
+    this.koPose = new Float32Array(J * 4);
     this.startPose = new Float32Array(J * 4);
     this.jointCapOverride = new Float32Array(J).fill(-1);
+    this.capB = new Float64Array(J);
     this.fbPose = new Float32Array(4 * J);
     this.cls = [FORWARD, BACKWARD, SIDE_LEFT, SIDE_RIGHT, COLLAPSE, SPIN].map((s) => buildTable(rig, s));
     this.crouchT = buildTable(rig, DESCEND_CROUCH);
@@ -272,6 +278,7 @@ export class BodyFall {
     this.fbHip = 0; this.fbAnk = 0; this.fbAbd = 0; this.fbIF = 0; this.fbIL = 0; this.dcS3 = 0; this.dcLean = 0; this.dcFa = 0; this.lieA = 0; this.autoSide = 0; this.sitTip = 0; this.hAf = 0; this.sitBrake = 0; this.armMask[0] = 1; this.armMask[1] = 1;
     this.dropK = 0;
     this.yieldF.fill(0); this.armYield = 0; this.yieldArm = -1;
+    this.ko = 0;
     this.lowered = 0; this.rollLow = 0; this.rollDone = 0; this.assistOn = 0;
     this.stallT = 0;
     this.stallAt = -1;
@@ -335,24 +342,26 @@ export class BodyFall {
     const s = ctx.sensors, st = s.states, p = this.params;
     const c = this.chest * STRIDE;
     const tti0 = Math.min(s.timeToImpact[0]!, s.timeToImpact[1]!, s.timeToImpact[2]!);
-    const tti = Number.isFinite(tti0) ? Math.min(0.5, Math.max(0, tti0)) : 0.3;
+    // finite test without the Number.isFinite builtin call (which boxes its argument)
+    const tti = tti0 - tti0 === 0 ? Math.min(0.5, Math.max(0, tti0)) : 0.3;
     const dx = this.dirX, dz = this.dirZ;
     const lx = dz, lz = -dx; // left of the fall direction
     const cx = st[c]! + st[c + 7]! * tti + dx * p.reachLead, cz = st[c + 2]! + st[c + 9]! * tti + dz * p.reachLead;
     // a backward fall: the hands go behind; "left" of the fall direction is then the character's right
     const back = this.w[1]! > 0.5 ? -1 : 1;
     const feetY = this.groundY0;
-    let drop = -Infinity;
+    // largest drop so far (hasDrop: one measured; no -Infinity start value, a merged Infinity constant boxes the double)
+    let drop = 0, hasDrop = 0;
     for (let a = 0; a < 2; a++) {
-      if (this.jointCap(this.armJ[a]![1]!) < 0.5) { this.rOn[a] = 0; continue; }
+      if (this.capB[this.armJ[a]![1]!]! < 0.5) { this.rOn[a] = 0; continue; }
       const sg = (a === 0 ? 1 : -1) * back;
       const x = cx + sg * lx * p.reachLateral, z = cz + sg * lz * p.reachLateral;
       this.rayO[0] = x; this.rayO[1] = st[c + 1]! + 0.3; this.rayO[2] = z;
       if (!ctx.world.raycast(this.rayO, this.rayD, 4, this.hit)) { this.rOn[a] = 0; continue; }
       this.target[0] = x; this.target[1] = this.hit.point[1]; this.target[2] = z;
-      drop = Math.max(drop, feetY - this.hit.point[1]);
-      if (a === 1 || (a === 0 && this.jointCap(this.armJ[1]![1]!) < 0.5)) this.dropK = Math.min(1, Math.max(this.dropK, (drop - p.reachDrop) / 0.2));
-      if (this.reachShare() <= 0.1 && a === 1) { this.rOn[a] = 0; this.rOn[0] = 0; continue; }
+      drop = hasDrop === 1 ? Math.max(drop, feetY - this.hit.point[1]) : feetY - this.hit.point[1]; hasDrop = 1;
+      if (a === 1 || (a === 0 && this.capB[this.armJ[1]![1]!]! < 0.5)) this.dropK = Math.min(1, Math.max(this.dropK, (drop - p.reachDrop) / 0.2));
+      if (Math.max(this.dropK, this.w[0]! + (p.start === 'descend' ? 0 : this.w[4]!)) <= 0.1 && a === 1) { this.rOn[a] = 0; this.rOn[0] = 0; continue; }
       this.normal[0] = -this.hit.normal[0]; this.normal[1] = -this.hit.normal[1]; this.normal[2] = -this.hit.normal[2];
       const sv = this.solvers[a]!, q = this.rq[a]!, ref = this.rref[a]!;
       sv.setTarget(st, this.target, this.normal);
@@ -363,10 +372,7 @@ export class BodyFall {
     }
   }
 
-  /** Share of the classes that reach: forward, plus collapse unless this is a voluntary descent. */
-  private reachShare(): number {
-    return Math.max(this.dropK, this.w[0]! + (this.params.start === 'descend' ? 0 : this.w[4]!));
-  }
+  // reach share (written out at its two uses): max(dropK, forward class + collapse class unless a voluntary descent)
   /** 0..1: how far the landing surface lies below the feet (0 at reachDrop, 1 at reachDrop + 0.2 m): reach in every direction. */
   private dropK = 0;
   /** 1 once 'lowered' was emitted. */
@@ -422,7 +428,7 @@ export class BodyFall {
     const err = Math.sqrt(ex * ex + ez * ez);
     const f = s.partForce;
     const both = f ? f[this.feet[0]!]! >= p.descendLoadN && f[this.feet[1]!]! >= p.descendLoadN : true;
-    const still = Math.hypot(s.comVel[0]!, s.comVel[2]!) < p.descendBeginSpeed;
+    const still = hypot2(s.comVel[0]!, s.comVel[2]!) < p.descendBeginSpeed;
     this.dcQuiet = both && still && err < p.descendBeginTolerance ? this.dcQuiet + dt : 0;
     this.dcWaitT += dt;
     const fall = err > p.descendFallDistance;
@@ -440,6 +446,7 @@ export class BodyFall {
   update(ctx: BehaviourContext): BehaviourStatus {
     const S = this.S, p = this.params, s = ctx.sensors, dt = ctx.dt;
     if (S[4] !== 1) this.onStart(ctx);
+    this.fillCaps();
     // falls and descents opt out of the optional muscle gravity compensation (gravity is meant to act here)
     ctx.out.gravityScale?.fill(0);
     // staged kneel descent: slippery feet (descendFootFriction) from the hands stage on, so the feet can slide back and the
@@ -447,6 +454,12 @@ export class BodyFall {
     if (p.descendFootFriction !== 1 && this.dc >= 2 && p.descendRoute === 'kneel' && this.debug.phase < PHASE_SETTLE && ctx.out.frictionScale) {
       ctx.out.frictionScale[this.feet[0]!] = p.descendFootFriction; ctx.out.frictionScale[this.feet[1]!] = p.descendFootFriction;
     }
+    // knockout release (koRelease): at consciousness 0 a staged descent is abandoned at once (wait included: the body-owning
+    // layers below are released), so no stage logic, hand IK or hip assist acts on an unconscious body
+    if (p.koRelease && !(p.consciousness > 0)) {
+      if (this.dcWait === 1) { this.dcWait = 0; measurePose(this.rig, s.states, this.startPose); this.release(); }
+      if (this.dc > 0) { this.dc = 0; this.armK = 0; ctx.emit('descentAbandoned', { reason: 'unconscious' }); }
+    } else this.ko = 0;
     if (this.dcWait === 1 && this.descentWait(ctx)) return 'running';
     S[0] = ctx.elapsed;
     const t = ctx.elapsed;
@@ -553,14 +566,16 @@ export class BodyFall {
     this.debug.dominant = this.dominant();
     // hands: first contact time per arm (starts the timed brace), and reach to the predicted contact while falling
     for (let a = 0; a < 2; a++) {
-      if (Number.isNaN(this.handT0[a]!) && (s.partContact[this.hands[a]!] === 1 || s.partContact[this.forearms[a]!] === 1)) this.handT0[a] = t;
+      if (this.handT0[a] !== this.handT0[a] && (s.partContact[this.hands[a]!] === 1 || s.partContact[this.forearms[a]!] === 1)) this.handT0[a] = t;
     }
     // reach is used for forward falls (forward class weight; the side and backward tables measured better: v8 notes)
     if (phase === PHASE_PROTECT && p.reach > 0 && this.dc === 0) this.reachUpdate(ctx);
     else if (this.dc > 0 && phase < PHASE_REST && this.armK > 0) this.descentReach(ctx);
     if (p.descendArmYield > 0) this.armYieldUpdate(ctx, phase);
     this.write(ctx, phase);
-    ctx.out.minSubsteps = phase < PHASE_SETTLE ? p.fallSubsteps : 0;
+    // knocked out (koRelease): no extra substeps either, the body is a plain ragdoll (measured: with the fall's substeps a
+    // seated knockout left a hand creeping on the floor in 1/10 seeds and settled up to 5.3 s; without, 3.0 s like the ragdoll)
+    ctx.out.minSubsteps = phase < PHASE_SETTLE && this.ko === 0 ? p.fallSubsteps : 0;
     return 'running';
   }
 
@@ -593,8 +608,14 @@ export class BodyFall {
       const st = s.states, fl = this.feet[0]! * STRIDE, fr = this.feet[1]! * STRIDE;
       const hl = this.hands[0]! * STRIDE, hr = this.hands[1]! * STRIDE;
       const mx = 0.5 * (st[fl]! + st[fr]!), mz = 0.5 * (st[fl + 2]! + st[fr + 2]!);
-      const toe = this.dc >= 2 ? p.descendToeLead * minJerk(Math.min(1, this.dcS2 * 2)) : 0;
-      const h = this.dc >= 2 ? p.descendHandShare * minJerk(this.dcLean) : 0;
+      // (minJerk written out: no double through a call)
+      let toe = 0, h = 0;
+      if (this.dc >= 2) {
+        let x = Math.min(1, this.dcS2 * 2), q = x <= 0 ? 0 : x >= 1 ? 1 : x;
+        toe = p.descendToeLead * (q * q * q * (10 - 15 * q + 6 * q * q));
+        x = this.dcLean; q = x <= 0 ? 0 : x >= 1 ? 1 : x;
+        h = p.descendHandShare * (q * q * q * (10 - 15 * q + 6 * q * q));
+      }
       const rx = mx + fx * toe + h * (0.5 * (st[hl]! + st[hr]!) - mx - fx * toe), rz = mz + fz * toe + h * (0.5 * (st[hl + 2]! + st[hr + 2]!) - mz - fz * toe);
       const ex = s.capturePoint[0]! - rx, ez = s.capturePoint[2]! - rz;
       eF = ex * fx + ez * fz - p.descendLead;
@@ -625,7 +646,8 @@ export class BodyFall {
     // optional hip helper force (descendAssist, a share of body weight; off by default): forward along the held heading
     // during stage 2, carrying the body over the toes onto the hands; gone once the knees carry load
     if (p.descendAssist > 0 && this.dc === 2) {
-      const k = p.descendAssist * this.massKg * 9.81 * (this.dcLean > 0 ? 1 : minJerk(this.dcS2));
+      const x = this.dcS2, q = x <= 0 ? 0 : x >= 1 ? 1 : x;
+      const k = p.descendAssist * this.massKg * 9.81 * (this.dcLean > 0 ? 1 : q * q * q * (10 - 15 * q + 6 * q * q));
       this.assistF[0] = fx * k; this.assistF[1] = 0; this.assistF[2] = fz * k;
       ctx.out.assists.addForce(this.pelvisPart, this.assistF);
       if (this.assistOn === 0) { this.assistOn = 1; ctx.emit('descentAssist', { share: p.descendAssist, maxN: p.descendAssist * this.massKg * 9.81 }); }
@@ -685,7 +707,8 @@ export class BodyFall {
       if (this.dcLean > 0 || touchA) this.dcLean = Math.min(1, this.dcLean + dt / p.descendLeanTime);
       if (this.dcLean > 0) {
         const ho = this.hands[A]! * STRIDE;
-        const h = p.descendHandShare * minJerk(this.dcLean) + Math.max(0, p.descendForearmShare - p.descendHandShare) * p.descendForearm * minJerk(this.dcFa);
+        const xl = this.dcLean, ql = xl <= 0 ? 0 : xl >= 1 ? 1 : xl, xf = this.dcFa, qf = xf <= 0 ? 0 : xf >= 1 ? 1 : xf;
+        const h = p.descendHandShare * (ql * ql * ql * (10 - 15 * ql + 6 * ql * ql)) + Math.max(0, p.descendForearmShare - p.descendHandShare) * p.descendForearm * (qf * qf * qf * (10 - 15 * qf + 6 * qf * qf));
         const mx = 0.5 * (st[fl]! + st[fr]!), mz = 0.5 * (st[fl + 2]! + st[fr + 2]!);
         let dx = st[ho]! - mx, dz = st[ho + 2]! - mz;
         // forearm lowering: a hand placed behind the feet (beside where the hip lands) pulls the target sideways only
@@ -842,7 +865,7 @@ export class BodyFall {
     const st = ctx.sensors.states, p = this.params;
     this.setHandTargets(ctx);
     for (let a = 0; a < 2; a++) {
-      if (this.jointCap(this.armJ[a]![1]!) < 0.5 || this.armMask[a] === 0) { this.rOn[a] = 0; continue; }
+      if (this.capB[this.armJ[a]![1]!]! < 0.5 || this.armMask[a] === 0) { this.rOn[a] = 0; continue; }
       this.target[0] = this.dcTarget[3 * a]!; this.target[1] = this.dcTarget[3 * a + 1]!; this.target[2] = this.dcTarget[3 * a + 2]!;
       this.normal[0] = 0; this.normal[1] = -1; this.normal[2] = 0;
       const sv = this.solvers[a]!, q = this.rq[a]!, ref = this.rref[a]!;
@@ -909,6 +932,21 @@ export class BodyFall {
     if (jc >= 0) v = Math.min(v, jc);
     return Math.min(1, Math.max(0, v));
   }
+  /** jointCap of every joint, filled once per step (fillCaps) and read in the hot code (a double returned from a call V8
+   * does not inline is boxed). Params and joint caps only change between steps. */
+  private readonly capB: Float64Array;
+  private fillCaps(): void {
+    const p = this.params, cb = this.capB;
+    for (let j = 0; j < this.J; j++) {
+      const reg = this.region[j], sd = this.side[j];
+      let v = 1;
+      if (reg === R_ARM) v = sd === 0 ? (p.injuredArmL ? 0 : p.capArmL) : (p.injuredArmR ? 0 : p.capArmR);
+      else if (reg === R_LEG) v = sd === 0 ? (p.injuredLegL ? 0 : p.capLegL) : (p.injuredLegR ? 0 : p.capLegR);
+      const jc = this.jointCapOverride[j]!;
+      if (jc >= 0) v = Math.min(v, jc);
+      cb[j] = Math.min(1, Math.max(0, v));
+    }
+  }
   /** Per-joint capability set by the host (-1 = not set). */
   readonly jointCapOverride: Float32Array;
   /** Host: capability of one joint (0 limp .. 1 full; negative clears it). The effective value is min(limb cap, joint cap). */
@@ -919,8 +957,11 @@ export class BodyFall {
   private tablePose(js: Int32Array, pose: ArrayLike<number>): void {
     for (let i = 0; i < 4; i++) for (let k = 0; k < 4; k++) this.saved[4 * i + k] = pose[4 * js[i]! + k]!;
   }
-  /** pose[joint] = normalize(lerp(pose, saved, u)) for the 4 arm joints (sign-aligned). */
-  private nlerpBack(js: Int32Array, pose: Float32Array | Float64Array | number[], u: number): void {
+  /** u of nlerpBack (passed through a typed array: a double argument to a call V8 does not inline is boxed). */
+  private readonly nlU = new Float64Array(1);
+  /** pose[joint] = normalize(lerp(pose, saved, u)) for the 4 arm joints (sign-aligned), u = nlU[0]. */
+  private nlerpBack(js: Int32Array, pose: Float32Array | Float64Array | number[]): void {
+    const u = this.nlU[0]!;
     for (let i = 0; i < 4; i++) {
       const o = 4 * js[i]!, b = 4 * i, S = this.saved;
       const d = pose[o]! * S[b]! + pose[o + 1]! * S[b + 1]! + pose[o + 2]! * S[b + 2]! + pose[o + 3]! * S[b + 3]!;
@@ -938,10 +979,19 @@ export class BodyFall {
     const c = Math.min(1, Math.max(0, p.consciousness));
     // voluntary descent: the collapse pose is blended in over descendTime from the standing pose below (slow, tired going down)
     const rampTime = p.start === 'descend' ? p.descendTime : p.reactTime;
-    const ramp = rampTime > 0 ? minJerk(ctx.elapsed / rampTime) : 1;
+    // minimum-jerk blends written out (minJerk's arithmetic): a double passed to or returned from a call V8 does not
+    // inline is boxed, and write() is too large for every call in it to be inlined
+    let ramp = 1;
+    if (rampTime > 0) { const x = ctx.elapsed / rampTime, q = x <= 0 ? 0 : x >= 1 ? 1 : x; ramp = q * q * q * (10 - 15 * q + 6 * q * q); }
     const str = Math.min(1, Math.max(0, p.strength));
-    const rBody = phase >= PHASE_SETTLE ? minJerk(this.S[3]!) : 0;
-    const rNeck = phase >= PHASE_SETTLE ? minJerk(this.S[11]!) : 0;
+    let rBody = 0, rNeck = 0;
+    if (phase >= PHASE_SETTLE) {
+      const x = this.S[3]!, q = x <= 0 ? 0 : x >= 1 ? 1 : x; rBody = q * q * q * (10 - 15 * q + 6 * q * q);
+      const y = this.S[11]!, r = y <= 0 ? 0 : y >= 1 ? 1 : y; rNeck = r * r * r * (10 - 15 * r + 6 * r * r);
+    }
+    // rest hold blend (the same for every joint)
+    let uHold = 1;
+    if (phase === PHASE_REST && p.holdBlend > 0) { const x = (ctx.elapsed - this.holdT0) / p.holdBlend, q = x <= 0 ? 0 : x >= 1 ? 1 : x; uHold = q * q * q * (10 - 15 * q + 6 * q * q); }
     const rest = phase >= PHASE_SETTLE ? this.rest[this.S[6]!]! : this.rest[0]!;
     const impact = phase >= PHASE_IMPACT;
     const descending = (p.start === 'descend' && !impact) || this.dc > 0;
@@ -949,9 +999,13 @@ export class BodyFall {
     const sideLean = !(this.dc > 0) && descending && this.sideSign() !== 0;
     if (sideLean) { this.fbHip = 0; this.fbAnk = 0; this.fbAbd = this.sideSign() * p.descendSideAbd * ramp; }
     const staged = this.dc > 0;
-    const u2 = staged ? minJerk(this.dcS2) : 0, u3 = staged ? minJerk(this.dcS3) : 0;
-    const u1 = staged ? minJerk(this.dcS1) : 1;
-    const uF = staged && p.descendRoute === 'sit' && this.sideSign() !== 0 ? p.descendForearm * minJerk(this.dcFa) : 0;
+    let u2 = 0, u3 = 0, u1 = 1, uF = 0;
+    if (staged) {
+      let x = this.dcS2, q = x <= 0 ? 0 : x >= 1 ? 1 : x; u2 = q * q * q * (10 - 15 * q + 6 * q * q);
+      x = this.dcS3; q = x <= 0 ? 0 : x >= 1 ? 1 : x; u3 = q * q * q * (10 - 15 * q + 6 * q * q);
+      x = this.dcS1; q = x <= 0 ? 0 : x >= 1 ? 1 : x; u1 = q * q * q * (10 - 15 * q + 6 * q * q);
+      if (p.descendRoute === 'sit' && this.sideSign() !== 0) { x = this.dcFa; q = x <= 0 ? 0 : x >= 1 ? 1 : x; uF = p.descendForearm * (q * q * q * (10 - 15 * q + 6 * q * q)); }
+    }
     const headRot = this.S[9]!;
     for (let j = 0; j < J; j++) {
       const n = this.dofCount[j]!;
@@ -978,7 +1032,7 @@ export class BodyFall {
         // rest hold: from the settle target to the measured pose over holdBlend (an instant switch unloads the PD error the
         // limbs were resting against and sets them moving again: ~0.15 m/s for 0.2 s, push100 v10 notes)
         const o = 4 * j, H = this.hold;
-        const u = p.holdBlend > 0 ? minJerk((ctx.elapsed - this.holdT0) / p.holdBlend) : 1;
+        const u = uHold;
         const d = out.pose[o]! * H[o]! + out.pose[o + 1]! * H[o + 1]! + out.pose[o + 2]! * H[o + 2]! + out.pose[o + 3]! * H[o + 3]!;
         const sg = d < 0 ? -1 : 1;
         let x = out.pose[o]! + (sg * H[o]! - out.pose[o]!) * u, y = out.pose[o + 1]! + (sg * H[o + 1]! - out.pose[o + 1]!) * u;
@@ -1006,7 +1060,7 @@ export class BodyFall {
       }
       const reg = this.region[j]!;
       const sd = this.side[j]!;
-      const cap = this.jointCap(j);
+      const cap = this.capB[j]!;
       // impaired joint or reduced consciousness: the target is pulled toward the joint's measured pose by (1 - capability ·
       // consciousness): at 0 the spring has no error left (no active torque in any direction, only damping): the joint folds
       // or trails, never straightens. (Scaling the pose WEIGHT instead blends in the layers below, i.e. the stack's standing
@@ -1036,9 +1090,10 @@ export class BodyFall {
       else if (reg === R_ARM) {
         // timed brace: braceTone until this hand touches (at most 0.4 s past the first impact), then impactBraceTone for
         // impactBraceTime, then down to yieldTone over yieldRamp (strong first, then the elbows give and absorb)
-        const h0 = sd >= 0 ? this.handT0[sd]! : Number.NaN;
+        // (no NaN constant merged into h0 and no Number.isNaN call: both box the double)
+        const h0 = sd >= 0 ? this.handT0[sd]! : 0;
         const t = ctx.elapsed;
-        if (!Number.isNaN(h0)) {
+        if (sd >= 0 && h0 === h0) {
           const u = (t - h0 - p.impactBraceTime) / Math.max(1e-3, p.yieldRamp);
           tone = u <= 0 ? p.impactBraceTone : u >= 1 ? p.yieldTone : p.impactBraceTone + (p.yieldTone - p.impactBraceTone) * u;
           zeta = u <= 0 ? 1.2 : p.yieldDamping;
@@ -1071,7 +1126,7 @@ export class BodyFall {
     // reach to contact: the IK arm pose replaces the table arm pose (weight reach), faded out with the settle blend
     if (p.reach > 0 && phase < PHASE_REST) {
       // weight: reach × forward-class share (frozen at impact with the class weights) × (1 - settle blend)
-      const k = staged ? this.armK * (1 - rBody) : p.reach * Math.min(1, this.reachShare() / 0.6) * (1 - rBody);
+      const k = staged ? this.armK * (1 - rBody) : p.reach * Math.min(1, Math.max(this.dropK, w[0]! + (p.start === 'descend' ? 0 : w[4]!)) / 0.6) * (1 - rBody);
       if (k > 0) {
         for (let a = 0; a < 2; a++) {
           if (this.rOn[a] !== 1) continue;
@@ -1083,7 +1138,7 @@ export class BodyFall {
           // write the IK pose into the frame, then nlerp each joint back toward the table pose by (1 - k)
           this.tablePose(js, out.pose);
           sv.writePose(this.rq[a]!, out.pose);
-          if (ka < 1) this.nlerpBack(js, out.pose, 1 - ka);
+          if (ka < 1) { this.nlU[0] = 1 - ka; this.nlerpBack(js, out.pose); }
         }
       }
     }
@@ -1103,6 +1158,36 @@ export class BodyFall {
         out.pose[o] = x; out.pose[o + 1] = y; out.pose[o + 2] = z; out.pose[o + 3] = w4;
       }
     }
+    if (p.koRelease && !(c > 0)) this.writeKnockout(ctx);
+  }
+
+  /**
+   * koRelease at consciousness 0: every joint at passiveTone; at passiveTone 0 (motors off) also a constant command: the pose
+   * measured at the knockout as the target and a fixed damping ratio. The target followed the measured pose before (no spring
+   * error), which changes every step: each change re-activates the joint constraints, so the limp body never fell asleep and
+   * its light parts (feet, hands) kept chattering on the ground. With the motors off the target exerts nothing. With passive
+   * tone left on, the target is the measured pose of every joint (no drive in any direction).
+   */
+  private writeKnockout(ctx: BehaviourContext): void {
+    const out = ctx.out, p = this.params, J = this.J;
+    if (this.ko === 0) { this.ko = 1; measurePose(this.rig, ctx.sensors.states, this.koPose); }
+    const still = p.passiveTone <= 0;
+    for (let j = 0; j < J; j++) {
+      out.tone[j] = p.passiveTone;
+      out.toneWeight[j] = 1;
+      out.poseWeight[j] = 1;
+      if (still) {
+        const o = 4 * j, K = this.koPose;
+        out.pose[o] = K[o]!; out.pose[o + 1] = K[o + 1]!; out.pose[o + 2] = K[o + 2]!; out.pose[o + 3] = K[o + 3]!;
+        out.dampingRatio[j] = 1;
+      } else {
+        // passive tone left on: no spring error anywhere (the hand IK and the arm-yield set wrote after the consciousness pull)
+        const M = this.cur;
+        measureJoint(this.rig, ctx.sensors.states, j, M, 0);
+        const o = 4 * j;
+        out.pose[o] = M[0]!; out.pose[o + 1] = M[1]!; out.pose[o + 2] = M[2]!; out.pose[o + 3] = M[3]!;
+      }
+    }
   }
 }
 
@@ -1111,8 +1196,14 @@ export class BodyFall {
  * the parent's / child's world orientations and Rp0 / Rc0 their rest orientations. Allocation-free.
  */
 export function measurePose(rig: RigInfo, st: ArrayLike<number>, out: Float32Array): void {
-  for (let j = 0; j < rig.jointCount; j++) measureJoint(rig, st, j, out, 4 * j);
+  // through a Float64Array scratch, so measureJoint only ever writes one array type (the same doubles are stored)
+  for (let j = 0; j < rig.jointCount; j++) {
+    measureJoint(rig, st, j, MP, 0);
+    const o = 4 * j;
+    out[o] = MP[0]!; out[o + 1] = MP[1]!; out[o + 2] = MP[2]!; out[o + 3] = MP[3]!;
+  }
 }
+const MP = new Float64Array(4);
 
 /** measurePose for one joint, into out[o..o+3]. */
 export function measureJoint(rig: RigInfo, st: ArrayLike<number>, j: number, out: Float32Array | Float64Array, o: number): void {
