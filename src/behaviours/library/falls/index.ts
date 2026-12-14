@@ -53,6 +53,17 @@ export function startFall(character: Character, params: Partial<FallParams> = {}
   return character.behaviours.start(bodyFall, params as never, { priority: FALL_PRIORITY, fadeIn: FALL_FADE_IN });
 }
 
+/**
+ * Voluntary, controlled going-down from standing (injury director: stage sinking -> downed). Same arbitration as startFall
+ * (balance stopped with BALANCE_FADE, the fall layer owns every joint at FALL_PRIORITY), started with start='descend':
+ * the collapse pose (knees, hips and trunk flexed, hands forward) is blended in over `descendTime` with legs and trunk at
+ * `descendTone`; at the first non-foot contact it continues like any fall (yield, settle, lying rest, atRest event).
+ * `strength` and `consciousness` (0..1) scale the active tones; update them live with layer.setParams.
+ */
+export function startDescent(character: Character, params: Partial<FallParams> = {}): LayerHandle {
+  return startFall(character, { ...params, start: 'descend' });
+}
+
 export { FALL_PARAMS } from './params.js';
 export { BodyFall, createBodyFall, measurePose, FALL_CLASSES, PHASE_IMPACT, PHASE_PROTECT, PHASE_REST, PHASE_ROLL, PHASE_SETTLE, type FallClass, type FallDebug, type FallParams } from './fall.js';
 export { describeRest, type RestDescription } from './rest.js';

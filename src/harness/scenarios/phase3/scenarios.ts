@@ -12,7 +12,7 @@
 import { FIXED_DT, type Vec3 } from '../../../core/types.js';
 import { bodyBalanceB } from '../../../behaviours/library/balance2/index.js';
 import { limp } from '../../../behaviours/library/limp.js';
-import { startFall } from '../../../behaviours/library/falls/index.js';
+import { startFall, type FallParams } from '../../../behaviours/library/falls/index.js';
 import type { BehaviourDef } from '../../../behaviours/types.js';
 import type { Character, World } from '../../../world/types.js';
 import type { Check, Recording, ScenarioContext } from '../../types.js';
@@ -64,11 +64,11 @@ function tuningOverrides(): object {
 }
 
 /** Take over in `mode` now (the balance layer, if any, is stopped first). Exported for the sandbox and tests. */
-export function takeOver(c: Character, mode: FallMode, direct: boolean): void {
+export function takeOver(c: Character, mode: FallMode, direct: boolean, fall: Partial<FallParams> = {}): void {
   if (mode === 'today') return;
   if (mode === 'protective') {
     // P3_FALL='{"yieldTone":1}' overrides fall params for tuning sweeps (workers inherit the environment)
-    startFall(c, { ...(direct ? { start: 'direct' as const } : {}), ...tuningOverrides() });
+    startFall(c, { ...(direct ? { start: 'direct' as const } : {}), ...fall, ...tuningOverrides() });
     return;
   }
   const pose = new Float32Array(c.control.pose);
@@ -88,6 +88,8 @@ interface Spec {
   readonly pushes: readonly PushSpec[];
   /** Start the fall layer at PUSH_TIME instead of waiting for balanceLost (thrown, collapse). */
   readonly direct?: boolean;
+  /** Extra bodyFall params in protective mode (e.g. start: 'descend'). */
+  readonly fall?: Partial<FallParams>;
 }
 
 const TERRAIN_OF = new Map<string, (w: World) => Terrain>();
@@ -106,8 +108,8 @@ function make(spec: Spec, mode: FallMode): AfterStepScenario {
     const t0 = Math.round(PUSH_TIME / FIXED_DT);
     if (spec.direct && ctx.step === t0) {
       s.taken = true;
-      ctx.mark('fallStart', { cause: 'direct' });
-      takeOver(ctx.character, mode, true);
+      ctx.mark('fallStart', { cause: spec.fall?.start === 'descend' ? 'descend' : 'direct' });
+      takeOver(ctx.character, mode, true, spec.fall);
       return;
     }
     if (ctx.character.behaviours.events.some((e) => e.type === 'balanceLost')) {
@@ -189,6 +191,9 @@ export function fallSpecs(): Spec[] {
     pushes: [{ part: 'spine_upper', impulse: [0, 40, 120] }, { part: 'pelvis', impulse: [0, 40, 80] }] });
   // collapse: legs give way from quiet standing (no push); the fall layer starts directly
   out.push({ family: 'collapse', variant: 'standing', description: 'Collapse from quiet standing (no push): the fall layer starts directly.', direct: true, pushes: [] });
+  // voluntary descent (injury director: sinking -> downed): strength 1 and a weak 0.4, from quiet standing
+  out.push({ family: 'collapse', variant: 'descend', description: 'Voluntary slow descent from standing (startDescent, strength 1).', direct: true, pushes: [], fall: { start: 'descend' } });
+  out.push({ family: 'collapse', variant: 'descend-weak', description: 'Voluntary slow descent from standing, strength 0.4.', direct: true, pushes: [], fall: { start: 'descend', strength: 0.4 } });
   return out;
 }
 

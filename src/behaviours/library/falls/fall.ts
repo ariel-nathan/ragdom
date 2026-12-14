@@ -45,7 +45,8 @@ const REST_CLASSES = ['prone', 'supine', 'side_l', 'side_r'] as const;
 export const PHASE_PROTECT = 0, PHASE_IMPACT = 1, PHASE_ROLL = 2, PHASE_SETTLE = 3, PHASE_REST = 4;
 
 export interface FallParams {
-  consciousness: number; passiveTone: number; start: 'balanceLost' | 'direct'; reactTime: number;
+  consciousness: number; passiveTone: number; start: 'balanceLost' | 'direct' | 'descend'; reactTime: number;
+  strength: number; descendTime: number; descendTone: number; descendFallDistance: number;
   braceTone: number; headTone: number; trunkTone: number; legTone: number;
   yieldTone: number; yieldDamping: number; trunkYieldTone: number; yieldTime: number;
   settleDelay: number; settleSpeed: number; settleTimeout: number; relaxTime: number;
@@ -179,6 +180,7 @@ export class BodyFall {
     wt[0] = dirW * F; wt[1] = dirW * B; wt[2] = dirW * L; wt[3] = dirW * R;
     wt[4] = (1 - sp) * (1 - spin);
     wt[5] = spin;
+    if (this.params.start === 'descend' && mag < this.params.descendFallDistance) { wt.fill(0); wt[4] = 1; }
     this.debug.magnitude = mag;
     const tti = s.timeToImpact;
     this.debug.timeToImpact = Math.min(tti[0]!, tti[1]!, tti[2]!);
@@ -281,11 +283,15 @@ export class BodyFall {
   private write(ctx: BehaviourContext, phase: number): void {
     const p = this.params, out = ctx.out, J = this.J, w = this.w, tmp = this.tmp;
     const c = Math.min(1, Math.max(0, p.consciousness));
-    const ramp = p.reactTime > 0 ? minJerk(ctx.elapsed / p.reactTime) : 1;
+    // voluntary descent: the collapse pose is blended in over descendTime from the standing pose below (slow, tired going down)
+    const rampTime = p.start === 'descend' ? p.descendTime : p.reactTime;
+    const ramp = rampTime > 0 ? minJerk(ctx.elapsed / rampTime) : 1;
+    const str = Math.min(1, Math.max(0, p.strength));
     const rBody = phase >= PHASE_SETTLE ? minJerk(this.S[3]!) : 0;
     const rNeck = phase >= PHASE_SETTLE ? minJerk(this.S[11]!) : 0;
     const rest = phase >= PHASE_SETTLE ? this.rest[this.S[6]!]! : this.rest[0]!;
     const impact = phase >= PHASE_IMPACT;
+    const descending = p.start === 'descend' && !impact;
     const headRot = this.S[9]!;
     for (let j = 0; j < J; j++) {
       const n = this.dofCount[j]!;
@@ -314,13 +320,17 @@ export class BodyFall {
       else if (reg === R_NECK) { tone = p.headTone; zeta = 1.5; }
       else if (reg === R_SPINE) { tone = impact ? p.trunkYieldTone : p.trunkTone; zeta = impact ? p.yieldDamping : 1.2; }
       else { tone = impact ? p.trunkYieldTone : p.legTone; zeta = impact ? p.yieldDamping : 1.2; }
+      // descending: legs and trunk carry the body down at descendTone (strong, well damped), not the fall's giving-way tone
+      if (descending && (reg === R_LEG || reg === R_SPINE)) { tone = p.descendTone; zeta = 1.5; }
       if (r > 0) {
         const rt = reg === R_NECK ? p.restNeckTone : p.restTone;
         tone = tone + (rt - tone) * r;
         zeta = zeta + (p.restDamping - zeta) * r;
       }
       const passive = p.passiveTone;
-      out.tone[j] = injured ? passive : passive + c * (tone - passive);
+      // consciousness and strength both scale the active part of the tone; at consciousness 0 nothing is stiffened (a loose
+      // neck from a knockout stays loose)
+      out.tone[j] = injured ? passive : passive + c * str * (tone - passive);
       out.toneWeight[j] = 1;
       out.dampingRatio[j] = zeta;
       out.poseWeight[j] = injured ? 0 : ramp * c;

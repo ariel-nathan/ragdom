@@ -64,6 +64,22 @@ describe('bodyFall', () => {
   });
 });
 
+describe('bodyFall descend entry and strength', () => {
+  it('strength scales the active tones, not the pose weight', () => {
+    const r = run(20, { strength: 0.5 });
+    expect(r.frame.tone[J('elbow_l')]).toBeCloseTo(0.5 * FALL_PARAMS.braceTone.default, 6);
+  });
+
+  it('start=descend holds the collapse class and carries the body with descendTone', () => {
+    const r = run(20, { start: 'descend' });
+    const start = r.events.find((e) => e.type === 'fallStart');
+    expect(start?.data?.start).toBe('descend');
+    expect(start?.data?.direction).toBe('collapse');
+    expect(r.frame.tone[J('knee_l')]).toBeCloseTo(FALL_PARAMS.descendTone.default, 6);
+    expect(r.frame.tone[J('lumbar')]).toBeCloseTo(FALL_PARAMS.descendTone.default, 6);
+  });
+});
+
 describe('measurePose', () => {
   it('gives identity joint deltas for the rest pose', () => {
     const s = neutralSensors(rig);
