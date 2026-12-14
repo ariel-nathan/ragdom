@@ -350,7 +350,7 @@ export class ReplayApp {
   /** Switch the page to replay mode showing `loaded`. */
   show(loaded: LoadedRecording): void {
     this.session?.dispose();
-    document.getElementById('panel')!.hidden = true;
+    document.getElementById('live')!.hidden = true;
     el('replay-panel').hidden = false;
     el('replay-bar').hidden = false;
     this.session = new Session(this.view, loaded.recording, loaded, (t, x, y) => this.tip(t, x, y));

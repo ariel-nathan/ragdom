@@ -15,6 +15,7 @@ export interface ViewBody {
 }
 
 const BACKGROUND = 0x15181d;
+// Left blue, right orange, centre green: the sides stay easy to tell apart in motion.
 const HUE_LEFT = 0x4aa3ff;
 const HUE_RIGHT = 0xff9a3c;
 const HUE_CENTRE = 0x5fd08a;

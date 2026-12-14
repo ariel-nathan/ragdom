@@ -45,6 +45,11 @@ export class FootMarkers {
     scene.add(this.group);
   }
 
+  /** Show or hide the markers (they keep being collected while hidden). */
+  set visible(on: boolean) {
+    this.group.visible = on;
+  }
+
   add(e: FootEvent): void {
     const objects: THREE.Object3D[] = [];
     if (e.type === 'step') {
