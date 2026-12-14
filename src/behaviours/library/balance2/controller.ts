@@ -110,7 +110,7 @@ export const BALANCE_B_TUNING = {
   copSplitMin: 0,
   // slideLoad > 0: in double support a planted foot sliding faster than slideV m/s keeps at least slideLoad of the load (an unloaded
   // foot has no friction: on a slope it slides downhill and the reference chases it)
-  slideLoad: 0, slideV: 0.05,
+  slideLoad: 0.15, slideV: 0.1,
   // standing undisturbed, a planted foot carrying less than lowLoad of the weight: ankle tone x lowAnkle (it lies flat on the ground
   // instead of being rocked onto a corner by the ankle drive); 1 = off
   lowLoad: 0.15, lowAnkle: 0.3,
