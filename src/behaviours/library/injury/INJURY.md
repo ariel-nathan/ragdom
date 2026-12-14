@@ -79,6 +79,14 @@ and starts again with both: a conscious, standing body keeps going back to the w
 given up for good only when no arm is usable (an arm wound on the other arm, capability < 0.3); `heal()` resets it. `hand` is `auto` while the reach picks the nearer free hand;
 `reached` / `lost` / `unreachable` name the hand that did.
 
+Which wound gets the hand: the highest unpressed bleed rate (the hand's own pressure does not count against the wound
+it holds), and the held wound keeps the hand unless another bleeds 1.5× more. The reach call is armReach with
+`{ target: 'part', part, x, y, z (the wound's point in the part's rest axes), hand, press: 0.6, speed: 1.6 }` (no
+normal: armReach projects onto the part's surface), overridable with `reachParams`.
+
+An arm wound (upper arm, forearm, hand): the other hand goes to it; while the hands back off between tries (or no
+hand can be used) the wounded arm is held in against the body (the guard), not left hanging.
+
 ## Stages
 
 `healthy → wounded → weakening → sinking → downed → unconscious → dead`

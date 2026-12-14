@@ -55,6 +55,8 @@ export interface Phase4Spec {
   readonly label?: string;
   /** 'viewer': the playground's default character (bodyBalance A, armsCounterbalance 'natural') instead of bodyBalanceB alone. */
   readonly setup?: 'viewer' | 'viewerB';
+  /** An arm wound held by the other hand: judged with HOLD_LONG.armPressureShareMin. */
+  readonly armHold?: boolean;
 }
 
 /** Tracks recorded every step (after the physics step), in this order. */
@@ -269,6 +271,17 @@ export function buildPhase4Specs(): Phase4Spec[] {
       duration: HIT_TIME + HOLD_LONG.after,
       hits: [{ t: HIT_TIME, part, from: 'front', impulse: HOLD_LONG.impulse, kind: 'bullet', ...(torso ? { offset: TORSO_OFFSET } : {}) }],
       ...(viewer ? { setup: 'viewer' as const, config: { timeScale: 10 } } : {}),
+    });
+  }
+  // arm wounds (user: "move one hand over the wound on the opposite arm and hold it"): the other hand covers it
+  for (const viewer of [false, true]) for (const part of ['upperarm_l', 'upperarm_r', 'forearm_l', 'forearm_r', 'hand_l', 'hand_r'] as const) {
+    out.push({
+      name: `p4-hold-arm-${part}${viewer ? '-viewer' : ''}`, kind: 'holdLong', label: part.split('_')[0]!, armHold: true,
+      description: `${HOLD_LONG.armImpulse} N·s bullet on ${part} from the front, then ${HOLD_LONG.armAfter} s: the other hand covers the wound and stays` +
+        (viewer ? ' (bodyBalanceB, natural arms, timeScale 10).' : '.'),
+      duration: HIT_TIME + HOLD_LONG.armAfter,
+      hits: [{ t: HIT_TIME, part, from: 'front', impulse: HOLD_LONG.armImpulse, kind: 'bullet', zone: part.startsWith('upper') ? 'upperArm' : part.startsWith('fore') ? 'forearm' : 'hand' }],
+      ...(viewer ? { setup: 'viewerB' as const, config: { timeScale: 10 } } : {}),
     });
   }
   // the user's recording: 15 N·s abdomen, then 15 N·s chest 1.42 s later (viewer: balance B, natural arms, timeScale 10)

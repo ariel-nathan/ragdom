@@ -300,9 +300,22 @@ export class InjuryDirector {
     const DEGR = Math.PI / 180, cg = Math.min(1, m.strength + 0.3);
     S[S_GUARD_F] = Math.min(12, gf) * DEGR * cg;
     S[S_GUARD_L] = Math.max(-6, Math.min(6, gl)) * DEGR * cg;
+    let inL = 0, inR = 0;
+    if (on) {
+      // a wound on the arm itself: that arm is brought in against the body, presenting the wound to the other hand
+      const ws = m.wounds;
+      for (let i = 0; i < ws.length; i++) {
+        const w = ws[i]!;
+        // (not while a reach is on it: armReach presents the target arm itself, and this additive layer sits above it)
+        // fallback only: while the hands back off from it (retry pending) or it is given up
+        if (w.severity < this.opts.reachMinSeverity || !(this.retryAt.has(w.id) || this.unreachable.has(w.id))) continue;
+        if (w.limb === LIMB_ARM_L) inL = 1; else if (w.limb === LIMB_ARM_R) inR = 1;
+      }
+    }
     for (let k = 0; k < 2; k++) {
       const cap = m.limb[k]!;
-      S[S_ARM_IN_L + k] = on && cap < 0.3 ? (1 - cap / 0.3) * cg : 0;
+      const weak = cap < 0.3 ? 1 - cap / 0.3 : 0;
+      S[S_ARM_IN_L + k] = on ? Math.max(weak, k === 0 ? inL : inR) * cg : 0;
     }
   }
 

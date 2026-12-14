@@ -118,7 +118,7 @@ export const ZONE_IMPULSE = 25;
 /** Hold while stepping: abdomen wound, then a pelvis shove (no wound) that makes the body step; the hand stays on. */
 /** A long hold: a conscious, standing, wounded body keeps the hand on the wound (or puts it back) until it goes down.
  *  Share of frames pressing between the first contact and going down (downed stage, the fall layer's start, or the end). */
-export const HOLD_LONG = { impulse: 10, after: 29, pressureShareMin: 0.85, twoImpulse: 15, twoGap: 1.42, reachedPerWoundMax: 3 } as const;
+export const HOLD_LONG = { impulse: 10, after: 29, pressureShareMin: 0.85, twoImpulse: 15, twoGap: 1.42, reachedPerWoundMax: 3, armImpulse: 15, armAfter: 16, armPressureShareMin: 0.9 } as const;
 export const HOLD_STEP = { woundImpulse: 10, pushAt: 2.6, push: 45, after: 4.5, pressureShareMin: 0.7 } as const;
 
 export const BLEED = {

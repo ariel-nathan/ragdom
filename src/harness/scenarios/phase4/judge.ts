@@ -282,7 +282,7 @@ function heldUntilDown(rec: Recording, spec: Phase4Spec): Check[] {
   return [
     info('hold: seconds from first contact to going down', first ? (end - first.step) * FIXED_DT : 0, 's'),
     info('hold: hand lost / timed out / unreachable events before going down', offs),
-    expectAtLeast('hold: share of frames pressing, from first contact until going down', k > 0 ? on / k : 0, HOLD_LONG.pressureShareMin, ''),
+    expectAtLeast('hold: share of frames pressing, from first contact until going down', k > 0 ? on / k : 0, spec.armHold ? HOLD_LONG.armPressureShareMin : HOLD_LONG.pressureShareMin, ''),
     expectAtMost('hold: most reached events on one wound before going down (no on/off cycling)', maxReached, HOLD_LONG.reachedPerWoundMax, ''),
   ];
 }
