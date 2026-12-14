@@ -242,6 +242,7 @@ describe('determinism and allocation', () => {
   const danger = (() => {
     const sens = neutralSensors(rig);
     (sens as { stabilityMargin: number }).stabilityMargin = -0.05;
+    (sens as { tilt: number }).tilt = 0.4; // armsCounterbalance natural reads trunk tilt / rotation, not the margin
     return sens;
   })();
 
@@ -300,6 +301,7 @@ describe('determinism and allocation', () => {
       ['empty stack', () => {}, 0],
       ['breathe', (s, B) => s.start(B.breathe, {}, { priority: B.PRIORITY.idle }), 1],
       ['armsCounterbalance (engaged)', (s, B) => s.start(B.armsCounterbalance, {}, { priority: B.PRIORITY.upperBody }), 1],
+      ['armsCounterbalance natural (engaged)', (s, B) => s.start(B.armsCounterbalance, { style: 'natural' }, { priority: B.PRIORITY.upperBody }), 1],
       ['headLook', (s, B) => s.start(B.headLook, { mode: 'point', x: 1, y: 1.7, z: 3 }, { priority: 15 }), 1],
       ['armReach (body part)', (s, B) => s.start(B.armReach, { part: 'spine_upper', hand: 'left' }, { priority: B.PRIORITY.upperBodyHigh }), 1],
       ['armReach (point)', (s, B) => s.start(B.armReach, { target: 'point', x: 0.25, y: 1.3, z: 0.35, hand: 'left' }, { priority: B.PRIORITY.upperBodyHigh }), 1],

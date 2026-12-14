@@ -1,0 +1,54 @@
+/**
+ * Phase 3 (falls) suite constants and the judge's thresholds. Every threshold is justified in a comment from the baseline
+ * numbers measured by `npm run phase3:report` (limp / rigid / today over 10 seeds); see the phase 3 report for the tables.
+ */
+export const FALL_MODES = ['protective', 'limp', 'rigid', 'today'] as const;
+export type FallMode = (typeof FALL_MODES)[number];
+
+export const SEEDS: readonly number[] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+export const PUSH_TIME = 1.0;
+/** Seconds simulated: push at 1 s, falls end by ~2.5 s, then at least 3.5 s to come to rest and be judged at rest. */
+export const DURATION = 7;
+export const PUSH_DIRECTIONS: readonly number[] = [0, 45, 90, 135, 180, 225, 270, 315];
+export const PUSH_IMPULSES: readonly number[] = [100, 150, 200];
+
+export const FALL = {
+  /** Contact load (N) that counts as "took load" for hands/forearms, knees/thighs and pelvis. About 2/3 of a hand-arm's weight
+   * (≈ 0.6 kg + 1.2 kg forearm, × g ≈ 18 N) is noise from a limb merely resting; 50 N is a real brace. */
+  loadN: 50,
+  /** COM height (m above the ground under it) the body must drop below after the hand-over to count as a fall: standing is
+   * ≈ 0.97, crouched ≈ 0.75, every lying or all-fours end posture in the recordings is below 0.47. */
+  fellComHeight: 0.55,
+  /** Window (s) over which the head impact impulse is integrated after any instant: the contact phase of a head strike in the
+   * recordings lasts 1-3 frames; 0.1 s also captures a second bounce. A resting head adds ≈ 30 N × 0.1 s = 3 N·s. */
+  impulseWindow: 0.1,
+  /** A head contact that starts after this long without one is a new impact (s). */
+  impulseGap: 0.1,
+  /** Head contact force (N) not counted in the impulse: about twice the head+neck weight (5.2 kg × g ≈ 51 N), so a head that
+   * merely rests on the ground, or carries part of the neck's load while lying, adds nothing. */
+  headRestN: 100,
+  /** Part speed (m/s) below which the body counts as at rest (time to rest). The sensor's own rest rule uses 0.1 m/s. */
+  restSpeed: 0.1,
+  /** Last part of the run (s) used for the residual-motion and posture-stability checks. */
+  restWindow: 1.0,
+
+  // ---- pass thresholds (protective mode) ----------------------------------------------------------------
+  /** Head impact (contact approach) speed, m/s. Set from the baselines (report: limp / rigid / today medians). */
+  headImpactSpeed: 3.0,
+  /** Head impact impulse in any 0.1 s window, N·s. */
+  headImpulse: 8,
+  /** Peak joint-limit violation during the fall, deg (the phase 2 sanity limit is 5). */
+  limitViolationDeg: 5,
+  /** Elbow flexion (deg) when the hands first take load: below this the elbow is "locked" (the hinge range starts at 0). */
+  elbowMinDeg: 15,
+  /** Time from the fall start until every part stays below restSpeed, s. */
+  timeToRest: 4,
+  /** Max part speed over the last restWindow, m/s (no jitter, no endless rolling). */
+  residualSpeed: 0.1,
+  /** Sanity: joint separation (m), part speed (m/s), penetration below the local surface (m, body origins). */
+  maxJointSeparation: 0.03,
+  maxPartSpeed: 30,
+  floorY: -0.05,
+} as const;
+
+export const LYING = ['prone', 'supine', 'side_l', 'side_r'] as const;
