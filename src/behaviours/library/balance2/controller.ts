@@ -382,7 +382,16 @@ export const BALANCE_B_TUNING = {
   // sole edge (hopEdge m inside it), along the line from that point to the COM (internal joint torques through the leg chain,
   // within the joint limits); the other foot keeps hopIn of its usual force. hopPose 1: the leg's pose target meanwhile holds the
   // sole where it is from the pelvis raised by hopRise m (straight knee) instead of the swing reference.
-  hopThrust: 0, hopT: 0.05, hopIn: 0, hopEdge: 0.01, hopPose: 1, hopRise: 0.03,
+  // (round 23 defaults: hopThrust 1.6 with hopSwing 1, hopOther 1, hopHeight 0.2, hopDur 0.21, hopOff -0.07, hopClW 0.3: push 75 pass 27 -> 42 of 80)
+  hopThrust: 1.6, hopT: 0.05, hopIn: 0, hopEdge: 0.01, hopPose: 1, hopRise: 0.03,
+  // hopSwing (needs hopThrust): the hop's swing starts at take-off: its clock stands still while the thrust lasts (hopT counted
+  // from then), then it gets hopDur s to a target fixed at take-off: the capture point hopDur s ahead (flight keeps the horizontal
+  // velocity) plus hopOff m along the velocity (0 = off)
+  // hopHeight: its swing apex (m above the line from lift to target; 0 = the usual step height)
+  // hopOther: the other foot (lifted by the push-off) is announced at take-off at the point beside the landing where its closing step then goes
+  // hopLead (s): the capture point is taken hopLead s ahead instead of hopDur (0 = hopDur)
+  // hopClW: how far across from the hop's target the other foot closes (m; 0 = stanceWidth)
+  hopSwing: 1, hopDur: 0.21, hopOff: -0.07, hopHeight: 0.2, hopOther: 1, hopLead: 0, hopClW: 0.3,
   dorsiCap: 2, dorsiModes: 7, dorsiSw: 1, dorsiSlope: 4, dorsiReach: 1, // (round 22 default dorsiCap 2, dorsiReach 1) (dorsiReach 1: in a swing never above the swing foot's touchdown reach height; (dorsiSlope: deg, only feet on ground rising forward by more than this; dorsiModes: bitmask of the modes it acts in, 1 << mode: STAND 1, SHIFT 2, SWING 4; dorsiSw: in a swing only up to this phase)
   closeEarly: 0.03, closeOff: 0, // (round 8, level ground only: push 30 pass 70 -> 80, push 75 7 -> 18; on slopes it cost slope-up pass) closeOff: closeOff: s off the ground (0 = off)
   // planner capturability test: longest step sequence (0 = off); see planner.ts and BalanceBDebug.notCapturable
@@ -546,7 +555,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   const v = {
     mode: MODE_STAND, swingSide: -1, closing: false, voluntary: false, noShift: false, air: false, airY: 0.5, lifted: false, disturbed: false,
     started: false, emittedLost: false,
-    accSw: 1, exAx: 0, exAz: 0, swRate: 1, cross: 0, crossPlan: 0, swingT: 0.5, swingDur: 0.36, swingHeight: 0.08, swingHold: 0.5, shiftT: 0.5, shiftMax: 0.15,
+    hopEl: 0, hopPh: 0, hopClK: -1, accSw: 1, exAx: 0, exAz: 0, swRate: 1, cross: 0, crossPlan: 0, swingT: 0.5, swingDur: 0.36, swingHeight: 0.08, swingHold: 0.5, shiftT: 0.5, shiftMax: 0.15,
     startYaw: 0.5, targetYaw: 0.5, heading: 0.5, omega: 3.2, groundY: 0.5, weakness: 1.5,
     desperation: 0.5, legDecay: 1.5, giveTimer: -0.5, staggerT: 0.5, calmT: 0.5, lastLand: -10.5, failT: 0.5, bothOff: 0.5, bodyT: 0.5,
     time: 0.5, dt: 0.016, firstState: -1, crossState: -1, crossFoot: -1, recoverySteps: 0, totalSteps: 0, closeSteps: 0, marginNow: 0.5, marginPred: 0.5, speed: 0.5,
@@ -619,7 +628,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   const ga = new Float64Array(8);
   const crossV = new Float64Array(2);
   const thrPlan = new Float64Array(2);
-  const firstAnn = new Float64Array(2), annP = new Float64Array(2);
+  const firstAnn = new Float64Array(2), annP = new Float64Array(2), hopCl = new Float64Array(2);
   const flatOff = new Float64Array(2);
   const profY = new Float64Array(PROFILE_N);
   let profN = 0, profFrame = 0;
@@ -915,7 +924,32 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   /** hopThrust: the push-off thrust window of the first short swing (its foot still touching). */
   function hopActive(): boolean {
     const T = BALANCE_B_TUNING;
-    return T.hopThrust > 0 && v.mode === MODE_SWING && !v.air && v.swingT < T.hopT && touching[v.swingSide] === 1 && firstShort();
+    return T.hopThrust > 0 && v.mode === MODE_SWING && !v.air && (T.hopSwing > 0 ? v.hopPh < 2 && v.hopEl < T.hopT : v.swingT < T.hopT)
+      && touching[v.swingSide] === 1 && firstShort();
+  }
+
+  /** hopSwing: at take-off from the thrust, the swing gets hopDur s from now and lands where the capture point will be then
+   *  (the flight keeps the horizontal velocity: xi + v hopDur), hopOff m further along the velocity, at most maxStepLength from
+   *  where the foot is. The target is fixed for the rest of the swing. */
+  function hopLaunch(ctx: BehaviourContext, sw: number): void {
+    const T = BALANCE_B_TUNING;
+    v.swingT = 0; v.swingDur = T.hopDur; v.swingHold = 0;
+    if (T.hopHeight > 0) v.swingHeight = T.hopHeight;
+    const vx = vel[0]!, vz = vel[2]!, sp = Math.sqrt(vx * vx + vz * vz);
+    const lead = T.hopLead > 0 ? T.hopLead : T.hopDur;
+    let x = xi[0]! + vx * lead + (sp > 1e-6 ? vx / sp * T.hopOff : 0), z = xi[1]! + vz * lead + (sp > 1e-6 ? vz / sp * T.hopOff : 0);
+    const sx = footPos[3 * sw]!, sz = footPos[3 * sw + 2]!, d = Math.sqrt((x - sx) * (x - sx) + (z - sz) * (z - sz));
+    if (d > params.maxStepLength) { x = sx + (x - sx) * params.maxStepLength / d; z = sz + (z - sz) * params.maxStepLength / d; }
+    swingTarget[0] = x; swingTarget[2] = z; v.fixed = true;
+    // hopOther: the other foot, lifted by the push-off, will close beside the landing (stanceWidth across)
+    const o = 1 - sw;
+    if (T.hopOther > 0 && touching[o] === 0) {
+      const fx = hfx(), fz = hfz(), sg = o === 0 ? 1 : -1;
+      const w = T.hopClW > 0 ? T.hopClW : params.stanceWidth;
+      hopCl[0] = x + sg * fz * w; hopCl[1] = z - sg * fx * w; v.hopClK = o;
+    } else v.hopClK = -1;
+    swingStart[0] = sx; swingStart[1] = footPos[3 * sw + 1]!; swingStart[2] = sz;
+    probeGround(ctx, x, z);
   }
 
   /** The first short step applies (see BALANCE_B_TUNING.firstDur). */
@@ -1350,7 +1384,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     const sw = v.swingSide;
     v.mode = MODE_SWING;
     stance[sw] = 0;
-    v.swingT = 0; v.swRate = 1; v.swingN++; v.anchored = false; v.thrown = 0; profN = 0; profFrame = 0;
+    v.swingT = 0; v.swRate = 1; v.swingN++; v.anchored = false; v.thrown = 0; profN = 0; profFrame = 0; v.hopEl = 0; v.hopPh = 0;
     if (v.cross === 1) {
       // crossover via point: crossLon ahead of the stance foot, on its line (outside the stance shin)
       const st = 1 - sw, fx = hfx(), fz = hfz(), d = Math.max(BALANCE_B_TUNING.crossVia, 0.2);
@@ -1524,8 +1558,13 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     // a landing error median 0.36 m), so it is announced once the fall has shown itself (eventDelay / eventActive) and
     // is not retargeted. A foot already moving when its swing begins was thrown first and is likewise announced late,
     // which adopts the throw.
-    const liftNow = lift && (activeF[k] === 0 || activeF[k]! * dt < T.eventLiftAct) && plan.notCapturable === 0 && plan.shortfall < T.eventLiftShort;
-    const planned = swinging && !v.air && (v.swingT >= delay || activeF[k]! * dt >= evA || liftNow)
+    // hopSwing: the hop is announced at take-off (the thrust holds the sole), the other (airborne) foot with it, at its closing point
+    const hopWait = T.hopSwing > 0 && v.mode === MODE_SWING && (v.hopPh === 1 || (v.hopPh === 0 && hopActive()));
+    if (hopWait && T.hopOther > 0 && k === 1 - v.swingSide) return 0;
+    if (T.hopSwing > 0 && T.hopOther > 0 && v.mode === MODE_SWING && v.hopPh === 2 && k === 1 - v.swingSide && v.hopClK === k && touching[k] === 0
+      && activeF[k]! * dt <= Math.max(lateT, 0.1)) { open[k] = 1; osw[k] = -1; return 5; }
+    const liftNow = !hopWait && lift && (activeF[k] === 0 || activeF[k]! * dt < T.eventLiftAct) && plan.notCapturable === 0 && plan.shortfall < T.eventLiftShort;
+    const planned = swinging && !v.air && !hopWait && (v.swingT >= delay || activeF[k]! * dt >= evA || liftNow || (T.hopSwing > 0 && v.hopPh === 2))
       && (T.annMove === 0 || activeF[k]! > 0);
     // once the pelvis is low the body is falling: feet leaving the ground are the fall, not steps
     const falling = P[1]! - Math.min(footPos[1]!, footPos[4]!) < T.fallFrac * standPelvisH;
@@ -1548,7 +1587,7 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
   /** ikAnn: the announced point of a planned swing is its PREDICTED landing (see ikAnnPoint), else the target. */
   function annPoint(k: number): void {
     annP[0] = swingTarget[0]!; annP[1] = swingTarget[2]!;
-    if (BALANCE_B_TUNING.ikAnn > 0 && !v.closing && !v.voluntary) ikAnnPoint(k, Math.max(0.05, v.swingDur - v.swingT));
+    if (BALANCE_B_TUNING.ikAnn > 0 && !v.closing && !v.voluntary && !(BALANCE_B_TUNING.hopSwing > 0 && v.hopPh === 2)) ikAnnPoint(k, Math.max(0.05, v.swingDur - v.swingT));
   }
 
   function footEvents(ctx: BehaviourContext): void {
@@ -1572,7 +1611,8 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       } else if (e !== 0) {
         const planned = e === 1 || e === 4;
         if (planned) annPoint(k);
-        const x = planned ? annP[0]! : footPos[3 * k]!, z = planned ? annP[1]! : footPos[3 * k + 2]!;
+        if (e === 5) { annP[0] = hopCl[0]!; annP[1] = hopCl[1]!; }
+        const x = planned || e === 5 ? annP[0]! : footPos[3 * k]!, z = planned || e === 5 ? annP[1]! : footPos[3 * k + 2]!;
         const sx = planned ? swingStart[0]! : footPos[3 * k]!, sz = planned ? swingStart[2]! : footPos[3 * k + 2]!;
         // (a delayed announcement adopts a foot that was already moving, maybe thrown and not judged as a step: it is not
         // retargeted, since a retarget without the judge's open step is invalid; with eventLift only steps announced at
@@ -1842,6 +1882,13 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
       const dIn = Math.sqrt((xi[0]! - v2[0]!) ** 2 + (xi[1]! - v2[1]!) ** 2);
       if ((load[tr]! < 0.25 || setGo) && (dIn < 0.03 || offGo || setGo || (trDrag && BALANCE_B_TUNING.dragGo < 3)) && (offGo || (trDrag && BALANCE_B_TUNING.dragGo === 1) || abnormalStance() >= 0 || (setGo && BALANCE_B_TUNING.closeDeg > 0))) {
         v.setT = 0;
+        if (v.hopClK === tr) {
+          // hopOther: the foot announced at the hop's take-off closes where it was announced
+          v.hopClK = -1; cand[0] = hopCl[0]!; cand[1] = hopCl[1]!;
+          v.swingHold = 0;
+          beginStep(ctx, tr, params.stepDuration, true, false);
+          return;
+        }
         // (closeDeg 2: the step is planned as a recovery step from the capture point, replanned in the swing)
         if (setGo && BALANCE_B_TUNING.closeDeg >= 2) {
           let sw: number, Ts: number;
@@ -1988,7 +2035,13 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     if (v.disturbed) v.staggerT += dt;
     const sw = v.swingSide;
     swingRate(dt, sw);
-    v.swingT += dt * v.swRate;
+    // hopSwing: the swing clock stands still through the push-off thrust; at take-off the swing starts with hopDur s to a ballistic target
+    let hopHold = false;
+    if (BALANCE_B_TUNING.hopSwing > 0 && v.hopPh < 2) {
+      if (hopActive()) { v.hopPh = 1; v.hopEl += dt; hopHold = true; }
+      else if (v.hopPh === 1) { v.hopPh = 2; hopLaunch(ctx, sw); }
+    }
+    if (!hopHold) v.swingT += dt * v.swRate;
     const total = v.swingDur + v.swingHold;
     const s = v.swingT / total;
     {
