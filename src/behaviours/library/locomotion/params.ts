@@ -1,0 +1,100 @@
+/**
+ * Tunable parameters of the `locomotion` layer. Every value has a unit, a range and a doc line; defaults are for the
+ * 75 kg / 1.78 m humanoid on the reference Jolt world. The per-frame command (desired velocity, facing, gait) is NOT a
+ * param: it is written through the controller's `command` (see CharacterController), so a host steering every frame
+ * does not go through param validation.
+ */
+export const LOCOMOTION_PARAMS = {
+  maxAccel: {
+    default: 1.2, min: 0.2, max: 6, unit: 'm/s²',
+    doc: 'Largest speed-up of the commanded velocity (people reach walking speed in about two steps).',
+  },
+  maxDecel: {
+    default: 1.6, min: 0.2, max: 8, unit: 'm/s²',
+    doc: 'Largest slow-down of the commanded velocity.',
+  },
+  turnRate: {
+    default: 2.6, min: 0.3, max: 8, unit: 'rad/s',
+    doc: 'Largest rate of change of the commanded heading.',
+  },
+  legStiffness: {
+    default: 1.4, min: 0.3, max: 4, unit: 'tone',
+    doc: 'Muscle tone of the supporting legs.',
+  },
+  swingStiffness: {
+    default: 2.2, min: 0.3, max: 4, unit: 'tone',
+    doc: 'Muscle tone of the swinging leg.',
+  },
+  trunkStiffness: {
+    default: 1.4, min: 0.3, max: 4, unit: 'tone',
+    doc: 'Muscle tone of the lumbar and thoracic joints.',
+  },
+  armTone: {
+    default: 0.45, min: 0, max: 2, unit: 'tone',
+    doc: 'Tone of the arms (relaxed swing), neck and head.',
+  },
+  armSwing: {
+    default: 1, min: 0, max: 2, unit: 'x',
+    doc: 'Scale of the arm swing (0 = arms hang; upper-body layers above override it anyway).',
+  },
+  feedForward: {
+    default: 1, min: 0, max: 1.5, unit: 'x',
+    doc: 'Scale of the internal feed-forward joint torques (stance support force, gravity compensation, swing inertia).',
+  },
+  swingLead: {
+    default: 0.035, min: 0, max: 0.1, unit: 's',
+    doc: 'Time lead of the swing-leg pose targets (compensates the lag of the damped drives).',
+  },
+  stepWidthScale: {
+    default: 1, min: 0.3, max: 2, unit: 'x',
+    doc: 'Scale of the lateral distance between the feet (gait model width).',
+  },
+  minWidth: {
+    default: 0.1, min: 0.04, max: 0.3, unit: 'm',
+    doc: 'Smallest lateral distance between the foot centres at landing (the swing foot never crosses the stance foot).',
+  },
+  maxStepLength: {
+    default: 0.95, min: 0.3, max: 2, unit: 'm',
+    doc: 'Longest step while walking: distance of the landing point from the stance foot.',
+  },
+  strength: {
+    default: 1, min: 0, max: 1,
+    doc: 'Overall vigour: scales leg tone and the feed-forward torque limits (the layers below multiply in).',
+  },
+  favourLeft: {
+    default: 0, min: 0, max: 1,
+    doc: 'Favour (spare) the left leg: shorter, quicker stance on it, a little less support force; a limp. 0 = off.',
+  },
+  favourRight: {
+    default: 0, min: 0, max: 1,
+    doc: 'Favour (spare) the right leg (see favourLeft).',
+  },
+  giveUpTilt: {
+    default: 50, min: 15, max: 89, unit: 'deg',
+    doc: 'Report balanceLost when the trunk leans further than this from vertical.',
+  },
+  giveUpHeight: {
+    default: 0.7, min: 0.5, max: 0.95, unit: 'x',
+    doc: 'Report balanceLost when the pelvis is below this fraction of its standing height above the stance ground.',
+  },
+  recoverDistance: {
+    default: 0.55, min: 0.2, max: 2, unit: 'm',
+    doc: 'Ask for a hand-over to the balance controller when the capture point runs further than this beyond where the gait can place the next foot.',
+  },
+  stanceAnkleTone: {
+    default: 0.15, min: 0.05, max: 1.5,
+    doc: 'Stance ankle tone in single support, as a fraction of the leg tone (lower: the commanded centre of pressure is realised by the feed-forward ankle torque rather than resisted by the pose drive).',
+  },
+  stepInPlace: {
+    default: 0, min: 0, max: 1, step: 1,
+    doc: '1: keep stepping (at the slowest walk cadence) with no velocity commanded instead of settling to stand (gait judging).',
+  },
+  firstFoot: {
+    default: -1, min: -1, max: 1, step: 1,
+    doc: 'First swing foot at gait initiation: -1 auto (the trailing foot along the travel direction, else the left), 0 left, 1 right.',
+  },
+  recoverHandOver: {
+    default: 1, min: 0, max: 1, step: 1,
+    doc: '1: emit recover (the director hands over to bodyBalanceB) when the capture point is out of reach; 0: never (pure walking, for judging the gait alone).',
+  },
+} as const;

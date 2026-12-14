@@ -11,6 +11,7 @@ import { formatCheck } from '../../src/harness/report';
 import type { OverlayFlags } from './overlays';
 import { KIND_WORDS, TOOLS, groundWord, type CharacterState, type ToolDef } from './words';
 import { HIT_KINDS, KIND_SPECS, type HitKind } from '../../src/behaviours/library/injury/index';
+import { bindWoundsCheckbox } from './woundsPref';
 
 function el<T extends HTMLElement>(id: string): T {
   const e = document.getElementById(id);
@@ -19,7 +20,7 @@ function el<T extends HTMLElement>(id: string): T {
 }
 
 const STORE_KEY = 'sinew.playground';
-interface Stored { arms?: string; dev?: boolean; overlays?: Partial<OverlayFlags & { steps: boolean }>; pushed?: boolean }
+interface Stored { arms?: string; falls?: string; dev?: boolean; overlays?: Partial<OverlayFlags & { steps: boolean }>; pushed?: boolean }
 function load(): Stored {
   try { return JSON.parse(localStorage.getItem(STORE_KEY) ?? '{}') as Stored; } catch { return {}; }
 }
@@ -52,6 +53,7 @@ export interface UiHandlers {
   onBleedTimeScale(x: number): void;
   onFreezeInjury(on: boolean): void;
   onArms(choice: string): void;
+  onFalls(choice: string): void;
 }
 
 export interface HudData {
@@ -73,6 +75,7 @@ export interface Flags {
   speed: number;
   balance: string; // 'A' | 'B' | '0'
   arms: string; // 'natural' | 'classic' | 'off'
+  falls: string; // 'protective' | 'old'
   tone: number;
   pinned: boolean;
 }
@@ -189,8 +192,11 @@ export class Ui {
     const steps = el<HTMLInputElement>('chk-ov-steps');
     steps.checked = ov.steps ?? false;
     steps.addEventListener('change', () => { handlers.onFootsteps(steps.checked); save({ overlays: { ...load().overlays, steps: steps.checked } }); steps.blur(); });
+    bindWoundsCheckbox(el<HTMLInputElement>('chk-ov-wounds'));
     const arms = el<HTMLSelectElement>('sel-arms');
     arms.addEventListener('change', () => { save({ arms: arms.value }); handlers.onArms(arms.value); arms.blur(); });
+    const falls = el<HTMLSelectElement>('sel-falls');
+    falls.addEventListener('change', () => { save({ falls: falls.value }); handlers.onFalls(falls.value); falls.blur(); });
     const bal = el<HTMLSelectElement>('sel-balance');
     bal.value = currentBalance;
     bal.addEventListener('change', () => { handlers.onBalance(bal.value); bal.blur(); });
@@ -212,6 +218,15 @@ export class Ui {
 
   setArms(choice: string): void {
     el<HTMLSelectElement>('sel-arms').value = choice;
+  }
+
+  /** Falls choice remembered from the last visit (undefined if none). */
+  get storedFalls(): string | undefined {
+    return load().falls;
+  }
+
+  setFalls(choice: string): void {
+    el<HTMLSelectElement>('sel-falls').value = choice;
   }
 
   // ---- push strength ----------------------------------------------------------------------------------------
@@ -304,6 +319,7 @@ export class Ui {
     if (f.balance === '0') out.push(['Balance off', 'warn', 'Developer > Balance is off']);
     if (f.balance !== '0' && f.arms === 'classic') out.push(['Old arms', 'warn', 'Developer > Arms: held (old), the classic armsCounterbalance']);
     if (f.balance !== '0' && f.arms === 'off') out.push(['Arms layer off', 'warn', 'Developer > Arms: off (the balance holds the arms)']);
+    if (f.falls === 'old') out.push(['Old falls', 'warn', 'Developer > Falls: old (the balance gives up and holds its pose; limp when unconscious)']);
     if (f.tone !== 1) out.push([`Muscle tone ${f.tone.toFixed(2)}`, 'warn']);
     if (f.pinned) out.push(['Pelvis pinned', 'warn']);
     const key = out.map((o) => o[0]).join('|');

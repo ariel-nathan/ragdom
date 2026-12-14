@@ -5,12 +5,15 @@
 import { POSE_STRIDE } from '../../src/core/types';
 import { decodeRecordingDetailed } from '../../src/harness/serialize';
 import { trackNames, trackOf } from '../../src/harness/metrics';
-import type { Check, Recording } from '../../src/harness/types';
+import type { Check, RecordedEvent, Recording } from '../../src/harness/types';
 import { formatCheck } from '../../src/harness/report';
 import { FootMarkers } from './footMarkers';
 import type { FootEvent } from './footMarkers';
 import { Timeline, TrackChart, describeEvent } from './timeline';
 import type { View, ViewBody } from './view';
+import { WoundMarkers } from './woundMarkers';
+import { hasWoundMarks, recConditions, woundEventsOf, woundStateAt } from './recordedWounds';
+import { bindWoundsCheckbox, setWoundsShown, woundsShown } from './woundsPref';
 
 export type ReplaySource = { readonly url: string } | { readonly file: File };
 
@@ -136,6 +139,12 @@ class Session {
   private readonly tracks: string[];
   private readonly markers: FootMarkers;
   private readonly footEvents: FootEvent[];
+  private readonly wounds: WoundMarkers;
+  private readonly woundEvents: RecordedEvent[];
+  private readonly hasWounds: boolean;
+  private woundStep = -1;
+  private woundState: ReturnType<typeof woundStateAt> = { wounds: [], stage: new Map() };
+  private lastCond = '';
   position = 0; // fractional step
   playing = false;
   speed = 1;
@@ -168,6 +177,10 @@ class Session {
     sel.value = preferred ?? '';
     this.markers = new FootMarkers(view.scene);
     this.footEvents = footEventsOf(rec);
+    this.wounds = new WoundMarkers(view.scene);
+    this.hasWounds = hasWoundMarks(rec);
+    this.woundEvents = this.hasWounds ? woundEventsOf(rec) : [];
+    el('rp-cond-row').hidden = !this.hasWounds;
     this.fillInfo();
     this.frameCamera();
     this.seek(0);
@@ -299,6 +312,7 @@ class Session {
     }
     this.view.update(this.frame);
     this.markers.setEvents(this.footEvents, this.position * rec.dt);
+    this.applyWounds(f);
     this.timeline.setPosition(this.position);
     this.chart.setPosition(this.position);
     const cs = this.currentStep;
@@ -306,6 +320,28 @@ class Session {
     el('rp-time').textContent = `${t.toFixed(2)} / ${(rec.steps * rec.dt).toFixed(2)} s`;
     el('rp-step').textContent = `step ${cs} / ${rec.steps - 1}`;
     el('rp-posture').textContent = rec.posture[cs] ?? '-';
+  }
+
+  /** Wounds and conditions at the playhead, rebuilt from the recorded marks (exact in both directions). */
+  private applyWounds(step: number): void {
+    if (!this.hasWounds) return;
+    if (step !== this.woundStep) {
+      this.woundStep = step;
+      this.woundState = woundStateAt(this.rec, this.woundEvents, step);
+      const chars = [...new Set(this.rec.bodies.filter((b) => b.character >= 0).map((b) => b.character))];
+      const lines = chars.map((c) => ({ c, words: recConditions(this.woundState, c) })).filter((x) => x.words.length > 0);
+      const key = lines.map((x) => `${x.c}:${x.words.join('|')}`).join(';');
+      if (key !== this.lastCond) {
+        this.lastCond = key;
+        const box = el('rp-cond');
+        box.replaceChildren(...lines.flatMap((x) => [
+          ...(chars.length > 1 ? [Object.assign(document.createElement('span'), { className: 'rp-who', textContent: `#${x.c}` })] : []),
+          ...x.words.map((w) => Object.assign(document.createElement('span'), { className: 'chip cond', textContent: w })),
+        ]));
+        if (lines.length === 0) box.textContent = '-';
+      }
+    }
+    this.wounds.updateRecorded(this.woundState.wounds, this.frame);
   }
 
   syncButtons(): void {
@@ -316,6 +352,7 @@ class Session {
 
   dispose(): void {
     this.markers.dispose();
+    this.wounds.dispose();
     this.timeline.dispose();
     this.chart.dispose();
   }
@@ -338,6 +375,7 @@ export class ReplayApp {
     el('rp-next').addEventListener('click', () => { this.session?.stepBy(1); el('rp-next').blur(); });
     el<HTMLSelectElement>('rp-speed').addEventListener('change', (e) => { this.session?.setSpeed(Number((e.target as HTMLSelectElement).value)); (e.target as HTMLElement).blur(); });
     el<HTMLSelectElement>('rp-track').addEventListener('change', (e) => { this.session?.setTrack((e.target as HTMLSelectElement).value); (e.target as HTMLElement).blur(); });
+    bindWoundsCheckbox(el<HTMLInputElement>('rp-wounds'));
     el<HTMLInputElement>('rp-follow').addEventListener('change', (e) => { view.followEnabled = (e.target as HTMLInputElement).checked; (e.target as HTMLElement).blur(); });
     window.addEventListener('keydown', this.onKey);
     canvas.addEventListener('pointermove', (e) => {
@@ -412,6 +450,7 @@ export class ReplayApp {
       case 'r': case 'R': s.seek(0); break;
       case 'f': case 'F': this.view.followEnabled = !this.view.followEnabled; el<HTMLInputElement>('rp-follow').checked = this.view.followEnabled; break;
       case '1': case '2': case '3': case '4': s.setSpeed(SPEEDS[Number(e.key) - 1]!); break;
+      case 'w': case 'W': setWoundsShown(!woundsShown()); break;
     }
   };
 

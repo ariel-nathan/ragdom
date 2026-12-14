@@ -19,6 +19,11 @@ export const FALL = {
   /** COM height (m above the ground under it) the body must drop below after the hand-over to count as a fall: standing is
    * ≈ 0.97, crouched ≈ 0.75, every lying or all-fours end posture in the recordings is below 0.47. */
   fellComHeight: 0.55,
+  /** Chest-axes lying rule (until the posture classifier handles slopes): chest up axis y below this (> ~40 deg from vertical;
+   * prone along the stairs measured 0.50-0.66, standing/sitting/kneeling upright > 0.85) ... */
+  lyingUpY: 0.75,
+  /** ... and the COM below this height above the ground (m; lying 0.10-0.20, all fours 0.30-0.47, sitting ~0.27). */
+  lyingComHeight: 0.25,
   /** Window (s) over which the head impact impulse is integrated after any instant: the contact phase of a head strike in the
    * recordings lasts 1-3 frames; 0.1 s also captures a second bounce. A resting head adds ≈ 30 N × 0.1 s = 3 N·s. */
   impulseWindow: 0.1,
@@ -52,3 +57,23 @@ export const FALL = {
 } as const;
 
 export const LYING = ['prone', 'supine', 'side_l', 'side_r'] as const;
+
+/**
+ * Wounded-leg family (a leg shot in stance, buckle, balanceLost, fall with injuredLeg): the injured knee must fold or trail,
+ * never straighten under its own drive, and the take-over must not snap a joint.
+ */
+export const WOUND = {
+  /** Estimated active drive of the injured knee toward extension (N·m; spring term of the final control frame). */
+  maxExtensionDrive: 2,
+  /** Injured knee: extension past its angle at the hand-over (deg). The reported case went 129 to 0 deg. */
+  maxExtension: 10,
+  /** Injured knee extension speed (deg/s) from the hand-over on: above this the knee is being straightened (the reported case
+   * went 99 to 13 deg in 0.1 s, ~860 deg/s; the today baseline here 1300-1700 deg/s). A limp leg trailing as the body tips measured
+   * 335-390 deg/s (limp baseline), so the limit sits just above passive. */
+  maxExtensionSpeed: 450,
+  /** Window after the hand-over (s) and the largest relative angular speed of a leg, spine or neck joint in it (rad/s): a
+   * snap (today baseline 24-29 rad/s: the buckled knee straightened by the stack's rest pose; the buckle itself before the
+   * hand-over 14-15). */
+  snapWindow: 0.25,
+  maxSnap: 12,
+} as const;

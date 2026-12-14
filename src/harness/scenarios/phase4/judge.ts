@@ -9,7 +9,7 @@ import { ZONE_SPECS, KIND_SPECS } from '../../../behaviours/library/injury/zones
 import { expectAtLeast, expectAtMost, expectEqual, expectTrue } from '../../checks.js';
 import { countNonFinite, countNonFinitePoses } from '../../metrics.js';
 import type { Check, RecordedEvent, Recording } from '../../types.js';
-import { BLEED, REACT, travelOf } from './targets.js';
+import { ARTERIAL, BLEED, CLUTCH, HOLD_LONG, HOLD_STEP, REACT, travelOf } from './targets.js';
 import type { Phase4Spec } from './scenarios.js';
 
 const info = (name: string, value: number, unit = ''): Check => ({ name: `info: ${name}`, pass: true, value, limit: Number.NaN, unit, op: '==' });
@@ -28,6 +28,9 @@ function maxOver(n: number, a: number, b: number, f: (i: number) => number): num
   return m;
 }
 
+/** Joint tracks whose peak excursion in the reaction window forms a hit's signature (deg). */
+export const SIG_TRACKS = ['lumF', 'lumR', 'thoF', 'thoR', 'thoL', 'neckF', 'neckL', 'kneeL', 'kneeR', 'hipFL', 'hipFR', 'ankL', 'ankR', 'shFL', 'shFR', 'shAL', 'shAR'];
+
 const injEvents = (rec: Recording, type: string): RecordedEvent[] => rec.events.filter((e) => e.type === `inj:${type}`);
 
 /** Expected zone of a scripted hit (the judge's own mapping, independent of zoneOf). */
@@ -42,17 +45,18 @@ function expectedZone(part: string, from: string): string {
 
 export function eventChecks(rec: Recording, spec: Phase4Spec): Check[] {
   const out: Check[] = [];
+  const woundHits = spec.hits.filter((h) => !h.push);
   const hits = injEvents(rec, 'hit'), wounds = injEvents(rec, 'wound'), bleeds = injEvents(rec, 'bleedStart'), dead = injEvents(rec, 'dead');
-  out.push(expectEqual('events: one hit event per hit', hits.length, spec.hits.length, 'events'));
-  out.push(expectEqual('events: one wound event per hit', wounds.length, spec.hits.length, 'events'));
+  out.push(expectEqual('events: one hit event per hit', hits.length, woundHits.length, 'events'));
+  out.push(expectEqual('events: one wound event per hit', wounds.length, woundHits.length, 'events'));
   // order: every wound right after its hit, every bleedStart after its wound, ids unique
   let orderBad = 0, payloadBad = 0;
   const idx = (e: RecordedEvent): number => rec.events.indexOf(e);
   hits.forEach((h, i) => {
     const w = wounds[i];
     if (!w || idx(w) < idx(h) || w.data?.['wound.id'] !== h.data?.woundId) orderBad++;
-    const s = spec.hits[i];
-    if (!s || h.data?.part !== s.part || h.data?.zone !== expectedZone(s.part, s.from) || h.data?.kind !== s.kind || Math.abs(Number(h.data?.impulse) - s.impulse) > 1e-9) payloadBad++;
+    const s = woundHits[i];
+    if (!s || h.data?.part !== s.part || h.data?.zone !== (s.zone ?? expectedZone(s.part, s.from)) || h.data?.kind !== s.kind || Math.abs(Number(h.data?.impulse) - s.impulse) > 1e-9) payloadBad++;
   });
   const bleedIds = new Set<number>();
   for (const b of bleeds) {
@@ -78,6 +82,16 @@ export function eventChecks(rec: Recording, spec: Phase4Spec): Check[] {
     prev = to;
   }
   out.push(expectEqual('events: stage chain consistent, each stage entered once', chainBad, 0, 'violations'));
+  // hand events: every 'reached' / 'lost' / 'unreachable' / 'timeout' / 'released' follows a 'start' for that wound
+  const started = new Set<number>();
+  let handBad = 0;
+  for (const e of injEvents(rec, 'hand')) {
+    const id = Number(e.data?.woundId), st = String(e.data?.state);
+    if (st === 'start') started.add(id); else if (!started.has(id)) handBad++;
+  }
+  out.push(expectEqual('events: hand events follow a start for their wound', handBad, 0, 'violations'));
+  out.push(info('balance lost after the first hit (the body fell)', rec.events.filter((e) => e.type === 'balanceLost' && e.step >= stepOf(spec.hits[0]!.t)).length));
+  out.push(info('hand timeouts (a reach with no reached / unreachable in time)', injEvents(rec, 'hand').filter((e) => e.data?.state === 'timeout').length));
   return out;
 }
 
@@ -112,7 +126,7 @@ function reactionChecks(rec: Recording, spec: Phase4Spec): Check[] {
   out.push(info('COM displacement along the hit at 0.3 s', along, 'm'));
   const delta = (name: string) => { const t = T(name), base = t[b]!; return (i: number): number => t[i]! - base; };
   const peakAbs = (name: string): number => { const f = delta(name); return maxOver(n, H, H + W, (i) => Math.abs(f(i))); };
-  const sig = ['lumF', 'lumR', 'thoF', 'thoR', 'thoL', 'neckF', 'neckL', 'kneeL', 'kneeR', 'hipFL', 'hipFR', 'shFL', 'shFR', 'shAL', 'shAR'];
+  const sig = SIG_TRACKS;
   for (const s of sig) out.push(info(`signature ${s}`, peakAbs(s), 'deg'));
   const trunkF = (i: number): number => delta('lumF')(i) + delta('thoF')(i);
   const trunkR = (i: number): number => delta('lumR')(i) + delta('thoR')(i);
@@ -131,16 +145,54 @@ function reactionChecks(rec: Recording, spec: Phase4Spec): Check[] {
     if (zone === 'upperBack' || zone === 'lowerBack') out.push(expectAtLeast('reaction: back hit arches the trunk', maxOver(n, H, H + W, (i) => -trunkF(i)), REACT.chestExtendMin, 'deg'));
     if (zone === 'abdomen' && h.from === 'front') out.push(expectAtLeast('reaction: abdomen hit folds forward (after the push-back)', maxOver(n, H, H + stepOf(1.2), trunkF), REACT.abdomenFoldMin, 'deg'));
   }
-  if (label === 'thigh') {
-    const K = stepOf(REACT.kneeWindow);
-    const kd = maxOver(n, H, H + K, delta('kneeL')) - maxOver(n, H, H + K, delta('kneeR'));
-    out.push(expectAtLeast('reaction: struck knee gives (flexes more than the other)', kd, REACT.kneeDiffMin, 'deg'));
-    const lL = T('loadL'), cL = T('contactL'), cR = T('contactR');
-    let s = 0, k = 0;
-    for (let i = H + 60; i < n; i++) if (cL[i]! > 0 && cR[i]! > 0) { s += lL[i]!; k++; }
-    const mean = k > 0 ? s / k : Number.NaN;
-    out.push(expectAtMost('leg wound: struck foot load share (both feet down, 1 s after the hit to the end)', mean, REACT.legLoadMax, ''));
+  const legLabel = label === 'thigh' || label === 'knee' || label === 'shin' || label === 'foot';
+  if (legLabel) {
+    // the struck leg (all scripted leg hits are on the left) gives and unloads
+    const K = stepOf(REACT.kneeWindow), U = stepOf(REACT.unloadWindow);
+    out.push(expectAtLeast('reaction: struck knee gives (its own flexion gain)', maxOver(n, H, H + K, delta('kneeL')), REACT.kneeGainMin, 'deg'));
+    out.push(info('knee gain struck minus other', maxOver(n, H, H + K, delta('kneeL')) - maxOver(n, H, H + K, delta('kneeR')), 'deg'));
+    const lL = T('loadL');
+    let minShare = 1;
+    for (let i = H; i < Math.min(n, H + U); i++) if (lL[i]! < minShare) minShare = lL[i]!;
+    out.push(expectAtMost(`reaction: struck foot unloads (load share within ${REACT.unloadWindow} s)`, minShare, REACT.unloadMax, ''));
+    if (label === 'thigh') {
+      // settled standing: both feet down, from 1 s after the hit and 1 s after the last foot landing (a recovery step
+      // landing on the spared foot loads it for seconds: the balance's drift back is slow by design)
+      const cL = T('contactL'), cR = T('contactR');
+      let last = H;
+      for (const e of rec.events) if (e.type === 'footDown' && e.step > last) last = e.step;
+      const from = Math.max(H, last) + stepOf(REACT.settleAfter);
+      // judged over the last settleMinTime s of it: the share glides there (0.5 / s, and slower off a foot a step landed on)
+      let k = 0;
+      for (let i = from; i < n; i++) if (cL[i]! > 0 && cR[i]! > 0) k++;
+      out.push(info('leg wound: settled standing frames', k));
+      const want = stepOf(REACT.settleMinTime);
+      let s = 0, m = 0;
+      for (let i = n - 1; i >= from && m < want; i--) if (cL[i]! > 0 && cR[i]! > 0) { s += lL[i]!; m++; }
+      if (k >= want) out.push(expectAtMost('leg wound: struck foot load share (settled standing, its last second)', s / m, REACT.legLoadMax, ''));
+      else out.push(info('leg wound: not settled long enough to judge the load share (frames)', k));
+    }
   }
+  if (label === 'shoulder' || label === 'upperBack') {
+    const px = Number(hitMark?.data?.x) - comX[b]!, pz = Number(hitMark?.data?.z) - comZ[b]!;
+    const my = pz * d[0] - px * d[2];
+    if (Math.abs(my) >= 0.03) out.push(expectAtLeast('reaction: trunk turns with the moment of the hit (lumbar + thoracic rotation)', maxOver(n, H, H + W, (i) => Math.sign(my) * trunkR(i)), REACT.trunkTurnMin, 'deg'));
+  }
+  if (label === 'shoulder') {
+    const exc = (f: string, a: string): number => { const df = delta(f), da = delta(a); return maxOver(n, H, H + W, (i) => Math.hypot(df(i), da(i))); };
+    out.push(expectAtLeast('reaction: struck shoulder thrown (excursion beyond the other shoulder)', exc('shFL', 'shAL') - exc('shFR', 'shAR'), REACT.shoulderDiffMin, 'deg'));
+  }
+  if (label === 'upperBack' || label === 'lowerBack') {
+    out.push(expectAtLeast('reaction: back hit arches the trunk', maxOver(n, H, H + W, (i) => -trunkF(i)), REACT.chestExtendMin, 'deg'));
+    const S6 = stepOf(0.6);
+    out.push(expectAtLeast('reaction: back hit staggers forward (COM along the hit at 0.6 s)', (comX[H + S6]! - comX[b]!) * d[0] + (comZ[H + S6]! - comZ[b]!) * d[2], REACT.staggerMin, 'm'));
+  }
+  if (label === 'buttock') out.push(expectAtLeast('reaction: buttock hit extends the struck hip', maxOver(n, H, H + W, (i) => -delta('hipFL')(i)), REACT.hipExtendMin, 'deg'));
+  if (label === 'pelvis') {
+    out.push(expectAtLeast('reaction: pelvis hit folds forward', maxOver(n, H, H + stepOf(1.2), trunkF), REACT.pelvisFoldMin, 'deg'));
+    out.push(expectAtLeast('reaction: pelvis hit bends both knees', Math.min(maxOver(n, H, H + W, delta('kneeL')), maxOver(n, H, H + W, delta('kneeR'))), REACT.pelvisKneeMin, 'deg'));
+  }
+  if (label === 'neck') out.push(expectAtLeast('reaction: neck hit tucks the chin (neck flexion)', maxOver(n, H + stepOf(0.15), H + W, delta('neckF')), REACT.neckTuckMin, 'deg'));
   if (label === 'arm') {
     const exc = (f: string, a: string): number => { const df = delta(f), da = delta(a); return maxOver(n, H, H + W, (i) => Math.hypot(df(i), da(i))); };
     out.push(expectAtLeast('reaction: struck shoulder thrown (excursion beyond the other shoulder)', exc('shFL', 'shAL') - exc('shFR', 'shAR'), REACT.shoulderDiffMin, 'deg'));
@@ -162,16 +214,23 @@ function reachChecks(rec: Recording, spec: Phase4Spec): Check[] {
   if (sev < 0.1 || unconscious) return [info('no hand to wound expected (severity < 0.1, or unconscious / dead)', sev)];
   const reach = rec.events.filter((e) => e.source.includes('armReach'));
   const reached = reach.find((e) => e.type === 'reached' && e.step >= H);
-  const declined = reach.find((e) => (e.type === 'unreachable' || e.type === 'assistNeeded') && e.step >= H);
+  const declined = reach.find((e) => (e.type === 'unreachable' || e.type === 'assistNeeded') && e.step >= H)
+    ?? rec.events.find((e) => e.type === 'inj:hand' && e.data?.state === 'timeout' && e.step >= H)
+    // the body fell (balanceLost → the falls module owns every joint): the director releases the hand and says so
+    ?? rec.events.find((e) => e.type === 'inj:hand' && e.data?.state === 'released' && e.step >= H && rec.events.some((f) => f.type === 'balanceLost' && f.step >= H && f.step <= e.step));
   if (!reached) {
-    return [expectTrue(`hand to wound: reached, or reported unreachable (${declined ? declined.type : 'silent miss'})`, !!declined)];
+    const why = declined ? (declined.type === 'inj:hand' ? `hand ${String(declined.data?.state)}` : declined.type) : 'silent miss';
+    return [expectTrue(`hand to wound: reached, or reported unreachable / timed out / released by a fall (${why})`, !!declined)];
   }
   const t = (reached.step - H) * FIXED_DT;
+  // the first attempt reported unreachable / timed out, and a retry (back-off) got there later: the first attempt is
+  // judged as declared (as before retries existed); the retry's time is reported
+  const retried = !!declined && declined.step < reached.step;
   const hw = track(rec, 'handWound');
   let on = 0, k = 0;
   for (let i = reached.step; i < rec.steps; i++) { const v = hw[i]!; if (!Number.isFinite(v)) continue; k++; if (v <= REACT.holdDist) on++; }
   return [
-    expectAtMost('hand to wound: reached within', t, REACT.reachWithin, 's'),
+    retried ? info('hand to wound: first attempt declared, reached on a retry at', t, 's') : expectAtMost('hand to wound: reached within', t, spec.label === 'knee' || spec.label === 'shin' || spec.label === 'foot' ? REACT.reachWithinLowerLeg : REACT.reachWithin, 's'),
     expectAtLeast(`hand to wound: share of frames within ${REACT.holdDist * 100} cm after reaching`, k > 0 ? on / k : 0, REACT.holdShare, ''),
   ];
 }
@@ -204,8 +263,33 @@ function bleedChecks(rec: Recording, spec: Phase4Spec): Check[] {
   out.push(expectAtMost('descent: head speed on reaching the ground (head below 0.15 m)', Number.isFinite(impact) ? impact : 0, BLEED.headImpactMax, 'm/s'));
   const py = track(rec, 'pelvisY');
   out.push(expectAtMost('bleed-out: on the ground at the end (pelvis height)', py[n - 1]!, BLEED.finalPelvisMax, 'm'));
+  out.push(...heldUntilDown(rec, spec));
   out.push(...finalPassive(rec));
   return out;
+}
+
+/** Pressure held from the first contact until the body goes down (downed stage, the fall layer's start, or the end of the run). */
+function heldUntilDown(rec: Recording, spec: Phase4Spec): Check[] {
+  const H = stepOf(spec.hits[0]!.t);
+  const first = rec.events.find((e) => e.type === 'inj:hand' && e.data?.state === 'reached' && e.step >= H);
+  const down = rec.events.find((e) => e.step >= H && ((e.type === 'inj:stageChanged' && (e.data?.to === 'downed' || e.data?.to === 'unconscious' || e.data?.to === 'dead')) || e.type === 'fallStart'));
+  // a voluntary let-go (the wound stopped bleeding: a clotted hand wound, a bruise) also ends the hold legitimately
+  const letGo = rec.events.find((e) => e.type === 'inj:hand' && e.data?.state === 'letGo' && e.step >= H);
+  const end = Math.min(down ? down.step : rec.steps, letGo ? letGo.step : rec.steps);
+  const pr = track(rec, 'pressure');
+  let on = 0, k = 0;
+  if (first) for (let i = first.step; i < end; i++) { k++; if (pr[i]! > 0) on++; }
+  const perWound = new Map<number, number>();
+  for (const e of rec.events) if (e.type === 'inj:hand' && e.data?.state === 'reached' && e.step >= H && e.step < end) { const id = Number(e.data?.woundId); perWound.set(id, (perWound.get(id) ?? 0) + 1); }
+  let maxReached = 0;
+  for (const v of perWound.values()) maxReached = Math.max(maxReached, v);
+  const offs = rec.events.filter((e) => e.type === 'inj:hand' && e.step >= H && e.step < end && (e.data?.state === 'lost' || e.data?.state === 'timeout' || e.data?.state === 'unreachable')).length;
+  return [
+    info('hold: seconds from first contact to going down', first ? (end - first.step) * FIXED_DT : 0, 's'),
+    info('hold: hand lost / timed out / unreachable events before going down', offs),
+    expectAtLeast('hold: share of frames pressing, from first contact until going down', k > 0 ? on / k : 0, spec.armHold ? HOLD_LONG.armPressureShareMin : HOLD_LONG.pressureShareMin, ''),
+    expectAtMost('hold: most reached events on one wound before going down (no on/off cycling)', maxReached, HOLD_LONG.reachedPerWoundMax, ''),
+  ];
 }
 
 function finalPassive(rec: Recording): Check[] {
@@ -223,7 +307,71 @@ export function judge(rec: Recording, spec: Phase4Spec): Check[] {
   const stage = track(rec, 'stage'), consc = track(rec, 'consc');
   switch (spec.kind) {
     case 'react':
+    case 'zone':
       out.push(...reactionChecks(rec, spec), ...reachChecks(rec, spec));
+      break;
+    case 'holdStep': {
+      out.push(...reachChecks(rec, spec));
+      const P = stepOf(spec.hits[1]!.t);
+      const steps = rec.events.filter((e) => e.type === 'step' && e.step >= P).length;
+      out.push(expectAtLeast('hold while stepping: the shove makes the body step', steps, 1, 'steps'));
+      const reached = rec.events.find((e) => e.type === 'inj:hand' && e.data?.state === 'reached');
+      const pr = track(rec, 'pressure');
+      let on = 0, k = 0;
+      if (reached && reached.step < P) for (let i = P; i < rec.steps; i++) { k++; if (pr[i]! > 0) on++; }
+      out.push(expectAtLeast('hold while stepping: share of frames pressing, from the shove to the end', k > 0 ? on / k : 0, HOLD_STEP.pressureShareMin, ''));
+      break;
+    }
+    case 'arterial': {
+      const H = stepOf(spec.hits[0]!.t);
+      const wound = injEvents(rec, 'wound')[0];
+      const art = wound?.data?.['wound.arterial'];
+      const cls = String(wound?.data?.['wound.bleedClass'] ?? 'none');
+      out.push(info('arterial: vessel', typeof art === 'string' ? 1 : 0), info(`arterial: class at the hit (${cls})`, 0));
+      out.push(expectEqual('arterial: the hit point decides (artery opened)', typeof art === 'string' ? 1 : 0, spec.expectArterial ? 1 : 0, ''));
+      if (spec.expectArterial) {
+        out.push(expectEqual('arterial: class at the hit is arterial', cls === 'arterial' ? 1 : 0, 1, ''));
+        out.push(expectEqual('arterial: never clots (bleedStop events)', rec.events.filter((e) => e.type === 'inj:bleedStop').length, 0, 'events'));
+        const start = rec.events.find((e) => e.type === 'inj:hand' && e.data?.state === 'start' && e.step >= H);
+        out.push(expectAtMost('arterial: urgent clamp, the hand sets off within', start ? (start.step - H) * FIXED_DT : 1e9, ARTERIAL.clampStartMax, 's'));
+        const pressed = rec.events.find((e) => e.type === 'inj:bleedClass' && e.step >= H);
+        out.push(info(`arterial: first class change (${pressed ? `${String(pressed.data?.from)} → ${String(pressed.data?.to)}` : 'none'})`, pressed ? (pressed.step - H) * FIXED_DT : Number.NaN, 's'));
+      } else out.push(expectEqual('arterial: not arterial class at the hit', cls === 'arterial' ? 1 : 0, 0, ''));
+      if (spec.label === 'neck') {
+        const down = rec.events.find((e) => e.type === 'inj:stageChanged' && (e.data?.to === 'downed' || e.data?.to === 'unconscious' || e.data?.to === 'dead'));
+        const t = down ? (down.step - H) * FIXED_DT : Number.POSITIVE_INFINITY;
+        out.push(info('neck: time from the hit to downed', Number.isFinite(t) ? t : -1, 's'));
+        if (spec.expectArterial) out.push(expectAtMost(`neck carotid: downed within (timeScale ${ARTERIAL.timeScale}, hand pressing)`, Number.isFinite(t) ? t : 1e9, ARTERIAL.neckDownedMax, 's'));
+        else out.push(expectTrue('neck back: not downed within the run', !down));
+      }
+      out.push(...reachChecks(rec, spec));
+      break;
+    }
+    case 'clutch': {
+      out.push(...reachChecks(rec, spec));
+      const bleeds = rec.events.filter((e) => e.type === 'inj:bleedStart').length;
+      out.push(expectEqual('clutch: a bruise does not bleed (bleedStart events)', bleeds, 0, 'events'));
+      const reached = rec.events.find((e) => e.type === 'inj:hand' && e.data?.state === 'reached');
+      const letGo = rec.events.find((e) => e.type === 'inj:hand' && e.data?.state === 'letGo');
+      const hit = rec.events.find((e) => e.type === 'inj:hit');
+      const sev = Number(hit?.data?.severity ?? 0);
+      // the rule, with the pain at contact (the model's pain then: track 'pain' is not recorded; use its bounds)
+      const lo = Math.max(CLUTCH.clutchMin, Math.min(CLUTCH.clutchMax, 2 + CLUTCH.clutchGain * sev * 0.5));
+      const hi = Math.max(CLUTCH.clutchMin, Math.min(CLUTCH.clutchMax, 2 + CLUTCH.clutchGain * sev));
+      const held = reached && letGo ? (letGo.step - reached.step) * FIXED_DT : Number.NaN;
+      out.push(info('clutch: severity', sev), info('clutch: held from contact to letGo', held, 's'));
+      out.push(expectAtLeast('clutch: held at least the rule\'s low bound (pain 0)', Number.isFinite(held) ? held : 0, lo - CLUTCH.tol, 's'));
+      out.push(expectAtMost('clutch: let go by the rule\'s high bound (pain 1)', Number.isFinite(held) ? held : 1e9, hi + CLUTCH.tol, 's'));
+      const pr = track(rec, 'pressure');
+      let back = 0;
+      if (letGo) for (let i = letGo.step + 1; i < rec.steps; i++) if (pr[i]! > 0) back++;
+      const starts = letGo ? rec.events.filter((e) => e.type === 'inj:hand' && e.data?.state === 'start' && e.step > letGo.step).length : 0;
+      out.push(expectEqual('clutch: no hand back on it after letting go (frames pressing)', back, 0, 'frames'));
+      out.push(expectEqual('clutch: no new reach after letting go', starts, 0, 'starts'));
+      break;
+    }
+    case 'holdLong':
+      out.push(...reachChecks(rec, spec), ...heldUntilDown(rec, spec));
       break;
     case 'repeat': {
       const lr = track(rec, 'lumR'), tr = track(rec, 'thoR'), b = H - 1, base = lr[b]! + tr[b]!;

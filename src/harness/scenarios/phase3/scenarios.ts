@@ -21,7 +21,11 @@ import { at, markRigRoles, metaAt0, stepScript, type StepAction } from '../kit.j
 import { flatTerrain, ledgeGround, slopeGround, stairsGround, type Terrain } from '../terrain.js';
 import { holdSpawnPose, spawnOnTerrain } from '../terrainSpawn.js';
 import { phase3Probe } from './probe.js';
-import { analyseFall, fallChecks } from './judge.js';
+import { InjuryDirector } from '../../../behaviours/library/injury/index.js';
+import { LIMB_LEG_L, LIMB_LEG_R } from '../../../behaviours/library/injury/zones.js';
+import { partPointToWorld } from '../../../behaviours/bodyFrame.js';
+import { measureJoint } from '../../../behaviours/library/falls/fall.js';
+import { analyseFall, fallChecks, woundChecks } from './judge.js';
 import { DURATION, FALL_MODES, PUSH_DIRECTIONS, PUSH_IMPULSES, PUSH_TIME, type FallMode } from './targets.js';
 
 /** World direction for an angle in the character's frame (0 = forward, 90 = toward its left). */
@@ -90,7 +94,62 @@ interface Spec {
   readonly direct?: boolean;
   /** Extra bodyFall params in protective mode (e.g. start: 'descend'). */
   readonly fall?: Partial<FallParams>;
+  /** Sink first: bodyBalanceB's `sink` is set to 1 at SINK_START (the applied value follows at <= 0.5/s) and the fall layer
+   * is started directly at this time (s) instead of PUSH_TIME. */
+  readonly sinkThen?: number;
+  /** Run length (s), default DURATION. */
+  readonly duration?: number;
+  /** Wounded leg: a bullet through this leg part during stance (InjuryDirector), then the fall at balanceLost with that leg's
+   * injuredLeg flag and the director's consciousness and strength. */
+  readonly wound?: WoundSpec;
 }
+
+interface WoundSpec {
+  readonly part: 'shin_l' | 'shin_r' | 'thigh_l' | 'thigh_r';
+  /** Entry point in the part's rest frame relative to its centre (m): the director picks the zone from it (shin y > 0.14 = knee). */
+  readonly local: Vec3;
+  readonly impulse: number;
+  /** Host damage 0..1 (InjuryDirector severity); default from the impulse. */
+  readonly damage?: number;
+  /** Extra shots, same point, at these times (s). */
+  readonly again?: readonly number[];
+}
+
+/** Time (s) of the wounded-leg shot (both feet in stance, quiet standing). */
+export const WOUND_TIME = 1;
+const directors = new WeakMap<World, InjuryDirector>();
+const WV = new Float64Array(3), WQ = new Float64Array(4);
+
+/** Wounded-leg tracks: the injured knee's flexion (deg), its estimated active drive toward extension (N·m: spring term of
+ * the final control frame, k·tone·toneScale·(measured - target) in flexion, positive = straightening), and the largest
+ * relative angular speed over the leg, spine and neck joints (rad/s, snap detector; the arms are left out: their protective
+ * swing is fast on purpose) with that joint's index. */
+function woundProbe(ctx: ScenarioContext, side: 'l' | 'r'): void {
+  const c = ctx.character, rig = c.rig, st = c.sensors.states, cf = c.control;
+  const j = rig.jointIndex(side === 'l' ? 'knee_l' : 'knee_r');
+  measureJoint(rig, st, j, WQ, 0);
+  const meas = 2 * Math.atan2(Math.hypot(WQ[0]!, WQ[1]!, WQ[2]!), Math.abs(WQ[3]!));
+  const o = 4 * j;
+  const targ = 2 * Math.atan2(Math.hypot(cf.pose[o]!, cf.pose[o + 1]!, cf.pose[o + 2]!), Math.abs(cf.pose[o + 3]!));
+  const k = rig.jointStiffness[j]! * cf.tone[j]! * cf.toneScale[j]! * (cf.poseWeight[j]! > 0 ? 1 : 0);
+  // c.sensors.states still holds the states this step's frame was computed from (sensors update at the start of a step)
+  ctx.track('injKnee', meas * 180 / Math.PI);
+  ctx.track('injKneeDrive', k * (meas - targ));
+  let ms = 0, mj = -1;
+  for (let q = 0; q < rig.jointCount; q++) {
+    // legs, spine, neck: the arms move fast on purpose (the protective reach / brace)
+    const reg = rig.jointRegion[q];
+    if (reg === 'arm_l' || reg === 'arm_r') continue;
+    const ch = rig.jointChild[q]!, pa = rig.partParent[ch]!, a = ch * 13 + 10, b = pa * 13 + 10;
+    const v = Math.hypot(st[a]! - st[b]!, st[a + 1]! - st[b + 1]!, st[a + 2]! - st[b + 2]!);
+    if (v > ms) { ms = v; mj = q; }
+  }
+  ctx.track('jointRelSpeed', ms);
+  ctx.track('jointRelSpeedJoint', mj);
+}
+
+/** Time (s) at which the sink-first scenarios set the balance's sink to 1. */
+const SINK_START = 0.5;
 
 const TERRAIN_OF = new Map<string, (w: World) => Terrain>();
 const STUB_WORLD = { addStatic: () => 0 } as unknown as World;
@@ -105,7 +164,10 @@ function make(spec: Spec, mode: FallMode): AfterStepScenario {
     let s = state.get(ctx.world);
     if (!s) { s = { taken: false }; state.set(ctx.world, s); }
     if (s.taken) return;
-    const t0 = Math.round(PUSH_TIME / FIXED_DT);
+    if (spec.sinkThen !== undefined && ctx.step === Math.round(SINK_START / FIXED_DT)) {
+      for (const l of ctx.character.behaviours.layers) if (l.behaviour === 'bodyBalanceB') l.setParams?.({ sink: 1 } as never);
+    }
+    const t0 = Math.round((spec.sinkThen ?? PUSH_TIME) / FIXED_DT);
     if (spec.direct && ctx.step === t0) {
       s.taken = true;
       ctx.mark('fallStart', { cause: spec.fall?.start === 'descend' ? 'descend' : 'direct' });
@@ -115,9 +177,25 @@ function make(spec: Spec, mode: FallMode): AfterStepScenario {
     if (ctx.character.behaviours.events.some((e) => e.type === 'balanceLost')) {
       s.taken = true;
       ctx.mark('fallStart', { cause: 'balanceLost' });
-      takeOver(ctx.character, mode, false);
+      const d = directors.get(ctx.world);
+      if (spec.wound && d) {
+        const left = spec.wound.part.endsWith('_l');
+        takeOver(ctx.character, mode, false, {
+          consciousness: d.consciousness, strength: d.strength,
+          ...(left ? { injuredLegL: true } : { injuredLegR: true }),
+          capLegL: d.state.limb[LIMB_LEG_L]!, capLegR: d.state.limb[LIMB_LEG_R]!,
+        });
+      } else takeOver(ctx.character, mode, false);
     }
   };
+  const shot: StepAction[] = spec.wound ? [WOUND_TIME, ...(spec.wound.again ?? [])].map((tw) => at(tw, (ctx) => {
+    const w = spec.wound!, c = ctx.character, part = c.rig.partIndex(w.part);
+    WV[0] = w.local[0]; WV[1] = w.local[1]; WV[2] = w.local[2];
+    const p = new Float64Array(3);
+    partPointToWorld(c.rig, c.sensors.states, part, WV, p);
+    const wd = directors.get(ctx.world)!.applyHit({ part: w.part, point: [p[0]!, p[1]!, p[2]!], direction: [0, 0, -1], impulse: w.impulse, kind: 'bullet', ...(w.damage !== undefined ? { damage: w.damage } : {}) });
+    ctx.mark('wound', { part: w.part, zone: wd.zone, side: wd.side, impulse: w.impulse });
+  })) : [];
   const pushes = spec.pushes.map((p) => at(PUSH_TIME, (ctx) => {
     ctx.character.applyImpulse(p.part, p.impulse);
     ctx.mark('push', { part: p.part, magnitude: Math.hypot(...p.impulse), x: p.impulse[0], y: p.impulse[1], z: p.impulse[2] });
@@ -126,19 +204,25 @@ function make(spec: Spec, mode: FallMode): AfterStepScenario {
     name,
     description: `${spec.description} [${mode}]`,
     tags: ['phase3', `p3-${spec.family}`, `mode-${mode}`],
-    duration: DURATION,
+    duration: spec.duration ?? DURATION,
     setup(world) {
       const terrain = terrainFn(world);
       const c = spawnOnTerrain(world, terrain, spec.spawn ?? {});
       c.behaviours.start(bodyBalanceB);
       holdSpawnPose(c);
+      if (spec.wound) directors.set(world, new InjuryDirector(c));
     },
     // pushes first, then the hand-over check (a direct start happens on the push step, after the impulse)
-    onStep: stepScript(metaAt0(meta), at(0, markRigRoles), ...pushes, handover),
-    onAfterStep: phase3Probe,
+    onStep: stepScript(metaAt0(meta), at(0, markRigRoles), ...shot, ...pushes, handover),
+    onAfterStep: spec.wound ? (ctx) => {
+      directors.get(ctx.world)?.update(FIXED_DT);
+      phase3Probe(ctx);
+      woundProbe(ctx, spec.wound!.part.endsWith('_l') ? 'l' : 'r');
+    } : phase3Probe,
     evaluate(rec: Recording): readonly Check[] {
       const heightAt = terrainFn(STUB_WORLD).heightAt;
-      return fallChecks(rec, analyseFall(rec, heightAt));
+      const checks = fallChecks(rec, analyseFall(rec, heightAt));
+      return spec.wound ? [...checks, ...woundChecks(rec)] : checks;
     },
   };
 }
@@ -193,7 +277,16 @@ export function fallSpecs(): Spec[] {
   out.push({ family: 'collapse', variant: 'standing', description: 'Collapse from quiet standing (no push): the fall layer starts directly.', direct: true, pushes: [] });
   // voluntary descent (injury director: sinking -> downed): strength 1 and a weak 0.4, from quiet standing
   out.push({ family: 'collapse', variant: 'descend', description: 'Voluntary slow descent from standing (startDescent, strength 1).', direct: true, pushes: [], fall: { start: 'descend' } });
+  // the judged descent: balance sinks to its half squat (sink 1 at 0.5 s, ~2 s ramp), then startDescent takes it down
+  out.push({ family: 'descend', variant: 'sink', description: 'bodyBalanceB sink 1 (from 0.5 s), then startDescent at 3.5 s (strength 1).', direct: true, pushes: [], sinkThen: 3.5, duration: DURATION + 2.5, fall: { start: 'descend' } });
+  out.push({ family: 'descend', variant: 'sink-weak', description: 'bodyBalanceB sink 1 (from 0.5 s), then startDescent at 3.5 s (strength 0.5).', direct: true, pushes: [], sinkThen: 3.5, duration: DURATION + 2.5, fall: { start: 'descend', strength: 0.5 } });
   out.push({ family: 'collapse', variant: 'descend-weak', description: 'Voluntary slow descent from standing, strength 0.4.', direct: true, pushes: [], fall: { start: 'descend', strength: 0.4 } });
+  for (const side of ['l', 'r'] as const) {
+    const L = side === 'l' ? 'left' : 'right';
+    out.push({ family: 'wounded', variant: `shin-${side}`, description: `Bullet (12 N·s, front) through the ${L} shin at ${WOUND_TIME} s in stance; the leg buckles, fall at balanceLost with injuredLeg${side.toUpperCase()}.`, pushes: [], wound: { part: `shin_${side}`, local: [0, -0.05, 0.06], impulse: 12, damage: 1 } });
+    out.push({ family: 'wounded', variant: `knee-${side}`, description: `Bullet (12 N·s, front) into the ${L} knee (top of the shin) at ${WOUND_TIME} s; fall at balanceLost with injuredLeg${side.toUpperCase()}.`, pushes: [], wound: { part: `shin_${side}`, local: [0, 0.17, 0.06], impulse: 12 } });
+    out.push({ family: 'wounded', variant: `thigh-${side}`, description: `Three bullets (12 N·s, front) through the ${L} thigh at ${WOUND_TIME}, 1.5 and 2 s (one does not bring it down); fall at balanceLost with injuredLeg${side.toUpperCase()}.`, pushes: [], wound: { part: `thigh_${side}`, local: [0, 0, 0.08], impulse: 12, damage: 1, again: [1.5, 2] } });
+  }
   return out;
 }
 

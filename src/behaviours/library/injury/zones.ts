@@ -44,7 +44,7 @@ export interface ZoneSpec {
 
 export const ZONE_SPECS: Readonly<Record<Zone, ZoneSpec>> = Object.freeze({
   head: { bleed: 0.004, clotTau: 90, pain: 0.6, stun: 1.2, lethal: 0.75, knockout: 0.35, limb: null, impair: 0, reach: true },
-  neck: { bleed: 0.025, clotTau: Infinity, pain: 0.7, stun: 0.4, lethal: 0.85, knockout: Infinity, limb: null, impair: 0, reach: true },
+  neck: { bleed: 0.010, clotTau: Infinity, pain: 0.7, stun: 0.4, lethal: 0.85, knockout: Infinity, limb: null, impair: 0, reach: true },
   chest: { bleed: 0.012, clotTau: Infinity, pain: 0.7, stun: 0.15, lethal: 0.9, knockout: Infinity, limb: null, impair: 0, reach: true },
   upperBack: { bleed: 0.010, clotTau: Infinity, pain: 0.6, stun: 0.1, lethal: 0.95, knockout: Infinity, limb: null, impair: 0, reach: true },
   abdomen: { bleed: 0.010, clotTau: Infinity, pain: 0.9, stun: 0.1, lethal: Infinity, knockout: Infinity, limb: null, impair: 0, reach: true },
@@ -104,6 +104,49 @@ export function zoneOf(partName: string, local: ArrayLike<number>): { zone: Zone
     case 'shin': return { zone: y > 0.14 ? 'knee' : 'shin', side: suffix };
     case 'foot': return { zone: 'foot', side: suffix };
     default: return { zone: 'chest', side: mid };
+  }
+}
+
+/** Major arteries a penetrating hit can open, by vessel: bleed rate at severity 1 (L/s, before the kind factor and timeScale). */
+export const ARTERIES = {
+  carotid: 0.06,
+  femoral: 0.05,
+  brachial: 0.03,
+} as const;
+export type Artery = keyof typeof ARTERIES;
+
+/**
+ * Does a penetrating hit at `local` (part rest axes: X left, Y up, Z forward, from the centre of mass) open an artery?
+ * 'yes' / 'no' from the point, or 'maybe' in a 1 cm band at the edge of a vessel's region (the caller decides with a
+ * seeded draw). Regions:
+ *  - neck: carotid on the side / front-side (|x| ≥ 1.8 cm, z ≥ −1.5 cm); the back of the neck (z < −1.5 cm) and the
+ *    windpipe at the front midline (|x| < 1 cm) are not;
+ *  - thigh: femoral on the inner side (x toward the midline ≥ 2 cm) in its upper part (y ≥ −12 cm);
+ *  - upper arm: brachial on the inner side (x toward the body ≥ 1.5 cm);
+ *  - pelvis front (groin): femoral at 5–13 cm from the midline, z ≥ 3 cm, y ≤ 2 cm.
+ */
+export function arteryAt(partName: string, zone: Zone, local: ArrayLike<number>): { artery: Artery | null; decide: 'yes' | 'no' | 'maybe' } {
+  const suffix = partName.endsWith('_l') ? 1 : partName.endsWith('_r') ? -1 : 0;
+  const x = local[0]!, y = local[1]!, z = local[2]!;
+  const band = (v: number, edge: number): 'yes' | 'no' | 'maybe' => (v >= edge ? 'yes' : v >= edge - 0.01 ? 'maybe' : 'no');
+  switch (zone) {
+    case 'neck': {
+      if (z < -0.015) return { artery: null, decide: 'no' };
+      return { artery: 'carotid', decide: band(Math.abs(x), 0.018) };
+    }
+    case 'thigh': {
+      if (y < -0.12) return { artery: null, decide: 'no' };
+      return { artery: 'femoral', decide: band(-x * suffix, 0.02) };
+    }
+    case 'upperArm':
+      return { artery: 'brachial', decide: band(-x * suffix, 0.015) };
+    case 'pelvis': {
+      const ax = Math.abs(x);
+      if (z < 0.03 || y > 0.02 || ax > 0.14) return { artery: null, decide: 'no' };
+      return { artery: 'femoral', decide: band(Math.min(ax - 0.04, 0.14 - ax), 0.01) };
+    }
+    default:
+      return { artery: null, decide: 'no' };
   }
 }
 

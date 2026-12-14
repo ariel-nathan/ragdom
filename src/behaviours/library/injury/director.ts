@@ -25,11 +25,27 @@ import { projectToSurface } from '../../bodySurface.js';
 import { rigCache } from '../../rigCache.js';
 import { armReach } from '../armReach.js';
 import { limp } from '../limp.js';
-import { createHitReactionDef, createInjuryConditionDef, InjuryBodyState, S_CONSC, S_NECK, S_STRENGTH, S_STUN, S_TRUNK, S_BUCKLE_L } from './layers.js';
+import { bodyBalanceB } from '../balance2/index.js';
+import { startDescent, startFall } from '../falls/index.js';
+import { createHitReactionDef, createInjuryConditionDef, InjuryBodyState, S_ARM_IN_L, S_CONSC, S_GUARD_F, S_GUARD_L, S_NECK, S_STRENGTH, S_STUN, S_TRUNK, S_BUCKLE_L } from './layers.js';
 import { InjuryModel, STAGE_DEAD, STAGE_SINKING, STAGE_UNCONSCIOUS, type InjuryConfig, type InjuryEvent, type InjuryStage, type Wound } from './model.js';
 import { KIND_SPECS, LIMB_ARM_L, LIMB_ARM_R, zoneOf, ZONE_SPECS, type HitKind, type Zone } from './zones.js';
 
 const FIXED = 1 / 60;
+/** A held hand reported 'unreachable' within this residual (m) of the wound keeps holding. */
+const HELD_OFF_MAX = 0.08;
+/** The held wound keeps the hand unless another wound's (unpressed) bleed score is this many times higher. */
+const SWITCH_RATIO = 1.5;
+/** Reach delay cap (s) for an arterial bleed (the clamp comes at once) and a heavy one. Measured: a faster hand (2.4 m/s)
+ *  held worse (chest-back-25 hold share 2/10), and a heavy-bleed delay of 0.1–0.2 s (inside the hit reaction) cost the
+ *  thigh-left-25 hold 2/10, so heavy keeps the default 0.3 s and the speed stays the reach's. */
+const URGENT_DELAY_ARTERIAL = 0.1;
+const URGENT_DELAY_HEAVY = 0.3;
+/** bodyBalanceB has the `sink` param (half-squat with balance active). */
+const HAS_SINK = 'sink' in (bodyBalanceB.params as Record<string, unknown>);
+/** sink at the sinking threshold (weakening ramps to it), and the wait after sink reaches 1 before the descent (s). */
+const SINK_WEAK = 0.5;
+const SINK_SETTLE = 0.5;
 
 export interface HitInput {
   /** Part name or index. */
@@ -45,6 +61,8 @@ export interface HitInput {
   readonly damage?: number;
   /** Force (true) or forbid (false) an instant kill. */
   readonly lethal?: boolean;
+  /** Force (true) or forbid (false) an opened artery (default: from the hit point, seeded at a vessel region's edge). */
+  readonly arterial?: boolean;
   /** Apply the impulse to the physics body (default true). Set false when the host's physics already did. */
   readonly applyImpulse?: boolean;
 }
@@ -57,11 +75,41 @@ export interface InjuryDirectorOptions {
   readonly reachDelay?: number;
   /** Lowest severity that draws a hand. */
   readonly reachMinSeverity?: number;
-  /** armReach params for the hold (defaults: press 0.6, speed 1.2). */
+  /** Seconds a reach may run without 'reached' or 'unreachable' before it is treated as lost (a 'hand' timeout event; the
+   *  other hand tries if it can). Default 3. */
+  readonly reachTimeout?: number;
+  /** After 'lost' (knocked off by a step or a jolt), seconds to get back on before the hand counts as failed and the other
+   *  hand takes over (default 1). */
+  readonly reachLostGrace?: number;
+  /** When every usable hand has failed on a wound: seconds before both are tried again (doubles per round, up to 4×).
+   *  A conscious wounded body keeps going back to the wound until it goes down. Default 2. */
+  readonly reachRetry?: number;
+  /** A wound that does not bleed (a bruise, a clotted cut) is clutched from pain, then let go: hold time =
+   *  clamp(2 + clutchGain × severity × (0.5 + 0.5 × pain), clutchMin, clutchMax) s from contact (defaults 16, 3, 20:
+   *  a light blow ≈ 3–5 s, a heavy one 10–18 s). A 'hand' letGo event; a fresh hit or a pain rise of 0.15 brings it back. */
+  readonly clutchGain?: number;
+  readonly clutchMin?: number;
+  readonly clutchMax?: number;
+  /** World time at which this director starts: the model clock (and every event's `time`) starts here (default 0). */
+  readonly timeOrigin?: number;
+  /** Spare an injured leg through the balance layer's favourLeft / favourRight: favour = min(favourMax, favourGain ×
+   *  lost capability) per leg (default true, 0.6, 1.5: a 10 N·s thigh bullet (capability 0.67) → 0.5, a visible limp;
+   *  ≥ 0.4 lost → 0.6, the balance owner's tested maximum). */
+  readonly legFavour?: boolean;
+  readonly favourMax?: number;
+  readonly favourGain?: number;
+  /** Sustained guarding (hunch over a torso wound, an unusable arm held in): default true. */
+  readonly guard?: boolean;
+  /** armReach params for the hold (defaults: press 0.6, speed 1.6). */
   readonly reachParams?: Readonly<Record<string, number | boolean | string>>;
   /** Placeholder until the falls behaviour exists: go limp when unconscious / dead (default true). */
   readonly limpWhenUnconscious?: boolean;
-  /** Tired crouch while weakening: bodyBalanceB kneeBend from its value at start to sinkKneeBend (deg) at downed (default true). */
+  /** How the body goes down: 'falls' (default) hands over to the falls module (bodyFall): startDescent from the half-squat
+   *  when sinking, startFall at balanceLost or on losing consciousness, strength / consciousness updated live;
+   *  'limp' = the old placeholder (limp at unconscious / dead, no descent); 'none' = the host does it. */
+  readonly collapse?: 'falls' | 'limp' | 'none';
+  /** Tired sinking while weakening (default true): bodyBalanceB `sink` (0..1, half-squat with balance active) ramps to
+   *  sinkWeak at the sinking threshold, then 1; a balance without `sink` gets kneeBend from baseKneeBend to sinkKneeBend. */
   readonly sinkCrouch?: boolean;
   readonly baseKneeBend?: number;
   readonly sinkKneeBend?: number;
@@ -86,16 +134,42 @@ export class InjuryDirector {
   private reachWound = -1;
   private reachHand = '';
   private readonly unreachable = new Set<number>();
+  /** Wound id → model time of the next try after every usable hand failed, and the round count (back-off). */
+  private readonly retryAt = new Map<number, number>();
+  private readonly retryRound = new Map<number, number>();
+  /** Non-bleeding wounds: model time the clutch ends (set at contact), and the ones let go. */
+  private readonly clutchEnd = new Map<number, number>();
+  private readonly clutchDone = new Set<number>();
+  private painAtLetGo = 0;
+  /** Hands that failed per wound id: bit 1 left, bit 2 right. */
+  private readonly failedHands = new Map<number, number>();
+  private reachStart = 0;
+  private reachReached = false;
   private limpLayer: LayerHandle | null = null;
   private limpDead = false;
   private kneeCmd = Number.NaN;
+  private sinkCmd = 0;
+  /** Model time at which sink 1 was commanded (NaN: not yet). */
+  private sinkFullAt = Number.NaN;
+  private fallLayer: LayerHandle | null = null;
+  private fallStrength = -1;
+  private fallConsc = -1;
+  /** Why the fall started: '' none, 'descent', 'balanceLost', 'unconscious'. */
+  private fallCause = '';
+  private favourCmdL = 0;
+  private favourCmdR = 0;
   private readonly opts: Required<Omit<InjuryDirectorOptions, 'config' | 'onEvent' | 'reachParams' | 'reactionParams' | 'conditionParams'>>;
   private readonly V = new Float64Array(12);
 
   constructor(readonly character: Character, private readonly options: InjuryDirectorOptions = {}) {
     this.model = new InjuryModel(options.config);
+    this.model.time = options.timeOrigin ?? 0;
     this.opts = {
       reach: options.reach ?? true, reachDelay: options.reachDelay ?? 0.3, reachMinSeverity: options.reachMinSeverity ?? 0.1,
+      reachTimeout: options.reachTimeout ?? 3, reachLostGrace: options.reachLostGrace ?? 1, reachRetry: options.reachRetry ?? 2, timeOrigin: options.timeOrigin ?? 0,
+      clutchGain: options.clutchGain ?? 16, clutchMin: options.clutchMin ?? 3, clutchMax: options.clutchMax ?? 20, guard: options.guard ?? true,
+      legFavour: options.legFavour ?? true, favourMax: options.favourMax ?? 0.6, favourGain: options.favourGain ?? 1.5,
+      collapse: options.collapse ?? (options.limpWhenUnconscious === false ? 'none' : 'falls'),
       limpWhenUnconscious: options.limpWhenUnconscious ?? true, sinkCrouch: options.sinkCrouch ?? true,
       baseKneeBend: options.baseKneeBend ?? 8, sinkKneeBend: options.sinkKneeBend ?? 30, balanceId: options.balanceId ?? 'bodyBalanceB',
     };
@@ -150,6 +224,7 @@ export class InjuryDirector {
     const w = this.model.applyHit({
       part: name, partIndex: part, local: [local[0]!, local[1]!, local[2]!], normal: [normal[0]!, normal[1]!, normal[2]!], point, direction: d,
       impulse: imp, kind, ...(hit.damage !== undefined ? { damage: hit.damage } : {}), ...(hit.lethal !== undefined ? { lethal: hit.lethal } : {}),
+      ...(hit.arterial !== undefined ? { arterial: hit.arterial } : {}),
     }, zone, side);
     if (hit.applyImpulse !== false && imp > 0) c.applyImpulse(part, [d[0] * imp, d[1] * imp, d[2] * imp], point);
     if (!wasDead && !this.model.dead) this.react(zone, side, kind, imp, d, point, w.severity);
@@ -164,9 +239,11 @@ export class InjuryDirector {
     this.model.advance(dt);
     this.model.drain(this.events);
     this.writeState();
+    this.manageClutch();
     this.manageReach();
     this.manageCollapse();
     this.manageCrouch();
+    this.manageFavour();
     const cb = this.options.onEvent;
     if (cb) for (const e of this.events) cb(e);
   }
@@ -174,7 +251,11 @@ export class InjuryDirector {
   /** Host: bandage (all wounds, or one). */
   bandage(woundId?: number): void { this.model.bandage(woundId); }
   /** Host: heal (see InjuryModel.heal). */
-  heal(options: Parameters<InjuryModel['heal']>[0] = {}): void { this.model.heal(options); this.writeState(); }
+  heal(options: Parameters<InjuryModel['heal']>[0] = {}): void {
+    this.model.heal(options);
+    this.unreachable.clear(); this.failedHands.clear(); this.retryAt.clear(); this.retryRound.clear(); this.clutchEnd.clear(); this.clutchDone.clear(); // the arms may be usable again
+    this.writeState();
+  }
   /** Host: freeze / unfreeze the physiology (no bleeding, no recovery). */
   setFrozen(on: boolean): void { this.model.frozen = on; }
   snapshot(): ReturnType<InjuryModel['snapshot']> { return this.model.snapshot(); }
@@ -182,7 +263,7 @@ export class InjuryDirector {
   /** Remove the director's layers (the model stays readable). */
   dispose(): void {
     for (const l of [this.condition, this.reaction, this.reachLayer, this.limpLayer]) l?.stop(0.2);
-    this.reachLayer = null; this.limpLayer = null;
+    this.reachLayer = null; this.limpLayer = null; this.fallLayer = null;
   }
 
   // ---- internals ----
@@ -205,11 +286,12 @@ export class InjuryDirector {
     this.state.trigger(I, zone, side, V.subarray(3, 6), V.subarray(6, 9));
     const S = this.state.S;
     const z = ZONE_SPECS[zone];
-    if (z.limb === 'leg' && zone !== 'lowerBack') {
+    if (zone === 'thigh' || zone === 'knee' || zone === 'shin' || zone === 'foot') {
+      // (not the buttock, pelvis or lower back: their reactions are active hip / trunk moves a buckle would cancel)
       // pain inhibition: the leg gives under the load for a moment, more for a worse wound
       const buck = clamp01(0.5 + severity);
-      if (side >= 0) S[S_BUCKLE_L] = Math.max(S[S_BUCKLE_L]!, side === 0 ? 0.5 * buck : buck);
-      if (side <= 0) S[S_BUCKLE_L + 1] = Math.max(S[S_BUCKLE_L + 1]!, side === 0 ? 0.5 * buck : buck);
+      if (side >= 0) S[S_BUCKLE_L] = Math.max(S[S_BUCKLE_L]!, buck);
+      if (side <= 0) S[S_BUCKLE_L + 1] = Math.max(S[S_BUCKLE_L + 1]!, buck);
     }
     if (zone === 'head' || zone === 'neck') S[S_NECK] = 1;
     else if (z.limb !== 'arm') S[S_TRUNK] = Math.max(S[S_TRUNK]!, I);
@@ -221,28 +303,138 @@ export class InjuryDirector {
     S[S_CONSC] = m.consciousness;
     S[S_STUN] = m.stun;
     this.state.limb.set(m.limb);
+    // sustained guarding targets from the open wounds (no allocation): hunch over the trunk wounds, lean toward their side,
+    // an arm too weak to use held in against the body. Gone when unconscious (the collapse owns the body).
+    let gf = 0, gl = 0;
+    const on = this.opts.guard && m.stage < STAGE_UNCONSCIOUS;
+    if (on) {
+      const ws = m.wounds;
+      for (let i = 0; i < ws.length; i++) {
+        const w = ws[i]!, sv = w.severity, z = w.zone;
+        const f = z === 'abdomen' || z === 'pelvis' ? 9 : z === 'chest' ? 5 : z === 'upperBack' || z === 'lowerBack' || z === 'buttock' ? 3 : 0;
+        if (f === 0) continue;
+        // a wound that no longer bleeds (a bruise): the hunch fades on the bruise clock
+        const fade = this.pressWorthy(w) ? 1 : Math.exp(-(m.time - w.time) / m.config.bruiseTau);
+        gf += f * sv * fade;
+        gl += 4 * sv * w.side * fade;
+      }
+    }
+    const DEGR = Math.PI / 180, cg = Math.min(1, m.strength + 0.3);
+    S[S_GUARD_F] = Math.min(12, gf) * DEGR * cg;
+    S[S_GUARD_L] = Math.max(-6, Math.min(6, gl)) * DEGR * cg;
+    let inL = 0, inR = 0;
+    if (on) {
+      // a wound on the arm itself: that arm is brought in against the body, presenting the wound to the other hand
+      const ws = m.wounds;
+      for (let i = 0; i < ws.length; i++) {
+        const w = ws[i]!;
+        // (not while a reach is on it: armReach presents the target arm itself, and this additive layer sits above it)
+        // fallback only: while the hands back off from it (retry pending) or it is given up
+        if (w.severity < this.opts.reachMinSeverity || !(this.retryAt.has(w.id) || this.unreachable.has(w.id))) continue;
+        if (w.limb === LIMB_ARM_L) inL = 1; else if (w.limb === LIMB_ARM_R) inR = 1;
+      }
+    }
+    for (let k = 0; k < 2; k++) {
+      const cap = m.limb[k]!;
+      const weak = cap < 0.3 ? 1 - cap / 0.3 : 0;
+      S[S_ARM_IN_L + k] = on ? Math.max(weak, k === 0 ? inL : inR) * cg : 0;
+    }
+  }
+
+  private handEvent(woundId: number, hand: string, state: 'start' | 'reached' | 'lost' | 'unreachable' | 'timeout' | 'released' | 'letGo'): void {
+    this.events.push({ type: 'hand', time: this.model.time, woundId, hand, state });
   }
 
   private handleStackEvents(): void {
     const rl = this.reachLayer;
     if (!rl) return;
     const evs = this.character.behaviours.events;
+    const wid = this.reachWound;
     for (let i = 0; i < evs.length; i++) {
       const e = evs[i]!;
       if (e.layer !== rl.id) continue;
-      if (e.type === 'reached') this.model.setPressure(this.reachWound, true);
-      else if (e.type === 'lost') this.model.setPressure(this.reachWound, false);
-      else if (e.type === 'unreachable' || e.type === 'assistNeeded') {
-        this.model.setPressure(this.reachWound, false);
-        this.unreachable.add(this.reachWound);
-        this.stopReach();
+      const hand = String((e.data as { hand?: string } | undefined)?.hand ?? this.reachHand);
+      if (e.type === 'reached') {
+        this.model.setPressure(wid, true);
+        this.reachReached = true;
+        this.handEvent(wid, hand, 'reached');
+      } else if (e.type === 'lost') {
+        // knocked off (a step, a jolt): pressure off; the reach keeps going and normally reports 'reached' again. If it is
+        // not back on within reachLostGrace the hand counts as failed (a 'timeout' hand event) and the other one goes.
+        this.model.setPressure(wid, false);
+        this.handEvent(wid, hand, 'lost');
+        this.reachReached = false;
+        this.reachStart = this.model.time - Math.max(0, this.opts.reachTimeout - this.opts.reachLostGrace);
+      } else if (e.type === 'unreachable' || e.type === 'assistNeeded') {
+        // after it got there, 'unreachable' with a small residual means the held hand sits a little off the exact point
+        // (armReach's held-off timer; measured residual 2.6 cm on a back-of-thigh hold): keep the hold, do not switch
+        const res = Number((e.data as { residual?: number } | undefined)?.residual ?? 1);
+        if (this.reachReached && res < HELD_OFF_MAX) continue;
+        this.failHand(wid, hand, 'unreachable');
+        return;
       }
     }
-    if (rl.status === 'failed' || rl.status === 'stopped') { this.model.setPressure(this.reachWound, false); this.reachLayer = null; }
+    if (rl.status === 'failed' || rl.status === 'stopped') { this.model.setPressure(wid, false); this.reachLayer = null; this.handEvent(wid, this.reachHand, 'released'); return; }
+    // no terminal event in time: treated as lost (the reach may be stuck without saying so)
+    if (!this.reachReached && this.model.time - this.reachStart >= this.opts.reachTimeout) this.failHand(wid, this.reachHand, 'timeout');
+  }
+
+  /** The hand on `woundId` failed: mark it; the other hand gets the wound next (manageReach), or the wound is given up. */
+  private failHand(woundId: number, hand: string, why: 'unreachable' | 'timeout'): void {
+    this.model.setPressure(woundId, false);
+    this.handEvent(woundId, hand, why);
+    const bits = hand === 'left' ? 1 : hand === 'right' ? 2 : 3;
+    const f = (this.failedHands.get(woundId) ?? 0) | bits;
+    this.failedHands.set(woundId, f);
+    if (f === 3) this.backOff(woundId);
+    this.stopReach();
+  }
+
+  /** Unpressed bleed rate of a wound (L/s): what it would bleed without the hand. */
+  private rawRate(w: Wound): number {
+    return w.pressure ? w.bleedRate / (1 - this.model.config.pressureFactor) : w.bleedRate;
+  }
+
+  /** The hold follows the bleed class (unpressed): steady or worse is pressed while it bleeds; a trickle or none is a
+   *  pain clutch (held a while, then let go). Blunt seep under bluntBleedMin does not bleed at all. */
+  private pressWorthy(w: Wound): boolean {
+    if (!w.bleeding) return false;
+    const c = this.model.classOf(this.rawRate(w));
+    return c === 'steady' || c === 'heavy' || c === 'arterial';
+  }
+
+  /** The hand on a wound that does not bleed: clutched for a time from contact, then let go (the arm eases back). */
+  private manageClutch(): void {
+    const m = this.model;
+    if (this.clutchDone.size > 0 && m.pain > this.painAtLetGo + 0.15) { this.clutchDone.clear(); this.clutchEnd.clear(); } // a pain spike
+    if (!this.reachLayer || !this.reachReached) return;
+    const id = this.reachWound;
+    let w: Wound | undefined;
+    for (let i = 0; i < m.wounds.length; i++) if (m.wounds[i]!.id === id) { w = m.wounds[i]; break; }
+    if (!w || this.pressWorthy(w)) return;
+    let end = this.clutchEnd.get(id);
+    if (end === undefined) {
+      const o = this.opts;
+      end = m.time + Math.min(o.clutchMax, Math.max(o.clutchMin, 2 + o.clutchGain * w.severity * (0.5 + 0.5 * m.pain)));
+      this.clutchEnd.set(id, end);
+    }
+    if (m.time < end) return;
+    this.clutchDone.add(id);
+    this.painAtLetGo = m.pain;
+    const hand = this.reachHand;
+    this.stopReach();
+    this.handEvent(id, hand, 'letGo');
+  }
+
+  /** Every usable hand failed on this wound: try again (both hands) after reachRetry × 2^round, round capped at 2. */
+  private backOff(woundId: number): void {
+    const n = this.retryRound.get(woundId) ?? 0;
+    this.retryAt.set(woundId, this.model.time + this.opts.reachRetry * (1 << Math.min(n, 2)));
+    this.retryRound.set(woundId, n + 1);
   }
 
   private stopReach(): void {
-    if (this.reachLayer) this.reachLayer.stop(0.4);
+    if (this.reachLayer) { this.reachLayer.stop(0.4); this.model.setPressure(this.reachWound, false); }
     this.reachLayer = null;
     this.reachWound = -1;
   }
@@ -251,23 +443,39 @@ export class InjuryDirector {
   private manageReach(): void {
     const m = this.model;
     if (!this.opts.reach) return;
-    if (m.stage >= STAGE_UNCONSCIOUS) { if (this.reachLayer) { this.model.setPressure(this.reachWound, false); this.stopReach(); } return; }
+    // falling / lying: the fall layer owns every joint (no hand to the wound until a get-up exists)
+    if (this.fallLayer) return;
+    if (m.stage >= STAGE_UNCONSCIOUS) { if (this.reachLayer) { const w = this.reachWound; this.stopReach(); this.handEvent(w, this.reachHand, 'released'); } return; }
     let best: Wound | null = null, bestScore = 0;
     for (const w of m.wounds) {
-      if (this.unreachable.has(w.id) || w.severity < this.opts.reachMinSeverity || m.time < w.time + this.opts.reachDelay) continue;
-      const score = 1000 * w.bleedRate + w.severity;
+      // a heavy / arterial bleed is clamped sooner (reachDelay capped by class)
+      const cls = w.bleeding ? m.classOf(this.rawRate(w)) : 'none';
+      const delay = cls === 'arterial' ? Math.min(URGENT_DELAY_ARTERIAL, this.opts.reachDelay) : cls === 'heavy' ? Math.min(URGENT_DELAY_HEAVY, this.opts.reachDelay) : this.opts.reachDelay;
+      if (this.unreachable.has(w.id) || w.severity < this.opts.reachMinSeverity || m.time < w.time + delay) continue;
+      if (!this.pressWorthy(w) && this.clutchDone.has(w.id)) continue; // a bruise / trickle already clutched and let go
+      const ra = this.retryAt.get(w.id);
+      if (ra !== undefined) { if (m.time < ra) continue; this.retryAt.delete(w.id); this.failedHands.delete(w.id); }
+      // judged on the rate the wound would bleed WITHOUT the hand: the held wound's own pressure must not make the other
+      // one look worse (that flipped the hand between two torso wounds every ~35 steps, pressing one frame in 35)
+      const raw = w.pressure ? w.bleedRate / (1 - m.config.pressureFactor) : w.bleedRate;
+      let score = 1000 * raw + w.severity;
+      // hysteresis: the wound being held keeps the hand unless another bleeds clearly more
+      if (w.id === this.reachWound && this.reachLayer) score *= SWITCH_RATIO;
       if (score > bestScore) { bestScore = score; best = w; }
     }
     if (!best) return;
-    const L = m.limb;
-    const okL = L[LIMB_ARM_L]! >= 0.3, okR = L[LIMB_ARM_R]! >= 0.3;
-    let hand = 'auto';
-    if (best.limb === LIMB_ARM_L) hand = okR ? 'right' : '';
-    else if (best.limb === LIMB_ARM_R) hand = okL ? 'left' : '';
-    else if (!okL && !okR) hand = '';
-    else if (!okL) hand = 'right';
-    else if (!okR) hand = 'left';
-    if (hand === '') { if (this.reachLayer && this.reachWound === best.id) this.stopReach(); return; }
+    // the hand: not the arm the wound is on, not an arm too weak to use (capability < 0.3), not a hand that already failed on
+    // this wound; both free and untried: 'auto' (armReach picks the nearer one and switches itself if that one is blocked)
+    const L = m.limb, failed = this.failedHands.get(best.id) ?? 0;
+    const okL = L[LIMB_ARM_L]! >= 0.3 && best.limb !== LIMB_ARM_L && (failed & 1) === 0;
+    const okR = L[LIMB_ARM_R]! >= 0.3 && best.limb !== LIMB_ARM_R && (failed & 2) === 0;
+    const hand = okL && okR ? 'auto' : okL ? 'left' : okR ? 'right' : '';
+    if (hand === '') {
+      if (this.reachLayer && this.reachWound === best.id) { this.stopReach(); this.handEvent(best.id, this.reachHand, 'released'); }
+      // the usable hands have failed: back off and try again; no usable hand at all: unreachable until healed
+      if (failed !== 0) this.backOff(best.id); else this.unreachable.add(best.id);
+      return;
+    }
     if (this.reachLayer && this.reachWound === best.id && this.reachHand === hand) return;
     const p = { target: 'part', part: best.part, x: best.local[0], y: best.local[1], z: best.local[2], hand };
     if (this.reachLayer && this.reachLayer.status === 'running' && this.reachLayer.setParams) {
@@ -278,10 +486,55 @@ export class InjuryDirector {
     }
     this.reachWound = best.id;
     this.reachHand = hand;
+    this.reachStart = m.time;
+    this.reachReached = false;
+    this.handEvent(best.id, hand, 'start');
   }
 
-  /** Unconscious / dead: limp (placeholder for the falls behaviour); knockout recovered: tone back. */
+  /** The fall layer (bodyFall) once the director handed over, else null. */
+  get fall(): LayerHandle | null { return this.fallLayer; }
+
+  /** Going down. 'falls': half-squat (sink) → startDescent when sinking; startFall at balanceLost or unconsciousness;
+   *  strength / consciousness passed on live. 'limp': limp at unconscious / dead (placeholder). */
   private manageCollapse(): void {
+    const mode = this.opts.collapse;
+    if (mode === 'none') return;
+    const m = this.model;
+    if (mode === 'limp') { this.manageLimp(); return; }
+    const c = this.character;
+    if (this.fallLayer && (this.fallLayer.status === 'stopped' || this.fallLayer.status === 'failed')) this.fallLayer = null;
+    const consc = m.stage >= STAGE_UNCONSCIOUS ? 0 : m.consciousness, str = m.strength;
+    if (!this.fallLayer) {
+      let cause = '';
+      const evs = c.behaviours.events;
+      for (let i = 0; i < evs.length; i++) if (evs[i]!.type === 'balanceLost') { cause = 'balanceLost'; break; }
+      if (cause === '' && m.stage >= STAGE_UNCONSCIOUS) cause = 'unconscious';
+      if (cause === '' && m.stage >= STAGE_SINKING && this.sinkReady()) cause = 'descent';
+      if (cause !== '') {
+        const p = { strength: str, consciousness: consc };
+        // knocked out / killed while standing: startFall with consciousness 0 (fully passive: a loose neck stays loose)
+        this.fallLayer = cause === 'descent' ? startDescent(c, p) : startFall(c, p);
+        this.fallCause = cause;
+        this.fallStrength = str; this.fallConsc = consc;
+        if (this.reachLayer) { const w = this.reachWound; this.stopReach(); this.handEvent(w, this.reachHand, 'released'); }
+      }
+      return;
+    }
+    // live: in steps of 0.02 (consciousness 0 exactly: fully passive)
+    if (Math.abs(str - this.fallStrength) >= 0.02 || Math.abs(consc - this.fallConsc) >= 0.02 || (consc === 0 && this.fallConsc !== 0)) {
+      this.fallLayer.setParams?.({ strength: str, consciousness: consc } as never);
+      this.fallStrength = str; this.fallConsc = consc;
+    }
+  }
+
+  /** Sink has had time to reach 1 (the balance applies it at ≤ 0.5 / s), or the balance has no sink. */
+  private sinkReady(): boolean {
+    if (!this.opts.sinkCrouch || !HAS_SINK) return true;
+    return !Number.isNaN(this.sinkFullAt) && this.model.time - this.sinkFullAt >= SINK_SETTLE;
+  }
+
+  /** Placeholder collapse: limp at unconscious / dead; tone back after a knockout. */
+  private manageLimp(): void {
     if (!this.opts.limpWhenUnconscious) return;
     const m = this.model;
     if (m.stage >= STAGE_UNCONSCIOUS) {
@@ -298,17 +551,55 @@ export class InjuryDirector {
     }
   }
 
-  /** Weakening: a slow, tired crouch through the balance layer's kneeBend (rate-limited, changed in whole degrees). */
-  private manageCrouch(): void {
-    if (!this.opts.sinkCrouch) return;
-    const m = this.model, c = m.config;
-    if (m.stage < 2 && Number.isNaN(this.kneeCmd)) return;
-    const u = clamp01((m.bloodLoss - c.weakLoss) / (c.downedLoss - c.weakLoss));
-    const want = Math.round(this.opts.baseKneeBend + (this.opts.sinkKneeBend - this.opts.baseKneeBend) * (m.stage >= STAGE_SINKING ? u : 0.5 * u));
-    if (want === this.kneeCmd) return;
+  /** Spare injured legs through the balance layer (favourLeft / favourRight; it glides to the value at 0.5 / s).
+   *  Commanded in steps of 0.05, only on change; off (0) once unconscious (the collapse owns the legs). */
+  private manageFavour(): void {
+    if (!this.opts.legFavour) return;
+    const m = this.model, on = m.stage < STAGE_UNCONSCIOUS;
+    const f = (cap: number): number => (on ? Math.round(20 * Math.min(this.opts.favourMax, this.opts.favourGain * (1 - cap))) / 20 : 0);
+    let fl = f(m.limb[2]!), fr = f(m.limb[3]!);
+    // a wound below the knee that a hand will go to: no favour on that leg. The reach bends the body over it (armReach's
+    // leg assist); with the weight shifted off it too the stance is lost (measured: 15 N·s shin hit, favour 0.6:
+    // notCapturable 10/10; without favour 10/10 stand, see p4-zone-shin-front).
+    if (this.opts.reach) {
+      const ws = m.wounds;
+      for (let i = 0; i < ws.length; i++) {
+        const w = ws[i]!;
+        if (!(w.zone === 'knee' || w.zone === 'shin' || w.zone === 'foot') || w.severity < this.opts.reachMinSeverity || this.unreachable.has(w.id)) continue;
+        if (w.side > 0) fl = 0; else if (w.side < 0) fr = 0;
+      }
+    }
+    if (fl === this.favourCmdL && fr === this.favourCmdR) return;
     const bal = this.character.behaviours.layers.find((l) => l.behaviour === this.opts.balanceId && l.status === 'running');
     if (!bal?.setParams) return;
+    bal.setParams({ favourLeft: fl, favourRight: fr } as never);
+    this.favourCmdL = fl; this.favourCmdR = fr;
+  }
+
+  /** Weakening: the balance layer's `sink` ramps with blood loss to SINK_WEAK at the sinking threshold, then 1 (whole
+   *  0.05 steps, only on change). A balance without `sink`: kneeBend from baseKneeBend to sinkKneeBend instead. */
+  private manageCrouch(): void {
+    if (!this.opts.sinkCrouch || this.fallLayer) return;
+    const m = this.model, c = m.config;
+    if (m.stage < 2 && this.sinkCmd === 0 && Number.isNaN(this.kneeCmd)) return;
+    const bal = this.character.behaviours.layers.find((l) => l.behaviour === this.opts.balanceId && l.status === 'running');
+    if (!bal?.setParams) return;
+    const u = clamp01((m.bloodLoss - c.weakLoss) / (c.sinkLoss - c.weakLoss));
+    if (HAS_SINK) {
+      const want = m.stage >= STAGE_SINKING && m.stage < STAGE_UNCONSCIOUS ? 1 : m.stage >= 2 ? Math.round(20 * SINK_WEAK * u) / 20 : 0;
+      if (want === this.sinkCmd) return;
+      bal.setParams({ sink: want } as never);
+      // time from the last command to full sink at the balance's 0.5 / s
+      if (want === 1) this.sinkFullAt = m.time + (1 - this.sinkCmd) / 0.5; else this.sinkFullAt = Number.NaN;
+      this.sinkCmd = want;
+      return;
+    }
+    const w2 = clamp01((m.bloodLoss - c.weakLoss) / (c.downedLoss - c.weakLoss));
+    const want = Math.round(this.opts.baseKneeBend + (this.opts.sinkKneeBend - this.opts.baseKneeBend) * (m.stage >= STAGE_SINKING ? w2 : 0.5 * w2));
+    if (want === this.kneeCmd) return;
     bal.setParams({ kneeBend: want } as never);
     this.kneeCmd = want;
+    if (m.stage >= STAGE_SINKING && Number.isNaN(this.sinkFullAt)) this.sinkFullAt = m.time;
   }
+
 }

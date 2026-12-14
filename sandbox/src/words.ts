@@ -121,11 +121,15 @@ export interface StateInputs {
   /** Seconds since the last step was planned or a foot landed (Infinity if none). */
   readonly sinceStep: number;
   readonly injuryStage?: InjuryStage;
+  /** The protective fall layer: falling until it settles, then down. */
+  readonly fall?: 'falling' | 'down';
 }
 
 export function characterState(s: StateInputs): CharacterState {
   if (s.injuryStage === 'dead') return { label: 'Dead', tone: 'down' };
   if (s.injuryStage === 'unconscious') return { label: 'Unconscious', tone: 'down' };
+  if (s.fall === 'falling') return { label: 'Falling', tone: 'bad' };
+  if (s.fall === 'down') return { label: 'Down', tone: 'down' };
   if (LYING.includes(s.posture)) return { label: 'Down', tone: 'down' };
   if (LOW.includes(s.posture)) return { label: s.posture === 'kneeling' ? 'On its knees' : 'On the ground', tone: 'down' };
   if (s.balanceLost) return { label: 'Falling', tone: 'bad' };
