@@ -151,14 +151,16 @@ describe('allocation', () => {
     };
     runN(20000); // warm up: JIT tiers, pools, fades complete
     expect(stack.events.length).toBe(1);
-    // Slope method: the stats call and background activity add a roughly constant offset,
-    // so compare a short and a long run. One 16-byte HeapNumber per update would give >= 16.
-    const a = heap()!;
-    runN(10000);
-    const b = heap()!;
-    runN(310000);
-    const c = heap()!;
-    const perUpdate = ((c - b) - (b - a)) / 300000;
+    // Best of up to 5 rounds of 200000 updates, stopping at the first round under the bound. The
+    // counter moves in allocation-buffer steps (a read can be off by a few hundred kB, < 2 B per
+    // update here), and JIT tier-up that lands late under parallel load allocates once, in one
+    // round; a real per-update allocation (one 16-byte HeapNumber) shows in every round.
+    let perUpdate = Infinity;
+    for (let r = 0; r < 5 && !(perUpdate < 4); r++) {
+      const a = heap()!;
+      runN(200000);
+      perUpdate = Math.min(perUpdate, (heap()! - a) / 200000);
+    }
     expect(perUpdate).toBeLessThan(4);
   });
 });

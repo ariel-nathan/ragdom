@@ -79,6 +79,7 @@ import {
   qRotateArr,
   signedDistanceToConvexPolygonArr,
   closestPointOnPolygonBoundaryArr,
+  hypot2,
 } from '../core/math.js';
 import { SHAPE_BOX, SHAPE_CAPSULE, SHAPE_SPHERE, inertiaDiag, shapeParams, soleParams } from './shapes.js';
 
@@ -195,6 +196,41 @@ const AXES = new Float64Array([1, 0, 0, 0, 1, 0, 0, 0, 1]); // X, Y, Z at offset
 /** Typed so callers that use createSensorSystem directly see the complete frame. */
 export type CompleteSensorSystem = SensorSystem & { readonly frame: CompleteSensorFrame };
 
+type ProbeOut = { height: number; normal: [number, number, number]; body?: number; velocity?: [number, number, number] };
+
+/**
+ * Probe at q = (x, z, fromY). True with out holding a finite height and a unit normal. Module level
+ * (one function for every sensor system), not a closure of the factory: with a closure per sensor
+ * system, a second system (a second world or character) left the groundProbe call in it not
+ * inlined, and its three double arguments were boxed (about 50 B per probe, 6 probes per update).
+ */
+function probeGround(input: SensorInput, q: Float64Array, out: ProbeOut, vel: [number, number, number]): boolean {
+  out.height = Number.NaN;
+  const n = out.normal;
+  n[0] = 0;
+  n[1] = 1;
+  n[2] = 0;
+  // Optional outputs: sentinels mean "not reported by the world".
+  out.body = -1;
+  vel[0] = Number.NaN;
+  vel[1] = Number.NaN;
+  vel[2] = Number.NaN;
+  if (!input.groundProbe(q[0]!, q[1]!, q[2]!, out)) return false;
+  if (!Number.isFinite(out.height)) return false;
+  if (typeof out.body !== 'number' || !(out.body >= 0)) out.body = -1;
+  const l = Math.sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+  if (l > 1e-9 && l < Infinity) {
+    n[0] /= l;
+    n[1] /= l;
+    n[2] /= l;
+  } else {
+    n[0] = 0;
+    n[1] = 1;
+    n[2] = 0;
+  }
+  return true;
+}
+
 export const createSensorSystem: (rig: RigInfo) => CompleteSensorSystem = (rig: RigInfo): CompleteSensorSystem => {
   const P = rig.partCount;
   const def = rig.def;
@@ -293,7 +329,7 @@ export const createSensorSystem: (rig: RigInfo) => CompleteSensorSystem = (rig: 
 
   // ---- scratch ----------------------------------------------------------------
   const sc = new Float64Array(SC_SIZE);
-  const probeOut: { height: number; normal: [number, number, number]; body?: number; velocity?: [number, number, number] } = {
+  const probeOut: ProbeOut = {
     height: 0.5,
     normal: [0.5, 1, 0.5],
     body: -1,
@@ -395,30 +431,7 @@ export const createSensorSystem: (rig: RigInfo) => CompleteSensorSystem = (rig: 
 
   /** Probe at probeQuery (x, z, fromY). True with probeOut holding a finite height and a unit normal. */
   function probe(input: SensorInput): boolean {
-    probeOut.height = Number.NaN;
-    const n = probeOut.normal;
-    n[0] = 0;
-    n[1] = 1;
-    n[2] = 0;
-    // Optional outputs: sentinels mean "not reported by the world".
-    probeOut.body = -1;
-    probeVel[0] = Number.NaN;
-    probeVel[1] = Number.NaN;
-    probeVel[2] = Number.NaN;
-    if (!input.groundProbe(probeQuery[0]!, probeQuery[1]!, probeQuery[2]!, probeOut)) return false;
-    if (!Number.isFinite(probeOut.height)) return false;
-    if (typeof probeOut.body !== 'number' || !(probeOut.body >= 0)) probeOut.body = -1;
-    const l = Math.sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
-    if (l > 1e-9 && l < Infinity) {
-      n[0] /= l;
-      n[1] /= l;
-      n[2] /= l;
-    } else {
-      n[0] = 0;
-      n[1] = 1;
-      n[2] = 0;
-    }
-    return true;
+    return probeGround(input, probeQuery, probeOut, probeVel);
   }
 
   /** Copy the probe's reported hit velocity into arr[o..o+2]; false (arr untouched) when not reported. */
@@ -1265,7 +1278,7 @@ export const createSensorSystem: (rig: RigInfo) => CompleteSensorSystem = (rig: 
         fy += st[o + 1]! / nF;
         fz += st[o + 2]! / nF;
       }
-      const incline = Math.atan2(st[ho + 1]! - fy, Math.hypot(st[ho]! - fx, st[ho + 2]! - fz)); // feet -> head elevation
+      const incline = Math.atan2(st[ho + 1]! - fy, hypot2(st[ho]! - fx, st[ho + 2]! - fz)); // feet -> head elevation
       if (Math.abs(incline) <= LYING_MAX_INCLINE) uL = Math.sin(Math.asin(u > 1 ? 1 : u < -1 ? -1 : u) - incline);
     }
     let cand: Posture = 'other';

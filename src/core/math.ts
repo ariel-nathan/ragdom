@@ -7,6 +7,71 @@ export type Q4 = [number, number, number, number];
 
 export const DEG = Math.PI / 180;
 
+/*
+ * hypot2 / hypot3 / hypot4: bit-identical to Math.hypot with that many arguments, without its cost.
+ * V8's Math.hypot is a builtin that boxes its arguments and allocates a FixedDoubleArray on every
+ * call (measured 80 B for 3 arguments, 145 B for 4, also from optimised code), which made it the
+ * largest allocator of the step. Same algorithm as V8 (src/builtins/math.tq MathHypot): max of the
+ * absolute values (NaNs skipped), Infinity wins over NaN, NaN over the rest, 0 when the max is 0,
+ * otherwise sqrt(Kahan sum of (|v|/max)^2) * max, summed in argument order.
+ * The Infinity / NaN results are returned as computed values (m, a sum containing the NaN), not as
+ * the global constants: returning those constants made TurboFan box every inlined result (16 B).
+ */
+export function hypot2(a: number, b: number): number {
+  a = Math.abs(a); b = Math.abs(b);
+  let m = 0;
+  if (a > m) m = a;
+  if (b > m) m = b;
+  if (m === Infinity) return m;
+  if (a !== a || b !== b) return a + b;
+  if (m === 0) return 0;
+  let sum = 0, c = 0;
+  let n = a / m, t = n * n - c, q = sum + t;
+  c = (q - sum) - t; sum = q;
+  n = b / m; t = n * n - c; q = sum + t;
+  sum = q;
+  return Math.sqrt(sum) * m;
+}
+export function hypot3(a: number, b: number, d: number): number {
+  a = Math.abs(a); b = Math.abs(b); d = Math.abs(d);
+  let m = 0;
+  if (a > m) m = a;
+  if (b > m) m = b;
+  if (d > m) m = d;
+  if (m === Infinity) return m;
+  if (a !== a || b !== b || d !== d) return a + b + d;
+  if (m === 0) return 0;
+  let sum = 0, c = 0;
+  let n = a / m, t = n * n - c, q = sum + t;
+  c = (q - sum) - t; sum = q;
+  n = b / m; t = n * n - c; q = sum + t;
+  c = (q - sum) - t; sum = q;
+  n = d / m; t = n * n - c; q = sum + t;
+  sum = q;
+  return Math.sqrt(sum) * m;
+}
+export function hypot4(a: number, b: number, d: number, e: number): number {
+  a = Math.abs(a); b = Math.abs(b); d = Math.abs(d); e = Math.abs(e);
+  let m = 0;
+  if (a > m) m = a;
+  if (b > m) m = b;
+  if (d > m) m = d;
+  if (e > m) m = e;
+  if (m === Infinity) return m;
+  if (a !== a || b !== b || d !== d || e !== e) return a + b + d + e;
+  if (m === 0) return 0;
+  let sum = 0, c = 0;
+  let n = a / m, t = n * n - c, q = sum + t;
+  c = (q - sum) - t; sum = q;
+  n = b / m; t = n * n - c; q = sum + t;
+  c = (q - sum) - t; sum = q;
+  n = d / m; t = n * n - c; q = sum + t;
+  c = (q - sum) - t; sum = q;
+  n = e / m; t = n * n - c; q = sum + t;
+  sum = q;
+  return Math.sqrt(sum) * m;
+}
+
 export const v3 = (x: number, y: number, z: number): V3 => [x, y, z];
 export const vAdd = (a: readonly number[], b: readonly number[]): V3 => [a[0]! + b[0]!, a[1]! + b[1]!, a[2]! + b[2]!];
 export const vSub = (a: readonly number[], b: readonly number[]): V3 => [a[0]! - b[0]!, a[1]! - b[1]!, a[2]! - b[2]!];
@@ -17,7 +82,7 @@ export const vCross = (a: readonly number[], b: readonly number[]): V3 => [
   a[2]! * b[0]! - a[0]! * b[2]!,
   a[0]! * b[1]! - a[1]! * b[0]!,
 ];
-export const vLen = (a: readonly number[]): number => Math.hypot(a[0]!, a[1]!, a[2]!);
+export const vLen = (a: readonly number[]): number => hypot3(a[0]!, a[1]!, a[2]!);
 export const vNorm = (a: readonly number[]): V3 => {
   const l = vLen(a);
   return l > 0 ? vScale(a, 1 / l) : [0, 0, 0];
@@ -49,7 +114,7 @@ export const qMul = (a: readonly number[], b: readonly number[]): Q4 => {
 };
 export const qConj = (q: readonly number[]): Q4 => [-q[0]!, -q[1]!, -q[2]!, q[3]!];
 export const qNormalize = (q: readonly number[]): Q4 => {
-  const l = Math.hypot(q[0]!, q[1]!, q[2]!, q[3]!);
+  const l = hypot4(q[0]!, q[1]!, q[2]!, q[3]!);
   return l > 0 ? [q[0]! / l, q[1]! / l, q[2]! / l, q[3]! / l] : qIdentity();
 };
 export const qRotate = (q: readonly number[], v: readonly number[]): V3 => {
@@ -94,7 +159,7 @@ export const qFromBasis = (cx: readonly number[], cy: readonly number[], cz: rea
  */
 export const qSwingTwistX = (q: readonly number[]): { swing: Q4; twist: Q4 } => {
   const x = q[0]!, w = q[3]!;
-  const l = Math.hypot(x, w);
+  const l = hypot2(x, w);
   const twist: Q4 = l > 1e-12 ? [x / l, 0, 0, w / l] : [0, 0, 0, 1];
   const swing = qMul(q, qConj(twist));
   return { swing, twist };

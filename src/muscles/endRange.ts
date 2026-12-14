@@ -49,6 +49,7 @@ import type { RigInfo } from '../rig/types.js';
 import type { PartContacts } from '../sensors/types.js';
 import { createLimitFrames } from '../rig/limits.js';
 import { stabilisedInertia } from '../rig/inertia.js';
+import { hypot2, hypot3 } from '../core/math.js';
 
 /** Upper bound of the end-range torque, as a multiple of the joint's peak torque (safety only). */
 const TAU_CAP = 5;
@@ -120,7 +121,7 @@ export function createEndRange(backend: PhysicsBackend, rig: RigInfo, bodies: In
     // qcs = CS1⁻¹·D·CS2, swing·twist about X
     qmul(cs1i[k]!, cs1i[k + 1]!, cs1i[k + 2]!, cs1i[k + 3]!, s[4]!, s[5]!, s[6]!, s[7]!, s, 12);
     qmul(s[12]!, s[13]!, s[14]!, s[15]!, cs2[k]!, cs2[k + 1]!, cs2[k + 2]!, cs2[k + 3]!, s, 0);
-    const x = s[0]!, w = s[3]!, l = Math.hypot(x, w);
+    const x = s[0]!, w = s[3]!, l = hypot2(x, w);
     const tx = l > 1e-12 ? x / l : 0, tw = l > 1e-12 ? w / l : 1;
     // swing = qcs·twist⁻¹
     qmul(s[0]!, s[1]!, s[2]!, s[3]!, -tx, 0, 0, tw, s, 12);
@@ -265,7 +266,7 @@ export function createEndRange(backend: PhysicsBackend, rig: RigInfo, bodies: In
             Tz -= sgn * tau * tv[2]!;
           }
         }
-        const mag = Math.hypot(Tx, Ty, Tz);
+        const mag = hypot3(Tx, Ty, Tz);
         if (!(mag > 0)) continue;
         if (!backend.isActive(bodies[c]!) && !backend.isActive(bodies[p]!)) continue; // asleep: leave it asleep
         torque[j] = mag;
