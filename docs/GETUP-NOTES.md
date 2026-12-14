@@ -113,7 +113,7 @@ Each scenario runs 10 seeds, for 60 s or until the judgement is complete.
 - the peak head speed while acting;
 - an FNV-1a hash of the final state (determinism, the first seed re-run).
 
-### Results (final run `reports/phase5-final`, 150 runs, about 30 s wall with 8 jobs)
+### Results (final run `reports/phase5-final`, 150 runs, 43 s wall with 8 jobs)
 
 See the table in that report. In summary:
 
@@ -124,18 +124,20 @@ See the table in that report. In summary:
 | refuse/unconscious | 10/10 stayed down (refused: unconscious) |
 | refuse/legDisabled | 10/10 stayed down (refused: legDisabled) |
 | interrupt/shove | 10/10 interrupted, bodyFall running again |
-| determinism | all first-seed reruns identical |
+| determinism | 15/15 first-seed reruns identical |
 | ground penetration | none in any run |
-| joint limits | ≤ 5° except 1–3 slope/down-forward runs (about 10°, during the push on the slope) |
+| joint limits | ≤ 5° except 3 slope/down-forward runs (seeds 2, 4, 9: 10.6°, 6.4°, 6.5°) |
 
 **Pose classes at rest** (consistent with the fall direction):
 - push150/0, slope down-forward: prone 10/10;
 - push150/90–270, collapse, knockout, slope up-backward: supine 10/10 each;
 - 45 and 315: mixed prone / side / supine.
 
-**Furthest PRONE-plan stage** (push150/0, 10 seeds; the run before the last two changes, which affected only the swing stages):
-- push ×3, sitBack ×2, sitUp ×4, halfKneel ×1.
+**Furthest PRONE-plan stage** (push150/0, 10 seeds):
+- push ×3 (seeds 4, 6, 9), sitBack ×2 (3, 10), sitUp ×4 (1, 2, 5, 7), halfKneel ×1 (8).
+- push150/45 (3 prone starts): sitUp ×2, settle ×1. push150/315 (2 prone starts): sitUp ×2.
 - slope down-forward: push ×4, sitBack ×6.
+- No run reached the `rise` or `stand` stages, so there is no time-to-stand number. Peak head speed while acting is at most 3.8 m/s.
 
 **Supine starts.** No supine start reached the PRONE plan.
 
@@ -202,6 +204,8 @@ None so far. The hand-over uses only `bodyBalanceB`'s existing `warmStart` and d
 
 | judge | main | branch |
 |---|---|---|
-| `phase3:report` | 779/2080 pass (protective 552/640), determinism 64/64 | see final report |
-| `phase4:report` | PASS 958/980 runs, cross-run 132/132 | see final report |
-| `phase2:decide -- --balance B` | PASS 1524/1810 (RECOVERED 1008/1020) | see final report |
+| `phase3:report` | 779/2080 pass (protective 552/640), determinism 64/64 | 779/2080, all 2080 per-run hashes identical to main |
+| `phase4:report` | PASS 958/980 runs, cross-run 132/132 | PASS 958/980, cross-run 132/132 |
+| `phase2:decide -- --balance B` | PASS 1524/1810 (RECOVERED 1008/1020) | PASS 1524/1810 (RECOVERED 1008/1020) |
+
+`npx vitest run`: 92 files, 787 passed, 2 expected failures, 2 skipped. `npx tsc --noEmit` is clean.
