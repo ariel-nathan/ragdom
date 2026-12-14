@@ -701,14 +701,18 @@ export class InjuryDirector {
       }
       return;
     }
-    // live: in steps of 0.02 (consciousness 0 exactly: fully passive); limb capabilities likewise (bruises recover)
+    // live: in steps of 0.02 (consciousness 0 exactly: fully passive); limb capabilities likewise (bruises recover).
+    // Through startFall again (idempotent on a running bodyFall: passes the params on and cuts any remaining fade-in),
+    // the falls owner's call for live updates. Only the group that moved is sent (tone or caps). Only while the fall
+    // layer runs: once it has finished (at rest, 'succeeded') startFall would start a new fall.
+    if (this.fallLayer.status !== 'running') return;
     if (Math.abs(str - this.fallStrength) >= 0.02 || Math.abs(consc - this.fallConsc) >= 0.02 || (consc === 0 && this.fallConsc !== 0)) {
-      this.fallLayer.setParams?.({ strength: str, consciousness: consc } as never);
+      this.fallLayer = startFall(c, { strength: str, consciousness: consc });
       this.fallStrength = str; this.fallConsc = consc;
     }
     const L = m.limb, F = this.fallCaps;
     if (Math.abs(L[0]! - F[0]!) >= 0.02 || Math.abs(L[1]! - F[1]!) >= 0.02 || Math.abs(L[2]! - F[2]!) >= 0.02 || Math.abs(L[3]! - F[3]!) >= 0.02) {
-      this.fallLayer.setParams?.({ capArmL: L[0]!, capArmR: L[1]!, capLegL: L[2]!, capLegR: L[3]! } as never);
+      this.fallLayer = startFall(c, { capArmL: L[0]!, capArmR: L[1]!, capLegL: L[2]!, capLegR: L[3]! });
       F.set(L);
     }
   }
