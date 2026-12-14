@@ -15,7 +15,7 @@ import { ledgeGround, slopeGround, type Terrain } from '../terrain.js';
 import { spawnOnTerrain } from '../terrainSpawn.js';
 import { bodyBalanceB } from '../../../behaviours/library/balance2/index.js';
 import { InjuryDirector } from '../../../behaviours/library/injury/index.js';
-import { AnimatedLocomotion, type AnimEvent } from '../../../behaviours/library/locomotion/animated/index.js';
+import { AnimatedLocomotion, createClipGait, type AnimEvent } from '../../../behaviours/library/locomotion/animated/index.js';
 
 export type AnimTerrain = 'flat' | 'slope' | 'stairsUp' | 'stairsDown' | 'wall' | 'ledge';
 
@@ -196,14 +196,15 @@ function quantile(a: number[], q: number): number {
   return s[Math.min(s.length - 1, Math.floor(q * (s.length - 1)))]!;
 }
 
-export async function runAnim(spec: AnimSpec, seed: number, spine = 2): Promise<AnimRun> {
+/** source: the pose source of the animated mode ('procedural' = the built-in default, 'clip' = createClipGait). */
+export async function runAnim(spec: AnimSpec, seed: number, spine = 2, source: 'procedural' | 'clip' = 'procedural'): Promise<AnimRun> {
   const world = await createWorld({ seed });
   const terrain = buildTerrain(world, spec);
   const definition = spine === 4 ? createHumanoid({ spineSegments: 4 }) : undefined;
   const c = spawnOnTerrain(world, terrain, { z: spawnZ(spec), heading: 0, ...(definition ? { definition } : {}) });
   c.behaviours.start(bodyBalanceB);
   const injury = spec.disturb?.type === 'shot' ? new InjuryDirector(c, {}) : null;
-  const anim = new AnimatedLocomotion(world, c);
+  const anim = new AnimatedLocomotion(world, c, source === 'clip' ? { source: createClipGait(c.rig) } : {});
   injury?.setLocomotion(anim);
   const dt = 1 / 60, n = Math.round(spec.duration / dt);
   const rig = c.rig, P = rig.partCount, M = rig.totalMass;
