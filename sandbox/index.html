@@ -43,6 +43,7 @@
           <tr><td>Shift + drag</td><td>keep pushing while the button is held</td></tr>
           <tr><td><kbd>P</kbd> / <kbd>H</kbd></td><td>Push or Hit tool (Hit: click to wound, drag to aim and hit harder)</td></tr>
           <tr><td><kbd>B</kbd></td><td>bandage the wounds</td></tr>
+          <tr><td><kbd>W</kbd></td><td>show / hide the wound dots</td></tr>
           <tr><td>Drag empty space</td><td>orbit &middot; right-drag pan &middot; wheel zoom</td></tr>
           <tr><td><kbd>R</kbd></td><td>reset</td></tr>
           <tr><td><kbd>Space</kbd></td><td>pause / play</td></tr>
@@ -145,6 +146,7 @@
             <label class="inline"><input type="checkbox" id="chk-ov-support" /> Support</label>
             <label class="inline"><input type="checkbox" id="chk-ov-feet" /> Feet</label>
             <label class="inline"><input type="checkbox" id="chk-ov-steps" /> Footsteps</label>
+            <label class="inline" title="Wound dots on the body, live and in recordings (W)"><input type="checkbox" id="chk-ov-wounds" checked /> Wounds</label>
           </div>
         </details>
 
@@ -230,6 +232,7 @@
         <tr><td>bodies</td><td id="rp-bodies">-</td></tr>
         <tr><td>events</td><td id="rp-events">-</td></tr>
         <tr><td>posture</td><td id="rp-posture">-</td></tr>
+        <tr id="rp-cond-row" hidden><td>condition</td><td id="rp-cond">-</td></tr>
       </table>
       <div class="row">
         <label for="rp-track">Chart</label>
@@ -241,10 +244,11 @@
       <ul id="rp-eventlist"></ul>
       <div class="row">
         <label class="inline"><input type="checkbox" id="rp-follow" checked /> Follow (F)</label>
+        <label class="inline"><input type="checkbox" id="rp-wounds" checked /> Wounds (W)</label>
         <button id="rp-live">Back to live</button>
       </div>
       <p class="hint">Space play/pause &middot; &larr; &rarr; step (Shift: 10) &middot; Home/End &middot; R restart<br />
-        1-4 speed (1x, 0.5x, 0.25x, 0.1x) &middot; F follow &middot; drop a .rec file to load another</p>
+        1-4 speed (1x, 0.5x, 0.25x, 0.1x) &middot; F follow &middot; W wounds &middot; drop a .rec file to load another</p>
     </div>
     <div id="replay-bar" hidden>
       <div class="row">
