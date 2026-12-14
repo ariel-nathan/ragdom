@@ -18,6 +18,8 @@ export interface PoolOptions {
   readonly diagEvery: number;
   readonly bail?: boolean;
   readonly onResult?: (report: RunReport, done: number, total: number) => void;
+  /** Worker module (default ./scenario-worker.ts); it must speak the same TaskMessage / RunReport protocol. */
+  readonly workerFile?: URL;
 }
 
 export function defaultJobs(): number {
@@ -26,7 +28,7 @@ export function defaultJobs(): number {
 
 export async function runPool(tasks: readonly PoolTask[], options: PoolOptions): Promise<RunReport[]> {
   const results: (RunReport | undefined)[] = new Array(tasks.length).fill(undefined);
-  const workerFile = new URL('./scenario-worker.ts', import.meta.url);
+  const workerFile = options.workerFile ?? new URL('./scenario-worker.ts', import.meta.url);
   const n = Math.max(1, Math.min(options.jobs, tasks.length));
   let next = 0;
   let done = 0;

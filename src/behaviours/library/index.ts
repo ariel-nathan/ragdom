@@ -9,6 +9,7 @@ export { armsCounterbalance } from './armsCounterbalance.js';
 export { breathe } from './breathe.js';
 export { bodyBalanceB } from './balance2/index.js';
 export * from './injury/index.js';
+export { bodyFall, startFall, startDescent, describeRest, measurePose, FALL_PARAMS, FALL_PRIORITY, FALL_CLASSES, type FallParams, type FallDebug, type RestDescription } from './falls/index.js';
 
 import type { BehaviourDef } from '../types.js';
 import { holdPose as _holdPose } from './holdPose.js';
@@ -21,6 +22,7 @@ import { flinch as _flinch } from './flinch.js';
 import { armsCounterbalance as _armsCounterbalance } from './armsCounterbalance.js';
 import { breathe as _breathe } from './breathe.js';
 import { bodyBalanceB as _bodyBalanceB } from './balance2/index.js';
+import { bodyFall as _bodyFall } from './falls/index.js';
 
 /**
  * Every library behaviour definition, for tools (the sandbox's behaviour panel
@@ -29,5 +31,5 @@ import { bodyBalanceB as _bodyBalanceB } from './balance2/index.js';
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const LIBRARY: readonly BehaviourDef<any>[] = Object.freeze([
-  _bodyBalance, _bodyBalanceB, _holdPose, _relax, _limp, _breathe, _armsCounterbalance, _headLook, _armReach, _flinch,
+  _bodyBalance, _bodyBalanceB, _bodyFall, _holdPose, _relax, _limp, _breathe, _armsCounterbalance, _headLook, _armReach, _flinch,
 ]);
