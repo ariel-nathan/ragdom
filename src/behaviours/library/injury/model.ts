@@ -17,7 +17,7 @@
  *
  * Every number is a parameter (INJURY_DEFAULTS). Times scale with `timeScale` (bleed rates multiply by it).
  */
-import { HIT_KINDS, KIND_SPECS, LIMB_ARM_L, LIMB_LEG_L, limbOf, ZONE_SPECS, ZONES, type HitKind, type Zone } from './zones.js';
+import { ARTERIES, arteryAt, HIT_KINDS, KIND_SPECS, LIMB_ARM_L, LIMB_LEG_L, limbOf, ZONE_SPECS, ZONES, type Artery, type HitKind, type Zone } from './zones.js';
 
 export const INJURY_STAGES = ['healthy', 'wounded', 'weakening', 'sinking', 'downed', 'unconscious', 'dead'] as const;
 export type InjuryStage = (typeof INJURY_STAGES)[number];
@@ -60,7 +60,22 @@ export interface InjuryConfig {
   /** A blunt wound's limb impairment fades with this time constant (s) to bruiseResidual of its first value. */
   bruiseTau: number;
   bruiseResidual: number;
+  /** Bleed class thresholds on the wound's current rate in ml/s at timeScale 1 (rate / timeScale): below trickleMax
+   *  'trickle', below steadyMax 'steady', below heavyMax 'heavy', else 'arterial'. */
+  trickleMax: number;
+  steadyMax: number;
+  heavyMax: number;
+  /** Lowest severity at which a penetrating hit on a vessel's region opens the artery. */
+  arterialMinSeverity: number;
+  /** Chance an artery is opened when the hit point is in the 1 cm edge band of its region (seeded draw). */
+  arterialEdgeChance: number;
+  /** Seed for the model's draws (arterial edge cases); same seed, same hits → same wounds. */
+  seed: number;
 }
+
+/** Bleed class of a wound from its current rate. 'none' when it does not bleed. */
+export type BleedClass = 'none' | 'trickle' | 'steady' | 'heavy' | 'arterial';
+export const BLEED_CLASSES: readonly BleedClass[] = ['none', 'trickle', 'steady', 'heavy', 'arterial'];
 
 export const INJURY_DEFAULTS: Readonly<InjuryConfig> = Object.freeze({
   bloodVolume: 5.0,
@@ -84,6 +99,12 @@ export const INJURY_DEFAULTS: Readonly<InjuryConfig> = Object.freeze({
   bluntClotTau: 20,
   bruiseTau: 30,
   bruiseResidual: 0.25,
+  trickleMax: 1.5,
+  steadyMax: 6,
+  heavyMax: 15,
+  arterialMinSeverity: 0.3,
+  arterialEdgeChance: 0.35,
+  seed: 0,
 });
 
 /** A resolved hit (the director fills part / local / normal from the physics; hosts using the model alone pass them). */
@@ -104,6 +125,8 @@ export interface ResolvedHit {
   readonly damage?: number;
   /** Force an instant kill / forbid one, regardless of the zone. */
   readonly lethal?: boolean;
+  /** Force (true) or forbid (false) an opened artery; default: from the hit point (arteryAt), seeded at region edges. */
+  readonly arterial?: boolean;
 }
 
 export interface Wound {
@@ -130,6 +153,10 @@ export interface Wound {
   readonly limb: number;
   readonly impair: number;
   bleeding: boolean;
+  /** An artery is opened (non-clotting, high rate): the vessel, or null. */
+  readonly arterial: Artery | null;
+  /** Bleed class from the current rate (updated as it clots, is pressed or bandaged). */
+  bleedClass: BleedClass;
 }
 
 export type InjuryEvent =
@@ -139,6 +166,7 @@ export type InjuryEvent =
   | { type: 'bleedStart'; time: number; woundId: number; part: string; zone: Zone; rate: number }
   | { type: 'bleedStop'; time: number; woundId: number; reason: 'clotted' | 'bandaged' | 'healed' }
   | { type: 'pressure'; time: number; woundId: number; on: boolean }
+  | { type: 'bleedClass'; time: number; woundId: number; from: BleedClass; to: BleedClass }
   | { type: 'stun'; time: number; level: number; woundId: number }
   | { type: 'knockout'; time: number; duration: number; woundId: number }
   | { type: 'stageChanged'; time: number; from: InjuryStage; to: InjuryStage; bloodLoss: number }
@@ -225,14 +253,23 @@ export class InjuryModel {
     const sev = InjuryModel.severityOf(hit);
     const limb = limbOf(zone, side);
     // a blunt blow bleeds only when it splits the skin (severity ≥ bluntBleedMin); below that it is a bruise (pain, impairment)
-    const rate0 = k.penetrating || sev >= c.bluntBleedMin ? z.bleed * k.bleed * sev * c.timeScale : 0;
+    let rate0 = k.penetrating || sev >= c.bluntBleedMin ? z.bleed * k.bleed * sev * c.timeScale : 0;
+    // an opened artery: by the hit point (seeded draw at a region's edge), or forced by the host
+    let artery: Artery | null = null;
+    const at = arteryAt(hit.part, zone, hit.local);
+    if (at.artery) {
+      const open = hit.arterial ?? (k.penetrating && sev >= c.arterialMinSeverity && (at.decide === 'yes' || (at.decide === 'maybe' && this.draw(hit.local) < c.arterialEdgeChance)));
+      if (open) artery = at.artery;
+    } else if (hit.arterial === true) artery = zone === 'neck' ? 'carotid' : zone === 'upperArm' || zone === 'shoulder' || zone === 'forearm' ? 'brachial' : 'femoral';
+    if (artery) rate0 = Math.max(rate0, ARTERIES[artery] * Math.max(k.bleed, 0.5) * (0.5 + 0.5 * sev) * c.timeScale);
     if (!k.penetrating) this.hasBruise = true;
     const w: Wound = {
       id: this.nextId++, time: this.time, part: hit.part, partIndex: hit.partIndex, zone, side, kind: hit.kind,
       local: [hit.local[0], hit.local[1], hit.local[2]], normal: [hit.normal[0], hit.normal[1], hit.normal[2]],
       impulse: hit.impulse, severity: sev, bleedRate0: rate0, bleedRate: this.dead ? 0 : rate0, bloodLost: 0,
-      pressure: false, bandaged: false, limb, impair: clamp01(z.impair * sev), bleeding: false,
+      pressure: false, bandaged: false, limb, impair: clamp01(z.impair * sev), bleeding: false, arterial: artery, bleedClass: 'none',
     };
+    w.bleedClass = this.classOf(this.dead || rate0 < c.bleedStopRate ? 0 : rate0);
     this.wounds.push(w);
     const t = this.time;
     this.pending.push({ type: 'hit', time: t, woundId: w.id, part: w.part, zone, side, kind: w.kind, impulse: w.impulse, severity: sev, point: [...hit.point], direction: [...hit.direction] });
@@ -278,11 +315,19 @@ export class InjuryModel {
       const w = this.wounds[i]!;
       const z = ZONE_SPECS[w.zone];
       const age = this.time - w.time;
-      const tau = KIND_SPECS[w.kind].penetrating ? z.clotTau : Math.min(z.clotTau, c.bluntClotTau);
-      let r = w.bleedRate0 * (Number.isFinite(tau) ? Math.exp(-age / tau) : 1);
+      // clotting (an opened artery does not clot). (No Infinity in a phi here: it boxed a number every step.)
+      let r = w.bleedRate0;
+      if (w.arterial === null) {
+        const tau = KIND_SPECS[w.kind].penetrating ? z.clotTau : Math.min(z.clotTau, c.bluntClotTau);
+        if (Number.isFinite(tau)) r *= Math.exp(-age / tau);
+      }
       if (w.pressure) r *= 1 - c.pressureFactor;
       if (w.bandaged) r *= 1 - c.bandageFactor;
       w.bleedRate = r;
+      // inline (a call with a double argument boxes it: an allocation per step)
+      const ml = r < c.bleedStopRate ? 0 : (1000 * r) / c.timeScale;
+      const cls: BleedClass = !(ml > 0) ? 'none' : ml < c.trickleMax ? 'trickle' : ml < c.steadyMax ? 'steady' : ml < c.heavyMax ? 'heavy' : 'arterial';
+      if (cls !== w.bleedClass) { this.pending.push({ type: 'bleedClass', time: this.time, woundId: w.id, from: w.bleedClass, to: cls }); w.bleedClass = cls; }
       w.bloodLost += r * dt;
       this.bloodLost += r * dt;
       if (w.bleeding && r < c.bleedStopRate) {
@@ -310,6 +355,20 @@ export class InjuryModel {
     const f = k / old;
     for (const w of this.wounds) { (w as { bleedRate0: number }).bleedRate0 *= f; w.bleedRate *= f; }
     (this.config as { timeScale: number }).timeScale = k;
+  }
+
+  /** Bleed class of a rate (L/s, timeScale included). */
+  classOf(rate: number): BleedClass {
+    if (!(rate > 0)) return 'none';
+    const c = this.config, ml = (1000 * rate) / c.timeScale;
+    return ml < c.trickleMax ? 'trickle' : ml < c.steadyMax ? 'steady' : ml < c.heavyMax ? 'heavy' : 'arterial';
+  }
+
+  /** Seeded draw in [0, 1) from the seed, the next wound id and the hit point (deterministic, no state). */
+  private draw(local: readonly number[] | ArrayLike<number>): number {
+    let h = (Math.imul(this.config.seed | 0, 0x9e3779b1) ^ Math.imul(this.nextId, 0x85ebca6b)) >>> 0;
+    for (let i = 0; i < 3; i++) { h ^= Math.round(local[i]! * 1e4) | 0; h = Math.imul(h ^ (h >>> 16), 0x7feb352d) >>> 0; h = Math.imul(h ^ (h >>> 15), 0x846ca68b) >>> 0; }
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
   }
 
   /** Hand pressure on a wound (the director sets it from the reach). */
@@ -363,7 +422,7 @@ export class InjuryModel {
     m.hasBruise = s.wounds.some((w) => !KIND_SPECS[w.kind].penetrating);
     m.time = s.time; m.nextId = s.nextId; m.bloodLost = s.bloodLost; m.pain = s.pain; m.painFloorLevel = s.painFloorLevel;
     m.stun = s.stun; m.knockoutLeft = s.knockoutLeft; m.dead = s.dead; m.deathCause = s.deathCause; m.stage = s.stage; m.frozen = s.frozen;
-    for (const w of s.wounds) m.wounds.push({ ...w });
+    for (const w of s.wounds) m.wounds.push({ ...w, arterial: w.arterial ?? null, bleedClass: w.bleedClass ?? m.classOf(w.bleeding ? w.bleedRate : 0) }); // (older snapshots: no class / artery)
     m.wasUnconscious = m.stage >= STAGE_UNCONSCIOUS;
     m.updateLimbs();
     m.derive();

@@ -74,7 +74,7 @@ describe('InjuryDirector (real world)', () => {
     const { world, c } = await standing(3);
     const d = new InjuryDirector(c);
     for (let k = 0; k < 60; k++) { world.step(); d.update(); }
-    d.applyHit({ part: 'upperarm_l', direction: [1, 0, 0], impulse: 10, kind: 'bullet', damage: 1 });
+    d.applyHit({ part: 'upperarm_l', direction: [1, 0, 0], impulse: 10, kind: 'bullet', damage: 1, arterial: false }); // (entry on the inner side: forbid the brachial artery, this test is about the hand)
     for (let k = 0; k < 30; k++) { world.step(); d.update(); }
     const chest = d.applyHit({ part: 'spine_upper', direction: [0, 0, -1], impulse: 10, kind: 'bullet', damage: 0.85 }); // (0.9 would be an instant kill: chest lethal 0.9)
     // 0.85: the chest must out-bleed the held arm wound 1.5× to take the hand (score 11.05 vs 7 × 1.5 = 10.5)
