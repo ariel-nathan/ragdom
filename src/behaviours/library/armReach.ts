@@ -945,8 +945,9 @@ export const armReach = defineBehaviour({
       let n = 1;
       let detour = false; // the path goes round the head or a leg (its own way in)
       // the straight way in and the near trunk waypoints are for the front of the trunk of a body on its feet (elsewhere,
-      // in phase 4, the neck, the lower back and an arm lost holds and reaches with them)
-      trunkFront = upright && part >= 0 && (rig.partRegion[part] === 'spine' || rig.partRegion[part] === 'pelvis') && NR[2]! >= 0;
+      // in phase 4, the neck, the lower back and an arm lost holds and reaches with them), one hand to a place: with two
+      // hands stacked the near waypoints bring the hands in where the other is or will be (phase 4 chest holds, 10 -> 1)
+      trunkFront = stackTop < 0 && upright && part >= 0 && (rig.partRegion[part] === 'spine' || rig.partRegion[part] === 'pelvis') && NR[2]! >= 0;
       headRoute[h] = 0;
       // waypoint off the surface (part targets)
       const hasW1 = part >= 0 && params.approach > 0 && !keepPlan[h];
