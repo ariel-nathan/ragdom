@@ -108,6 +108,9 @@ export const BALANCE_B_TUNING = {
   copSplit: 1,
   // copSplitMin: with copSplit, each foot keeps at least this share of the load (a fully unloaded planted foot lifts)
   copSplitMin: 0,
+  // slideLoad > 0: in double support a planted foot sliding faster than slideV m/s keeps at least slideLoad of the load (an unloaded
+  // foot has no friction: on a slope it slides downhill and the reference chases it)
+  slideLoad: 0, slideV: 0.05,
   // standing undisturbed, a planted foot carrying less than lowLoad of the weight: ankle tone x lowAnkle (it lies flat on the ground
   // instead of being rocked onto a corner by the ankle drive); 1 = off
   lowLoad: 0.15, lowAnkle: 0.3,
@@ -2058,6 +2061,11 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
           if (m2 > 1e-6) wb = Math.min(Math.max(((copDes[0]! - v2[0]!) * mx + (copDes[1]! - v2[1]!) * mz) / m2, 0), 1);
         }
         if (BALANCE_B_TUNING.copSplit > 0) wb = Math.min(Math.max(wb, BALANCE_B_TUNING.copSplitMin), 1 - BALANCE_B_TUNING.copSplitMin);
+        if (BALANCE_B_TUNING.slideLoad > 0) {
+          const sv2 = BALANCE_B_TUNING.slideV * BALANCE_B_TUNING.slideV;
+          if (footVel[3 * b]! ** 2 + footVel[3 * b + 2]! ** 2 > sv2 && wb < BALANCE_B_TUNING.slideLoad) wb = BALANCE_B_TUNING.slideLoad;
+          else if (footVel[3 * a]! ** 2 + footVel[3 * a + 2]! ** 2 > sv2 && wb > 1 - BALANCE_B_TUNING.slideLoad) wb = 1 - BALANCE_B_TUNING.slideLoad;
+        }
       }
       if (b >= 0) {
         // a foot that has just touched down takes its share of the weight over stanceRamp seconds (a step change
