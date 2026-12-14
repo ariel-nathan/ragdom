@@ -99,6 +99,24 @@ export const DESCEND_SIT_SIDE_LEFT: FallPoseSpec = {
   hip_l: [105, 0], knee_l: [130], ankle_l: [20],
   hip_r: [110, 15], knee_r: [125], ankle_r: [20],
 };
+/** Side-sit, last part of the lowering onto the left side: trunk bent down over the planted left arm (the arm itself comes
+ * from the IK: the hand stays and the elbow bends), the neck bent the other way to hold the head off the floor. */
+export const DESCEND_FOREARM_SIDE_LEFT: FallPoseSpec = {
+  lumbar: [45, -20], thoracic: [45, -20], neck: [-30, 30], head: [-10, 15],
+  clavicle_l: [0, 0], shoulder_l: [30, 35, 0], elbow_l: [60], wrist_l: [0],
+  clavicle_r: [0, 20], shoulder_r: [100, -10, 0], elbow_r: [10], wrist_r: [0],
+  hip_l: [105, 0], knee_l: [130], ankle_l: [20],
+  hip_r: [110, 15], knee_r: [125], ankle_r: [20],
+};
+/** Side-sit forearm lowering, lying down onto the left side from seated: trunk bent left over the left forearm (arm from
+ * the IK), right arm forward across, knees drawn up, the neck bent right to hold the head off the floor. */
+export const DESCEND_FOREARM_LIE_LEFT: FallPoseSpec = {
+  lumbar: [45, -20], thoracic: [45, -20], neck: [-25, 35], head: [-5, 20],
+  clavicle_l: [0, 0], shoulder_l: [70, 20, 0], elbow_l: [90], wrist_l: [0],
+  clavicle_r: [0, 20], shoulder_r: [90, -20, 0], elbow_r: [40], wrist_r: [0],
+  hip_l: [60, 30, -30], knee_l: [90], ankle_l: [0],
+  hip_r: [70, -20, 30], knee_r: [100], ankle_r: [0],
+};
 export const DESCEND_QUAD: FallPoseSpec = SYM({
   lumbar: [20], thoracic: [20], neck: [-30], head: [-10],
   clavicle_: [0, 10], shoulder_: [90, 10, 0], elbow_: [5], wrist_: [0],
@@ -136,3 +154,5 @@ export function mirrorSpec(spec: FallPoseSpec): FallPoseSpec {
 export const SIDE_RIGHT = mirrorSpec(SIDE_LEFT);
 export const REST_SIDE_RIGHT = mirrorSpec(REST_SIDE_LEFT);
 export const DESCEND_SIT_SIDE_RIGHT = mirrorSpec(DESCEND_SIT_SIDE_LEFT);
+export const DESCEND_FOREARM_SIDE_RIGHT = mirrorSpec(DESCEND_FOREARM_SIDE_LEFT);
+export const DESCEND_FOREARM_LIE_RIGHT = mirrorSpec(DESCEND_FOREARM_LIE_LEFT);

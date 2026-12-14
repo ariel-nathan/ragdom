@@ -32,7 +32,7 @@
 import type { RigInfo } from '../../../rig/types.js';
 import { jointDofs, writeJointDofs } from '../../anatomy.js';
 import type { BehaviourContext, BehaviourStatus } from '../../types.js';
-import { BACKWARD, COLLAPSE, DESCEND_CROUCH, DESCEND_LIE, DESCEND_QUAD, DESCEND_REACH, DESCEND_SIT, DESCEND_SIT_SIDE_LEFT, DESCEND_SIT_SIDE_RIGHT, FORWARD, REST_PRONE, REST_SIDE_LEFT, REST_SIDE_RIGHT, REST_SUPINE, SIDE_LEFT, SIDE_RIGHT, SPIN, type FallPoseSpec } from './poses.js';
+import { BACKWARD, COLLAPSE, DESCEND_CROUCH, DESCEND_LIE, DESCEND_QUAD, DESCEND_REACH, DESCEND_SIT, DESCEND_SIT_SIDE_LEFT, DESCEND_SIT_SIDE_RIGHT, DESCEND_FOREARM_SIDE_LEFT, DESCEND_FOREARM_SIDE_RIGHT, DESCEND_FOREARM_LIE_LEFT, DESCEND_FOREARM_LIE_RIGHT, FORWARD, REST_PRONE, REST_SIDE_LEFT, REST_SIDE_RIGHT, REST_SUPINE, SIDE_LEFT, SIDE_RIGHT, SPIN, type FallPoseSpec } from './poses.js';
 import { describeRest } from './rest.js';
 import { ArmSolver, ARM_DOFS } from '../../ik/armSolver.js';
 import type { QueryHit } from '../../../backend/types.js';
@@ -55,7 +55,7 @@ export interface FallParams {
   consciousness: number; passiveTone: number; start: 'balanceLost' | 'direct' | 'descend'; reactTime: number;
   strength: number; descendTime: number; descendTone: number; descendFallDistance: number;
   descendFeedback: number; descendAnkleGain: number; descendHipGain: number; descendLateralGain: number; descendLead: number;
-  descendTolerance: number; descendKneelTime: number; descendLoadN: number; descendHold: number; descendHandLead: number; descendWait: number; descendBeginTolerance: number; descendBeginSpeed: number; descendBeginTime: number; descendIntegral: number; descendHandShare: number; descendToeLead: number; descendHandTouchN: number; descendLeanTime: number; descendHandWeightN: number; descendRoute: 'kneel' | 'sit'; descendSitLetGoY: number; descendSitHandBack: number; descendLieTime: number; descendSitSideReach: number; descendSinkSpeed: number; descendSitSideBack: number; descendSitTouchY: number; descendAssist: number; descendSide: 'none' | 'left' | 'right'; descendSideShift: number; descendSideAbd: number; rollDoneSpeed: number; rollDoneTime: number;
+  descendTolerance: number; descendKneelTime: number; descendLoadN: number; descendHold: number; descendHandLead: number; descendWait: number; descendBeginTolerance: number; descendBeginSpeed: number; descendBeginTime: number; descendIntegral: number; descendHandShare: number; descendToeLead: number; descendHandTouchN: number; descendLeanTime: number; descendHandWeightN: number; descendRoute: 'kneel' | 'sit'; descendSitLetGoY: number; descendSitHandBack: number; descendLieTime: number; descendSitSideReach: number; descendSinkSpeed: number; descendSitSideBack: number; descendSitTouchY: number; descendForearm: number; descendForearmY: number; descendForearmTime: number; descendHeadSpeed: number; descendForearmShare: number; descendForearmYield: number; descendAssist: number; descendSide: 'none' | 'left' | 'right'; descendSideShift: number; descendSideAbd: number; rollDoneSpeed: number; rollDoneTime: number;
   braceTone: number; headTone: number; trunkTone: number; legTone: number;
   yieldTone: number; yieldDamping: number; trunkYieldTone: number; yieldTime: number;
   settleDelay: number; settleSpeed: number; settleTimeout: number; relaxTime: number;
@@ -152,6 +152,10 @@ export class BodyFall {
   private dcS3 = 0;
   /** 0..1: descent lean onto the hands (balance target toward the hands by descendHandShare), from four-point contact. */
   private dcLean = 0;
+  /** side-sit forearm lowering progress (descendForearm) */
+  private dcFa = 0;
+  /** forearm lowering: the arm the lie goes down onto (the one carrying more load when the lie starts) */
+  private lieA = 0;
   /** Sit route: 1 once the body has started to tip back (balance error beyond descendTolerance): the hands go back. */
   private sitTip = 0;
   /** Side-sit: first hand load, low-passed over 0.2 s (the touch spike is not a load). */
@@ -181,6 +185,8 @@ export class BodyFall {
   private readonly reachT: Float64Array;
   private readonly sitT: Float64Array;
   private readonly sitSideT: Float64Array[];
+  private readonly faSideT: Float64Array[];
+  private readonly faLieT: Float64Array[];
   /** Per-arm enable for the descent reach (1 on); the side-sit reaches with the descendSide hand first. */
   private readonly armMask = new Uint8Array([1, 1]);
   /** 1 for the parts a sit-back descent sits on (pelvis, thighs): their contact is not an impact. */
@@ -204,6 +210,8 @@ export class BodyFall {
     this.reachT = buildTable(rig, DESCEND_REACH);
     this.sitT = buildTable(rig, DESCEND_SIT);
     this.sitSideT = [buildTable(rig, DESCEND_SIT_SIDE_LEFT), buildTable(rig, DESCEND_SIT_SIDE_RIGHT)];
+    this.faSideT = [buildTable(rig, DESCEND_FOREARM_SIDE_LEFT), buildTable(rig, DESCEND_FOREARM_SIDE_RIGHT)];
+    this.faLieT = [buildTable(rig, DESCEND_FOREARM_LIE_LEFT), buildTable(rig, DESCEND_FOREARM_LIE_RIGHT)];
     this.isSeat = new Uint8Array(rig.partCount);
     for (let i = 0; i < rig.partCount; i++) if (/pelvis|thigh/i.test(rig.partNames[i]!)) this.isSeat[i] = 1;
     this.lieT = buildTable(rig, DESCEND_LIE);
@@ -261,7 +269,7 @@ export class BodyFall {
     this.dcS1 = 0; this.dcS2 = 0; this.dcHold = 0; this.armK = 0; this.dcSupported = 0;
     this.dcWait = this.dc > 0 ? 1 : 0; this.dcWaitT = 0; this.dcQuiet = 0; this.announced = 0;
     if (this.dcWait === 0) this.release();
-    this.fbHip = 0; this.fbAnk = 0; this.fbAbd = 0; this.fbIF = 0; this.fbIL = 0; this.dcS3 = 0; this.dcLean = 0; this.sitTip = 0; this.hAf = 0; this.sitBrake = 0; this.armMask[0] = 1; this.armMask[1] = 1;
+    this.fbHip = 0; this.fbAnk = 0; this.fbAbd = 0; this.fbIF = 0; this.fbIL = 0; this.dcS3 = 0; this.dcLean = 0; this.dcFa = 0; this.lieA = 0; this.sitTip = 0; this.hAf = 0; this.sitBrake = 0; this.armMask[0] = 1; this.armMask[1] = 1;
     this.dropK = 0;
     this.lowered = 0; this.rollLow = 0; this.rollDone = 0; this.assistOn = 0;
     this.stallT = 0;
@@ -662,9 +670,14 @@ export class BodyFall {
       if (this.dcLean === 0 && touchA) ctx.emit('descentStage', { stage: 'hand' });
       if (this.dcLean > 0 || touchA) this.dcLean = Math.min(1, this.dcLean + dt / p.descendLeanTime);
       if (this.dcLean > 0) {
-        const ho = this.hands[A]! * STRIDE, h = p.descendHandShare * minJerk(this.dcLean);
+        const ho = this.hands[A]! * STRIDE;
+        const h = p.descendHandShare * minJerk(this.dcLean) + Math.max(0, p.descendForearmShare - p.descendHandShare) * p.descendForearm * minJerk(this.dcFa);
         const mx = 0.5 * (st[fl]! + st[fr]!), mz = 0.5 * (st[fl + 2]! + st[fr + 2]!);
-        const rx = s.capturePoint[0]! - (mx + h * (st[ho]! - mx)), rz = s.capturePoint[2]! - (mz + h * (st[ho + 2]! - mz));
+        let dx = st[ho]! - mx, dz = st[ho + 2]! - mz;
+        // forearm lowering: a hand placed behind the feet (beside where the hip lands) pulls the target sideways only
+        const dF = dx * fx + dz * fz;
+        if (p.descendForearm > 0 && dF < 0) { dx -= dF * fx; dz -= dF * fz; }
+        const rx = s.capturePoint[0]! - (mx + h * dx), rz = s.capturePoint[2]! - (mz + h * dz);
         eF = rx * fx + rz * fz - p.descendLead; eL = rx * fz - rz * fx;
       }
       this.hAf += (hA - this.hAf) * Math.min(1, dt / 0.2);
@@ -672,6 +685,17 @@ export class BodyFall {
       // the squat deepens again only while the hand keeps half that load and the pelvis sinks slower than descendSinkSpeed
       if (this.sitBrake === 0 && this.hAf >= p.descendHandWeightN) { this.sitBrake = 1; ctx.emit('descentStage', { stage: 'handLoaded' }); }
       if (this.dcSupported === 0 && pelY < p.descendSitTouchY) this.dcSupported = 1;
+      // forearm lowering (descendForearm): below descendForearmY with the hand loaded the trunk bends down over that arm,
+      // rate-limited (descendForearmTime) and only while the head sinks slower than descendHeadSpeed and the hand keeps load
+      let headOk = 1;
+      if (p.descendForearm > 0 && this.sitBrake === 1) {
+        const hv = -st[this.headPart * STRIDE + 8]!;
+        headOk = Math.max(0, Math.min(1, (p.descendHeadSpeed - hv) / p.descendHeadSpeed));
+        if (this.dcFa > 0 || pelY < p.descendForearmY) {
+          if (this.dcFa === 0) ctx.emit('descentStage', { stage: 'forearm' });
+          this.dcFa = Math.min(1, this.dcFa + Math.max(1e-6, headOk) * dt / p.descendForearmTime);
+        }
+      }
       this.armMask[A] = 1; this.armMask[B] = this.sitBrake;
       const err = Math.sqrt(eF * eF + eL * eL);
       if (this.dcSupported === 0) {
@@ -688,7 +712,7 @@ export class BodyFall {
       }
       // the squat stops deepening from the touch until the hand carries its load (leaning onto it, not sitting back)
       const sink = -st[this.pelvisPart * STRIDE + 8]!;
-      const brake = Math.max(0, Math.min(1, (p.descendSinkSpeed - sink) / p.descendSinkSpeed)) * (this.hAf >= 0.5 * p.descendHandWeightN ? 1 : 0);
+      const brake = Math.max(0, Math.min(1, (p.descendSinkSpeed - sink) / p.descendSinkSpeed)) * (this.hAf >= 0.5 * p.descendHandWeightN ? 1 : 0) * headOk;
       const gate = this.dcSupported === 1 ? 1 : this.sitBrake === 1 ? brake : this.dcLean > 0 ? 0 : Math.max(0, 1 - err / p.descendTolerance);
       this.dcS2 = Math.min(1, this.dcS2 + gate * dt / p.descendKneelTime);
       this.armK = Math.min(1, this.armK + dt / 0.4);
@@ -703,8 +727,19 @@ export class BodyFall {
       this.dcHold += dt;
       if (this.dcHold >= p.descendHold) {
         // lie down onto that side (forearm, then shoulder) toward the side rest pose over descendLieTime
-        if (this.dcS3 === 0) ctx.emit('descentStage', { stage: 'lie' });
-        this.dcS3 = Math.min(1, this.dcS3 + dt / p.descendLieTime);
+        if (this.dcS3 === 0) {
+          ctx.emit('descentStage', { stage: 'lie' });
+          // forearm lowering: lie down onto the arm that carries the body (the planted descendSide arm, or the other one
+          // when the body sat back onto it); the other arm stops propping
+          if (p.descendForearm > 0 && f) {
+            const l0 = f[this.hands[0]!]! + f[this.forearms[0]!]!, l1 = f[this.hands[1]!]! + f[this.forearms[1]!]!;
+            this.lieA = l1 > l0 ? 1 : 0;
+            this.armMask[1 - this.lieA] = 0;
+          }
+        }
+        // forearm lowering: the lie progresses only while the head sinks slower than descendHeadSpeed
+        const hOk = p.descendForearm > 0 ? Math.max(0.02, Math.min(1, (p.descendHeadSpeed + st[this.headPart * STRIDE + 8]!) / p.descendHeadSpeed)) : 1;
+        this.dcS3 = Math.min(1, this.dcS3 + hOk * dt / p.descendLieTime);
         if (this.dcS3 >= 1) {
           const t = ctx.elapsed;
           S[1] = t; S[2] = t; S[3] = 0; S[11] = 0;
@@ -881,6 +916,7 @@ export class BodyFall {
     const staged = this.dc > 0;
     const u2 = staged ? minJerk(this.dcS2) : 0, u3 = staged ? minJerk(this.dcS3) : 0;
     const u1 = staged ? minJerk(this.dcS1) : 1;
+    const uF = staged && p.descendRoute === 'sit' && this.sideSign() !== 0 ? p.descendForearm * minJerk(this.dcFa) : 0;
     const headRot = this.S[9]!;
     for (let j = 0; j < J; j++) {
       const n = this.dofCount[j]!;
@@ -893,7 +929,8 @@ export class BodyFall {
             const sitR = p.descendRoute === 'sit';
             const sd = sitR ? this.sideSign() : 0;
             v = (1 - u2) * this.crouchT[3 * j + d]! + u2 * (sitR ? (sd > 0 ? this.sitSideT[0]! : sd < 0 ? this.sitSideT[1]! : this.sitT) : this.reachT)[3 * j + d]!;
-            v = (1 - u3) * v + u3 * (sitR ? (sd > 0 ? this.rest[2]! : sd < 0 ? this.rest[3]! : this.lieT) : this.quadT)[3 * j + d]!;
+            if (uF > 0) v = (1 - uF) * v + uF * this.faSideT[sd > 0 ? 0 : 1]![3 * j + d]!;
+            v = (1 - u3) * v + u3 * (sitR ? (sd !== 0 && uF > 0 ? this.faLieT[this.lieA]! : sd > 0 ? this.rest[2]! : sd < 0 ? this.rest[3]! : this.lieT) : this.quadT)[3 * j + d]!;
           } else for (let k = 0; k < NCLS; k++) v += w[k]! * this.cls[k]![3 * j + d]!;
           v = (1 - r) * v + r * rest[3 * j + d]!;
         }
@@ -995,11 +1032,15 @@ export class BodyFall {
       if (k > 0) {
         for (let a = 0; a < 2; a++) {
           if (this.rOn[a] !== 1) continue;
+          // forearm lowering, lying down: the planted arm yields from the IK (hand held, arm straight) to the table arm
+          // (elbow bent: forearm then elbow onto the floor) over the first part of the lie
+          const ka = uF > 0 && a === this.lieA ? k * Math.max(0, 1 - p.descendForearmYield * u3) : k;
+          if (ka <= 0) continue;
           const sv = this.solvers[a]!, js = this.armJ[a]!;
           // write the IK pose into the frame, then nlerp each joint back toward the table pose by (1 - k)
           this.tablePose(js, out.pose);
           sv.writePose(this.rq[a]!, out.pose);
-          if (k < 1) this.nlerpBack(js, out.pose, 1 - k);
+          if (ka < 1) this.nlerpBack(js, out.pose, 1 - ka);
         }
       }
     }
