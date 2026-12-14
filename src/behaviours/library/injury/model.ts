@@ -40,6 +40,8 @@ export interface InjuryConfig {
   unconsciousAt: number;
   /** Fraction by which a hand pressing on a wound reduces its bleed. */
   pressureFactor: number;
+  /** The same for two hands pressing one wound (stacked: twice the force on the same spot). */
+  pressureFactor2: number;
   /** Fraction by which a bandage reduces a bleed. */
   bandageFactor: number;
   /** Pain decay time constant (s) and the floor (fraction of the wound's pain) it decays to. */
@@ -88,6 +90,7 @@ export const INJURY_DEFAULTS: Readonly<InjuryConfig> = Object.freeze({
   hypoZero: 0.42,
   unconsciousAt: 0.1,
   pressureFactor: 0.6,
+  pressureFactor2: 0.8,
   bandageFactor: 0.9,
   painTau: 30,
   painFloor: 0.4,
@@ -148,6 +151,8 @@ export interface Wound {
   bleedRate: number;
   bloodLost: number;
   pressure: boolean;
+  /** Hands pressing: 0, 1, or 2 (two hands stacked: the bleed × (1 − pressureFactor2)). */
+  pressureHands: number;
   bandaged: boolean;
   /** Limb impaired (LIMB_* or -1; -2 both legs) and the capability lost (0..1). */
   readonly limb: number;
@@ -165,7 +170,7 @@ export type InjuryEvent =
   | { type: 'limbImpaired'; time: number; limb: 'armL' | 'armR' | 'legL' | 'legR'; capability: number; woundId: number }
   | { type: 'bleedStart'; time: number; woundId: number; part: string; zone: Zone; rate: number }
   | { type: 'bleedStop'; time: number; woundId: number; reason: 'clotted' | 'bandaged' | 'healed' }
-  | { type: 'pressure'; time: number; woundId: number; on: boolean }
+  | { type: 'pressure'; time: number; woundId: number; on: boolean; hands: number }
   | { type: 'bleedClass'; time: number; woundId: number; from: BleedClass; to: BleedClass }
   | { type: 'stun'; time: number; level: number; woundId: number }
   | { type: 'knockout'; time: number; duration: number; woundId: number }
@@ -267,7 +272,7 @@ export class InjuryModel {
       id: this.nextId++, time: this.time, part: hit.part, partIndex: hit.partIndex, zone, side, kind: hit.kind,
       local: [hit.local[0], hit.local[1], hit.local[2]], normal: [hit.normal[0], hit.normal[1], hit.normal[2]],
       impulse: hit.impulse, severity: sev, bleedRate0: rate0, bleedRate: this.dead ? 0 : rate0, bloodLost: 0,
-      pressure: false, bandaged: false, limb, impair: clamp01(z.impair * sev), bleeding: false, arterial: artery, bleedClass: 'none',
+      pressure: false, bandaged: false, limb, impair: clamp01(z.impair * sev), bleeding: false, arterial: artery, bleedClass: 'none', pressureHands: 0,
     };
     w.bleedClass = this.classOf(this.dead || rate0 < c.bleedStopRate ? 0 : rate0);
     this.wounds.push(w);
@@ -321,7 +326,7 @@ export class InjuryModel {
         const tau = KIND_SPECS[w.kind].penetrating ? z.clotTau : Math.min(z.clotTau, c.bluntClotTau);
         if (Number.isFinite(tau)) r *= Math.exp(-age / tau);
       }
-      if (w.pressure) r *= 1 - c.pressureFactor;
+      if (w.pressure) r *= 1 - (w.pressureHands >= 2 ? c.pressureFactor2 : c.pressureFactor);
       if (w.bandaged) r *= 1 - c.bandageFactor;
       w.bleedRate = r;
       // inline (a call with a double argument boxes it: an allocation per step)
@@ -372,11 +377,14 @@ export class InjuryModel {
   }
 
   /** Hand pressure on a wound (the director sets it from the reach). */
-  setPressure(woundId: number, on: boolean): void {
-    const w = this.wounds.find((x) => x.id === woundId);
-    if (!w || w.pressure === on) return;
+  setPressure(woundId: number, on: boolean, hands = 1): void {
+    let w: Wound | undefined;
+    for (let i = 0; i < this.wounds.length; i++) if (this.wounds[i]!.id === woundId) { w = this.wounds[i]; break; }
+    const h = on ? (hands >= 2 ? 2 : 1) : 0;
+    if (!w || (w.pressure === on && w.pressureHands === h)) return;
     w.pressure = on;
-    this.pending.push({ type: 'pressure', time: this.time, woundId, on });
+    w.pressureHands = h;
+    this.pending.push({ type: 'pressure', time: this.time, woundId, on, hands: h });
   }
 
   /** Bandage a wound (bleed × (1 − bandageFactor)); all open wounds when no id is given. */
@@ -422,7 +430,7 @@ export class InjuryModel {
     m.hasBruise = s.wounds.some((w) => !KIND_SPECS[w.kind].penetrating);
     m.time = s.time; m.nextId = s.nextId; m.bloodLost = s.bloodLost; m.pain = s.pain; m.painFloorLevel = s.painFloorLevel;
     m.stun = s.stun; m.knockoutLeft = s.knockoutLeft; m.dead = s.dead; m.deathCause = s.deathCause; m.stage = s.stage; m.frozen = s.frozen;
-    for (const w of s.wounds) m.wounds.push({ ...w, arterial: w.arterial ?? null, bleedClass: w.bleedClass ?? m.classOf(w.bleeding ? w.bleedRate : 0) }); // (older snapshots: no class / artery)
+    for (const w of s.wounds) m.wounds.push({ ...w, arterial: w.arterial ?? null, pressureHands: w.pressureHands ?? (w.pressure ? 1 : 0), bleedClass: w.bleedClass ?? m.classOf(w.bleeding ? w.bleedRate : 0) }); // (older snapshots: no class / artery)
     m.wasUnconscious = m.stage >= STAGE_UNCONSCIOUS;
     m.updateLimbs();
     m.derive();

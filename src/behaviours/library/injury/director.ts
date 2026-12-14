@@ -90,6 +90,9 @@ export interface InjuryDirectorOptions {
   readonly clutchGain?: number;
   readonly clutchMin?: number;
   readonly clutchMax?: number;
+  /** Two-hand holds (default true): a heavy or arterial bleed on the neck, chest or abdomen gets both hands when both
+   *  arms are free and capable (≥ 0.7); a second bleeding wound (steady or worse, severity ≥ 0.3) gets the other hand. */
+  readonly twoHands?: boolean;
   /** World time at which this director starts: the model clock (and every event's `time`) starts here (default 0). */
   readonly timeOrigin?: number;
   /** Spare an injured leg through the balance layer's favourLeft / favourRight: favour = min(favourMax, favourGain ×
@@ -141,6 +144,24 @@ export class InjuryDirector {
   private readonly clutchEnd = new Map<number, number>();
   private readonly clutchDone = new Set<number>();
   private painAtLetGo = 0;
+  /** Hands of the primary reach that report 'reached' (bit 1 left, 2 right), and the hand that reached first. */
+  private reachedMask = 0;
+  private reachResolved = '';
+  /** Wounds where 'both' failed for a hand: one hand from then on. */
+  private readonly bothFailed = new Set<number>();
+  /** Host: hands busy (holding something): never used for a wound; a hold on that hand moves to the other one. */
+  private busyL = false;
+  private busyR = false;
+  /** The second hand on a second wound. */
+  private r2Layer: LayerHandle | null = null;
+  private r2Wound = -1;
+  private r2Hand = '';
+  private r2Start = 0;
+  private r2Reached = false;
+  private readonly r2RetryAt = new Map<number, number>();
+  /** Blunt blows to the gut / groin: doubled over, both forearms across the belly, until this time (wound id → end). */
+  private readonly gutEnd = new Map<number, number>();
+  private gutActive = false;
   /** Hands that failed per wound id: bit 1 left, bit 2 right. */
   private readonly failedHands = new Map<number, number>();
   private reachStart = 0;
@@ -168,7 +189,7 @@ export class InjuryDirector {
     this.model.time = options.timeOrigin ?? 0;
     this.opts = {
       reach: options.reach ?? true, reachDelay: options.reachDelay ?? 0.3, reachMinSeverity: options.reachMinSeverity ?? 0.1,
-      reachTimeout: options.reachTimeout ?? 3, reachLostGrace: options.reachLostGrace ?? 1, reachRetry: options.reachRetry ?? 2, timeOrigin: options.timeOrigin ?? 0,
+      reachTimeout: options.reachTimeout ?? 3, reachLostGrace: options.reachLostGrace ?? 1, reachRetry: options.reachRetry ?? 2, timeOrigin: options.timeOrigin ?? 0, twoHands: options.twoHands ?? true,
       clutchGain: options.clutchGain ?? 16, clutchMin: options.clutchMin ?? 3, clutchMax: options.clutchMax ?? 20, guard: options.guard ?? true,
       legFavour: options.legFavour ?? true, favourMax: options.favourMax ?? 0.6, favourGain: options.favourGain ?? 1.5,
       collapse: options.collapse ?? (options.limpWhenUnconscious === false ? 'none' : 'falls'),
@@ -187,6 +208,12 @@ export class InjuryDirector {
   get wounds(): readonly Wound[] { return this.model.wounds; }
   /** Wound the hand is on (or going to), -1 for none. */
   get heldWound(): number { return this.reachLayer ? this.reachWound : -1; }
+  /** The wound under the second hand (two different wounds held), or -1. */
+  get secondWound(): number { return this.r2Layer ? this.r2Wound : -1; }
+  get secondHand(): string { return this.r2Layer ? this.r2Hand : ''; }
+  /** Mark hands busy (e.g. holding a weapon): a busy hand is never sent to a wound; a hold on it moves to the other hand
+   *  (a two-hand hold goes on with one hand without lifting it). */
+  setHandsBusy(left: boolean, right: boolean): void { this.busyL = left; this.busyR = right; }
   get heldHand(): string { return this.reachLayer ? this.reachHand : ''; }
 
   /** World position of a wound's surface point now (out). */
@@ -242,7 +269,9 @@ export class InjuryDirector {
     this.model.drain(this.events);
     this.writeState();
     this.manageClutch();
+    this.manageGut();
     this.manageReach();
+    this.manageSecondHand();
     this.manageCollapse();
     this.manageCrouch();
     this.manageFavour();
@@ -264,8 +293,8 @@ export class InjuryDirector {
 
   /** Remove the director's layers (the model stays readable). */
   dispose(): void {
-    for (const l of [this.condition, this.reaction, this.reachLayer, this.limpLayer]) l?.stop(0.2);
-    this.reachLayer = null; this.limpLayer = null; this.fallLayer = null;
+    for (const l of [this.condition, this.reaction, this.reachLayer, this.r2Layer, this.limpLayer]) l?.stop(0.2);
+    this.reachLayer = null; this.r2Layer = null; this.limpLayer = null; this.fallLayer = null;
   }
 
   // ---- internals ----
@@ -325,6 +354,7 @@ export class InjuryDirector {
     S[S_GUARD_F] = Math.min(12, gf) * DEGR * cg;
     S[S_GUARD_L] = Math.max(-6, Math.min(6, gl)) * DEGR * cg;
     let inL = 0, inR = 0;
+    if (on && this.gutActive) { inL = 1; inR = 1; gf += 9; }
     if (on) {
       // a wound on the arm itself: that arm is brought in against the body, presenting the wound to the other hand
       const ws = m.wounds;
@@ -356,22 +386,32 @@ export class InjuryDirector {
       const e = evs[i]!;
       if (e.layer !== rl.id) continue;
       const hand = String((e.data as { hand?: string } | undefined)?.hand ?? this.reachHand);
+      const bit = hand === 'left' ? 1 : hand === 'right' ? 2 : 0;
       if (e.type === 'reached') {
-        this.model.setPressure(wid, true);
+        this.reachedMask |= bit;
+        if (this.reachResolved === '' && bit !== 0) this.reachResolved = hand;
+        this.model.setPressure(wid, true, this.reachedMask === 3 ? 2 : 1);
         this.reachReached = true;
         this.handEvent(wid, hand, 'reached');
       } else if (e.type === 'lost') {
         // knocked off (a step, a jolt): pressure off; the reach keeps going and normally reports 'reached' again. If it is
         // not back on within reachLostGrace the hand counts as failed (a 'timeout' hand event) and the other one goes.
-        this.model.setPressure(wid, false);
+        // With two hands on it, the other keeps pressing.
+        this.reachedMask &= ~bit;
         this.handEvent(wid, hand, 'lost');
+        if (this.reachedMask !== 0) { this.model.setPressure(wid, true, 1); continue; }
+        this.model.setPressure(wid, false);
+        this.reachResolved = '';
         this.reachReached = false;
         this.reachStart = this.model.time - Math.max(0, this.opts.reachTimeout - this.opts.reachLostGrace);
       } else if (e.type === 'unreachable' || e.type === 'assistNeeded') {
         // after it got there, 'unreachable' with a small residual means the held hand sits a little off the exact point
         // (armReach's held-off timer; measured residual 2.6 cm on a back-of-thigh hold): keep the hold, do not switch
         const res = Number((e.data as { residual?: number } | undefined)?.residual ?? 1);
-        if (this.reachReached && res < HELD_OFF_MAX) continue;
+        if ((this.reachedMask & bit) !== 0 && res < HELD_OFF_MAX) continue;
+        if (this.reachReached && res < HELD_OFF_MAX && bit === 0) continue;
+        // two hands: one cannot get there → go on with the other (no lift); the wound gets one hand from now on
+        if (this.reachHand === 'both' && (this.reachedMask & ~bit) !== 0) { this.bothFailed.add(wid); this.handEvent(wid, hand, 'unreachable'); continue; }
         this.failHand(wid, hand, 'unreachable');
         return;
       }
@@ -394,7 +434,8 @@ export class InjuryDirector {
 
   /** Unpressed bleed rate of a wound (L/s): what it would bleed without the hand. */
   private rawRate(w: Wound): number {
-    return w.pressure ? w.bleedRate / (1 - this.model.config.pressureFactor) : w.bleedRate;
+    const c = this.model.config;
+    return w.pressure ? w.bleedRate / (1 - (w.pressureHands >= 2 ? c.pressureFactor2 : c.pressureFactor)) : w.bleedRate;
   }
 
   /** The hold follows the bleed class (unpressed): steady or worse is pressed while it bleeds; a trickle or none is a
@@ -439,6 +480,8 @@ export class InjuryDirector {
     if (this.reachLayer) { this.reachLayer.stop(0.4); this.model.setPressure(this.reachWound, false); }
     this.reachLayer = null;
     this.reachWound = -1;
+    this.reachedMask = 0;
+    this.reachResolved = '';
   }
 
   /** Choose the wound to hold and the hand, start / retarget / stop the reach. */
@@ -455,11 +498,12 @@ export class InjuryDirector {
       const delay = cls === 'arterial' ? Math.min(URGENT_DELAY_ARTERIAL, this.opts.reachDelay) : cls === 'heavy' ? Math.min(URGENT_DELAY_HEAVY, this.opts.reachDelay) : this.opts.reachDelay;
       if (this.unreachable.has(w.id) || w.severity < this.opts.reachMinSeverity || m.time < w.time + delay) continue;
       if (!this.pressWorthy(w) && this.clutchDone.has(w.id)) continue; // a bruise / trickle already clutched and let go
+      if (this.gutEnd.has(w.id)) continue; // a blunt blow to the gut: doubled over (manageGut), no reach
       const ra = this.retryAt.get(w.id);
       if (ra !== undefined) { if (m.time < ra) continue; this.retryAt.delete(w.id); this.failedHands.delete(w.id); }
       // judged on the rate the wound would bleed WITHOUT the hand: the held wound's own pressure must not make the other
       // one look worse (that flipped the hand between two torso wounds every ~35 steps, pressing one frame in 35)
-      const raw = w.pressure ? w.bleedRate / (1 - m.config.pressureFactor) : w.bleedRate;
+      const raw = this.rawRate(w);
       let score = 1000 * raw + w.severity;
       // hysteresis: the wound being held keeps the hand unless another bleeds clearly more
       if (w.id === this.reachWound && this.reachLayer) score *= SWITCH_RATIO;
@@ -469,9 +513,28 @@ export class InjuryDirector {
     // the hand: not the arm the wound is on, not an arm too weak to use (capability < 0.3), not a hand that already failed on
     // this wound; both free and untried: 'auto' (armReach picks the nearer one and switches itself if that one is blocked)
     const L = m.limb, failed = this.failedHands.get(best.id) ?? 0;
-    const okL = L[LIMB_ARM_L]! >= 0.3 && best.limb !== LIMB_ARM_L && (failed & 1) === 0;
-    const okR = L[LIMB_ARM_R]! >= 0.3 && best.limb !== LIMB_ARM_R && (failed & 2) === 0;
-    const hand = okL && okR ? 'auto' : okL ? 'left' : okR ? 'right' : '';
+    const okL = !this.busyL && L[LIMB_ARM_L]! >= 0.3 && best.limb !== LIMB_ARM_L && (failed & 1) === 0;
+    const okR = !this.busyR && L[LIMB_ARM_R]! >= 0.3 && best.limb !== LIMB_ARM_R && (failed & 2) === 0;
+    // both hands stacked: a heavy / arterial bleed on the midline, both arms free and capable
+    const z = best.zone, cls = best.bleeding ? m.classOf(this.rawRate(best)) : 'none';
+    const both = this.opts.twoHands && okL && okR && (z === 'neck' || z === 'chest' || z === 'abdomen') && (cls === 'heavy' || cls === 'arterial')
+      && L[LIMB_ARM_L]! >= 0.7 && L[LIMB_ARM_R]! >= 0.7 && !this.bothFailed.has(best.id)
+      // another bleeding wound gets the second hand instead (one hand each), unless this one is arterial
+      && (cls === 'arterial' || !this.otherBleeder(best.id));
+    let hand = both ? 'both' : okL && okR ? 'auto' : okL ? 'left' : okR ? 'right' : '';
+    // a hold that loses one of its hands goes on with the hand already pressing (no lift, no new 'start')
+    if (this.reachLayer && this.reachWound === best.id && hand !== this.reachHand && hand !== '' && hand !== 'both') {
+      const keep = this.reachedMask & ((okL ? 1 : 0) | (okR ? 2 : 0));
+      if (keep !== 0) {
+        const h = keep & 1 ? 'left' : 'right';
+        if (this.reachHand === h) return;
+        this.reachLayer.setParams?.({ hand: h } as never);
+        this.reachHand = h; this.reachedMask = keep; this.reachResolved = h;
+        this.model.setPressure(best.id, true, 1);
+        return;
+      }
+      if (hand === 'auto' && this.reachHand !== 'both') hand = this.reachHand; // keep a working single hand
+    }
     if (hand === '') {
       if (this.reachLayer && this.reachWound === best.id) { this.stopReach(); this.handEvent(best.id, this.reachHand, 'released'); }
       // the usable hands have failed: back off and try again; no usable hand at all: unreachable until healed
@@ -479,18 +542,126 @@ export class InjuryDirector {
       return;
     }
     if (this.reachLayer && this.reachWound === best.id && this.reachHand === hand) return;
-    const p = { target: 'part', part: best.part, x: best.local[0], y: best.local[1], z: best.local[2], hand };
+    // seeded variation per wound (character seed × wound id): identical hits do not give identical holds
+    const hostPress = (this.options.reachParams as { press?: number } | undefined)?.press;
+    const press = hostPress ?? 0.55 + 0.1 * this.vary(best.id);
+    const p = { target: 'part', part: best.part, x: best.local[0], y: best.local[1], z: best.local[2], hand, press };
     if (this.reachLayer && this.reachLayer.status === 'running' && this.reachLayer.setParams) {
       this.model.setPressure(this.reachWound, false);
       this.reachLayer.setParams(p as never);
     } else {
-      this.reachLayer = this.character.behaviours.start(armReach, { press: 0.6, speed: 1.6, ...(this.options.reachParams ?? {}), ...p } as never, { priority: PRIORITY.upperBody + 5 });
+      this.reachLayer = this.character.behaviours.start(armReach, { speed: 1.6, ...(this.options.reachParams ?? {}), ...p } as never, { priority: PRIORITY.upperBody + 5 });
     }
     this.reachWound = best.id;
     this.reachHand = hand;
     this.reachStart = m.time;
     this.reachReached = false;
+    this.reachedMask = 0;
+    this.reachResolved = '';
     this.handEvent(best.id, hand, 'start');
+  }
+
+  /** Another wound (not `id`) that bleeds enough for a hand (steady or worse, severity ≥ 0.3). */
+  private otherBleeder(id: number): boolean {
+    const ws = this.model.wounds;
+    for (let i = 0; i < ws.length; i++) { const w = ws[i]!; if (w.id !== id && w.severity >= 0.3 && this.pressWorthy(w) && !this.unreachable.has(w.id)) return true; }
+    return false;
+  }
+
+  /** Seeded value in [0, 1) per wound (config seed, wound id). */
+  private vary(id: number): number {
+    let h = (Math.imul((this.model.config.seed | 0) + 0x632be5ab, 0x9e3779b1) ^ Math.imul(id + 1, 0x85ebca6b)) >>> 0;
+    h = Math.imul(h ^ (h >>> 16), 0x7feb352d) >>> 0; h = Math.imul(h ^ (h >>> 15), 0x846ca68b) >>> 0;
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+  }
+
+  /** The second hand on the second-worst bleeding wound (steady or worse, severity ≥ 0.3) while the first hand holds
+   *  one wound alone: one hand each instead of one hand flipping between them. */
+  private manageSecondHand(): void {
+    const m = this.model;
+    const r2 = this.r2Layer;
+    // its events
+    if (r2) {
+      const evs = this.character.behaviours.events;
+      for (let i = 0; i < evs.length; i++) {
+        const e = evs[i]!;
+        if (e.layer !== r2.id) continue;
+        if (e.type === 'reached') { this.r2Reached = true; this.model.setPressure(this.r2Wound, true, 1); this.handEvent(this.r2Wound, this.r2Hand, 'reached'); }
+        else if (e.type === 'lost') { this.r2Reached = false; this.r2Start = m.time - Math.max(0, this.opts.reachTimeout - this.opts.reachLostGrace); this.model.setPressure(this.r2Wound, false); this.handEvent(this.r2Wound, this.r2Hand, 'lost'); }
+        else if (e.type === 'unreachable' || e.type === 'assistNeeded') {
+          const res = Number((e.data as { residual?: number } | undefined)?.residual ?? 1);
+          if (this.r2Reached && res < HELD_OFF_MAX) continue;
+          this.handEvent(this.r2Wound, this.r2Hand, 'unreachable');
+          this.r2RetryAt.set(this.r2Wound, m.time + 2 * this.opts.reachRetry);
+          this.stopSecond(false);
+          return;
+        }
+      }
+      if (r2.status === 'failed' || r2.status === 'stopped') { this.stopSecond(true); return; }
+      if (!this.r2Reached && m.time - this.r2Start >= this.opts.reachTimeout) {
+        this.handEvent(this.r2Wound, this.r2Hand, 'timeout');
+        this.r2RetryAt.set(this.r2Wound, m.time + 2 * this.opts.reachRetry);
+        this.stopSecond(false);
+        return;
+      }
+    }
+    // who gets the second hand
+    const first = this.reachLayer && this.reachReached && this.reachHand !== 'both' ? this.reachResolved : '';
+    const other = first === 'left' ? 'right' : first === 'right' ? 'left' : '';
+    let best: Wound | null = null, bestScore = 0;
+    if (this.opts.twoHands && other !== '' && !this.fallLayer && m.stage < STAGE_UNCONSCIOUS) {
+      const k = other === 'left' ? LIMB_ARM_L : LIMB_ARM_R;
+      const free = !(other === 'left' ? this.busyL : this.busyR) && m.limb[k]! >= 0.3;
+      if (free) {
+        for (const w of m.wounds) {
+          if (w.id === this.reachWound || w.limb === k || w.severity < 0.3 || this.unreachable.has(w.id) || m.time < w.time + this.opts.reachDelay) continue;
+          if (!this.pressWorthy(w)) continue;
+          const ra = this.r2RetryAt.get(w.id);
+          if (ra !== undefined && m.time < ra) continue;
+          let score = 1000 * this.rawRate(w) + w.severity;
+          if (w.id === this.r2Wound && this.r2Layer) score *= SWITCH_RATIO;
+          if (score > bestScore) { bestScore = score; best = w; }
+        }
+      }
+    }
+    if (!best) { if (this.r2Layer) this.stopSecond(true); return; }
+    if (this.r2Layer && this.r2Wound === best.id && this.r2Hand === other) return;
+    if (this.r2Layer) this.stopSecond(true);
+    const press = (this.options.reachParams as { press?: number } | undefined)?.press ?? 0.55 + 0.1 * this.vary(best.id);
+    this.r2Layer = this.character.behaviours.start(armReach, {
+      speed: 1.6, ...(this.options.reachParams ?? {}), press, target: 'part', part: best.part, x: best.local[0], y: best.local[1], z: best.local[2], hand: other, trunk: 0,
+    } as never, { priority: PRIORITY.upperBody + 5 });
+    this.r2Wound = best.id; this.r2Hand = other; this.r2Start = m.time; this.r2Reached = false;
+    this.handEvent(best.id, other, 'start');
+  }
+
+  private stopSecond(released: boolean): void {
+    if (this.r2Layer) { this.r2Layer.stop(0.4); this.model.setPressure(this.r2Wound, false); if (released) this.handEvent(this.r2Wound, this.r2Hand, 'released'); }
+    this.r2Layer = null; this.r2Wound = -1; this.r2Reached = false;
+  }
+
+  /** A blunt blow to the gut or groin that does not bleed: doubled over, both forearms across the belly, for the clutch
+   *  time; then it eases off (the hunch fades on the bruise clock). */
+  private manageGut(): void {
+    const m = this.model;
+    let active = false;
+    for (let i = 0; i < m.wounds.length; i++) {
+      const w = m.wounds[i]!;
+      if ((w.zone !== 'abdomen' && w.zone !== 'pelvis') || KIND_SPECS[w.kind].penetrating || this.pressWorthy(w) || w.severity < 0.3) continue;
+      let end = this.gutEnd.get(w.id);
+      if (end === undefined) {
+        if (m.stage >= STAGE_UNCONSCIOUS || this.fallLayer) continue;
+        const o = this.opts;
+        end = w.time + Math.min(o.clutchMax, Math.max(o.clutchMin, 2 + o.clutchGain * w.severity * (0.5 + 0.5 * m.pain)));
+        this.gutEnd.set(w.id, end);
+        this.handEvent(w.id, 'both', 'start');
+      }
+      if (end > m.time) {
+        if (m.stage >= STAGE_UNCONSCIOUS || this.fallLayer) { this.gutEnd.set(w.id, m.time); this.handEvent(w.id, 'both', 'released'); continue; }
+        active = true;
+      } else if (end > m.time - FIXED * 0.5) this.handEvent(w.id, 'both', 'letGo');
+    }
+    this.gutActive = active;
   }
 
   /** The fall layer (bodyFall) once the director handed over, else null. */

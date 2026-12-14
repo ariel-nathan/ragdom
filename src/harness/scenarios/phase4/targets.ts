@@ -133,6 +133,12 @@ export const ARTERIAL = {
     { label: 'neck-back', part: 'neck', local: [0.0, 0.0, -0.045], from: 'back', arterial: false },
   ],
 } as const;
+/** Two-hand holds. heavy 25 N·s chest = 10 ml/s (heavy); light 15 N·s = 5–6 ml/s (steady / heavy); gut 40 N·s blunt
+ *  = severity 0.5 (a bruise). pressShareMin over first contact → end; bothShareMin: share of that time with 2 hands. */
+export const TWO_HAND = {
+  heavy: 25, light: 15, gut: 40, after: 9, busyAt: 6, shove: 120, shoveAt: 5,
+  pressShareMin: 0.85, bothWithin: 3, splitWithin: 4, gutFlexMin: 10,
+} as const;
 export const HOLD_STEP = { woundImpulse: 10, pushAt: 2.6, push: 45, after: 4.5, pressureShareMin: 0.7 } as const;
 
 export const BLEED = {

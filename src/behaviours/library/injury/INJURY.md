@@ -136,6 +136,27 @@ within `bluntClotTau` 20 s whatever the zone. Below it the blow is a bruise: pai
 bruise's impairment fades with `bruiseTau` 30 s to `bruiseResidual` 0.25 of its first value, and the hunch over a
 wound that no longer bleeds fades on the same clock.
 
+### Two hands
+
+- A heavy or arterial bleed on the neck, chest or abdomen gets both hands (`hand: 'both'`), when both arms are free
+  and capable (≥ 0.7) and no other wound bleeds enough for a hand (an arterial one gets both regardless). Two hands
+  press harder: the bleed × (1 − `pressureFactor2` 0.8) instead of × (1 − `pressureFactor` 0.6). The `pressure` event
+  carries `hands` (1 or 2); `wound.pressureHands` reads it.
+- A thigh (or other limb) wound gets one hand while standing (a second costs balance). The second hand would join
+  once seated / down; going down is the falls module's today, so it does not happen yet.
+- Two bleeding wounds (steady or worse, severity ≥ 0.3): one hand each, the worse first (`heldWound`), the other
+  under the second hand (`secondWound` / `secondHand`). It is not handed back and forth.
+- A blunt blow to the gut or groin that does not bleed: no reach; the body doubles over with both forearms across
+  the belly (hand events `start` / `letGo` with hand `both`) for the clutch time, then eases off.
+- Never for light wounds (steady or worse only), never with an impaired arm (capability < 0.7 for the two-hand hold,
+  < 0.3 for any hold; the wounded arm itself is guarded instead).
+- `injury.setHandsBusy(left, right)`: a busy hand (holding a weapon) is never sent to a wound. A hold on it moves to
+  the other hand; a two-hand hold goes on with the hand already pressing, without lifting it. Falls (balanceLost) take
+  both arms at once and the hold ends with `released`.
+- Variation: the contact press is 0.55–0.65 per wound, seeded (config `seed`, wound id).
+- Today `hand: 'both'` in armReach puts the hands side by side, 7 cm each side of the wound. The stacked second hand
+  (one hand over the other on the same spot) is the arms owner's; the director's call stays the same.
+
 An arm wound (upper arm, forearm, hand): the other hand goes to it; while the hands back off between tries (or no
 hand can be used) the wounded arm is held in against the body (the guard), not left hanging.
 
