@@ -111,6 +111,8 @@ export class BodyFall {
   private readonly spU: number;
   /** Measured pose captured at the REST hold (4 floats per joint). */
   private readonly hold: Float32Array;
+  /** start=descend: the measured pose at the start, blended toward the descent pose (4 floats per joint). */
+  private readonly startPose: Float32Array;
   private readonly feet: Int32Array;
   private readonly chest: number;
   // ---- reach to contact (per arm: 0 left, 1 right)
@@ -137,6 +139,7 @@ export class BodyFall {
     const J = rig.jointCount;
     this.J = J;
     this.hold = new Float32Array(J * 4);
+    this.startPose = new Float32Array(J * 4);
     this.cls = [FORWARD, BACKWARD, SIDE_LEFT, SIDE_RIGHT, COLLAPSE, SPIN].map((s) => buildTable(rig, s));
     this.rest = [REST_PRONE, REST_SUPINE, REST_SIDE_LEFT, REST_SIDE_RIGHT].map((s) => buildTable(rig, s));
     this.region = new Int8Array(J);
@@ -182,6 +185,7 @@ export class BodyFall {
     S[9] = ctx.rng.next() < 0.5 ? 1 : -1;
     this.w.fill(0);
     this.rOn.fill(0);
+    if (this.params.start === 'descend') measurePose(this.rig, ctx.sensors.states, this.startPose);
     this.dropK = 0;
     this.stallT = 0;
     this.stallAt = -1;
@@ -450,7 +454,21 @@ export class BodyFall {
       if (phase === PHASE_REST) {
         const o = 4 * j;
         out.pose[o] = this.hold[o]!; out.pose[o + 1] = this.hold[o + 1]!; out.pose[o + 2] = this.hold[o + 2]!; out.pose[o + 3] = this.hold[o + 3]!;
-      } else writeJointDofs(this.rig, out.pose, j, tmp, true);
+      } else {
+        writeJointDofs(this.rig, out.pose, j, tmp, true);
+        // descend: from the measured start pose (the balance's half squat) toward the table pose, at full pose weight (the
+        // stack's own rest pose below is standing: blending against it by weight lifted the body ~0.3 m at the hand-over)
+        if (p.start === 'descend' && ramp < 1) {
+          const o = 4 * j, SP = this.startPose;
+          const d = out.pose[o]! * SP[o]! + out.pose[o + 1]! * SP[o + 1]! + out.pose[o + 2]! * SP[o + 2]! + out.pose[o + 3]! * SP[o + 3]!;
+          const sg = d < 0 ? -1 : 1;
+          let x = sg * SP[o]! + (out.pose[o]! - sg * SP[o]!) * ramp, y = sg * SP[o + 1]! + (out.pose[o + 1]! - sg * SP[o + 1]!) * ramp;
+          let z = sg * SP[o + 2]! + (out.pose[o + 2]! - sg * SP[o + 2]!) * ramp, w4 = sg * SP[o + 3]! + (out.pose[o + 3]! - sg * SP[o + 3]!) * ramp;
+          const l = Math.sqrt(x * x + y * y + z * z + w4 * w4) || 1;
+          x /= l; y /= l; z /= l; w4 /= l;
+          out.pose[o] = x; out.pose[o + 1] = y; out.pose[o + 2] = z; out.pose[o + 3] = w4;
+        }
+      }
       const reg = this.region[j]!;
       const sd = this.side[j]!;
       const injured = (reg === R_ARM && ((sd === 0 && p.injuredArmL) || (sd === 1 && p.injuredArmR)))
@@ -485,7 +503,7 @@ export class BodyFall {
       out.tone[j] = injured ? passive : passive + c * str * (tone - passive);
       out.toneWeight[j] = 1;
       out.dampingRatio[j] = zeta;
-      out.poseWeight[j] = injured ? 0 : ramp * c;
+      out.poseWeight[j] = injured ? 0 : (p.start === 'descend' ? 1 : ramp) * c;
     }
     // reach to contact: the IK arm pose replaces the table arm pose (weight reach), faded out with the settle blend
     if (p.reach > 0 && phase < PHASE_REST) {
