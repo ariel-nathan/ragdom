@@ -956,7 +956,9 @@ export class InjuryDirector {
     if (wounded) {
       const k = o.woundedFatigue === 'scaled' ? Math.min(2, 0.5 + m.pain + 2 * m.bloodLoss) : 1;
       fat = Math.min(1, Math.round(100 * o.woundedStaggerFatigue * k) / 100);
-      hips = o.woundedHipsLow;
+      // sinking: the director lowers the hips on purpose (sink 1) and the descent follows at sinkReady; a hipsLow give-up
+      // there would turn the planned descent into a balanceLost fall (p4-walk-bleed-thigh seed 6 lost it one step early)
+      hips = m.stage >= STAGE_SINKING ? 0 : o.woundedHipsLow;
     }
     if (fat === this.fatigueCmd && hips === this.hipsLowCmd && bal.id === this.balGuardLayer) return;
     if (HAS_STAGGER_FATIGUE && HAS_HIPS_LOW) bal.setParams({ staggerFatigue: fat, hipsLow: hips } as never);
