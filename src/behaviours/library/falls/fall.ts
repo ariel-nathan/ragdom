@@ -122,6 +122,9 @@ export class BodyFall {
   private readonly S = new Float64Array(14);
   private readonly spL: number;
   private readonly spU: number;
+  /** spine4 variant only: the two extra trunk bodies (-1 on today's rig). */
+  private readonly spX: number;
+  private readonly spY: number;
   /** Measured pose captured at the REST hold (4 floats per joint). */
   private readonly hold: Float32Array;
   /** koRelease: 1 while knocked out (consciousness 0), and the pose held as the constant target from the knockout on. */
@@ -296,6 +299,8 @@ export class BodyFall {
     let m = 0; for (let i = 0; i < rig.partMass.length; i++) m += rig.partMass[i]!;
     this.massKg = m;
     this.spU = rig.partNames.indexOf('spine_upper');
+    this.spX = rig.partNames.indexOf('spine_lumbar');
+    this.spY = rig.partNames.indexOf('spine_thoracic');
     this.debug = { phase: PHASE_PROTECT, weights: this.w, dominant: 4, magnitude: 0, timeToImpact: Infinity, impactAt: Number.NaN, restClass: -1 };
   }
 
@@ -574,7 +579,7 @@ export class BodyFall {
       // the relax blend runs at 1/relaxTime once the trunk lies on the ground; while the body is still propped up (on hands,
       // knees, elbows) it runs at 1/lowerTime, so the arms let it down slowly instead of dropping the face onto the ground.
       // The neck's own blend (S[11]) waits for the trunk: the head stays held until the chest is down.
-      const trunkDown = s.partContact[this.spL] === 1 || s.partContact[this.spU] === 1;
+      const trunkDown = s.partContact[this.spL] === 1 || s.partContact[this.spU] === 1 || (this.spX >= 0 && s.partContact[this.spX] === 1) || (this.spY >= 0 && s.partContact[this.spY] === 1);
       // forearm lowering (staged descent, descendForearm): the settle blends progress only while the head sinks slower than
       // descendHeadSpeed (the head is lowered onto the arm by neck and shoulder, not released); 1 otherwise
       const hOk = this.dc > 0 && p.descendForearm > 0 ? Math.max(0.02, Math.min(1, (p.descendHeadSpeed + s.states[this.headPart * STRIDE + 8]!) / p.descendHeadSpeed)) : 1;

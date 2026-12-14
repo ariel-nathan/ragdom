@@ -19,6 +19,7 @@
 import { STATE_STRIDE, GRAVITY } from '../../../core/types.js';
 import type { RigInfo } from '../../../rig/types.js';
 import type { AssistBuffer } from '../../types.js';
+import { spineSplitOf } from '../../../rig/variants.js';
 
 const S = STATE_STRIDE;
 
@@ -137,6 +138,27 @@ export function createJointTorques(rig: RigInfo): JointTorques {
   const vec: [number, number, number] = [0, 0, 0];
   const arg = new Float64Array(6);
   const gScale = Float64Array.of(0.5);
+  // spine4 variant: the follower joint of each split spine pair (-1 elsewhere); null on today's rig
+  const split = spineSplitOf(rig.def);
+  let follower: Int32Array | null = null;
+  if (split) {
+    follower = new Int32Array(J).fill(-1);
+    for (const p of split.pairs) follower[rig.jointIndex(p.leader)] = rig.jointIndex(p.follower);
+  }
+  const gravityAtS = (kin: BodyKinematics, j: number): void => {
+    const c = rig.jointChild[j]!;
+    const f = kin.subMass[c]! * GRAVITY * t.gravityScale;
+    const rx = kin.subCom[3 * c]! - kin.jointPos[3 * j]!, rz = kin.subCom[3 * c + 2]! - kin.jointPos[3 * j + 2]!;
+    joint[3 * j] = joint[3 * j]! - rz * f;
+    joint[3 * j + 2] = joint[3 * j + 2]! + rx * f;
+  };
+  const gravityAtA = (kin: BodyKinematics, j: number): void => {
+    const c = rig.jointChild[j]!;
+    const f = kin.subMass[c]! * GRAVITY * gScale[0]!;
+    const rx = kin.subCom[3 * c]! - kin.jointPos[3 * j]!, rz = kin.subCom[3 * c + 2]! - kin.jointPos[3 * j + 2]!;
+    joint[3 * j] = joint[3 * j]! - rz * f;
+    joint[3 * j + 2] = joint[3 * j + 2]! + rx * f;
+  };
   const t: JointTorques = {
     joint, part, lastClamp: 1, arg, gravityScale: 0.5, gScale,
     clear() { joint.fill(0); },
@@ -169,6 +191,8 @@ export function createJointTorques(rig: RigInfo): JointTorques {
       // r × (0, f, 0) = (−rz f, 0, rx f)
       joint[3 * j] = joint[3 * j]! - rz * f;
       joint[3 * j + 2] = joint[3 * j + 2]! + rx * f;
+      // a gravity term "at the lumbar / thoracic joint" also holds the follower joint of the split pair
+      if (follower !== null && follower[j]! >= 0) gravityAtS(kin, follower[j]!);
     },
     addGravityA(kin, j) {
       const c = rig.jointChild[j]!;
@@ -176,6 +200,7 @@ export function createJointTorques(rig: RigInfo): JointTorques {
       const rx = kin.subCom[3 * c]! - kin.jointPos[3 * j]!, rz = kin.subCom[3 * c + 2]! - kin.jointPos[3 * j + 2]!;
       joint[3 * j] = joint[3 * j]! - rz * f;
       joint[3 * j + 2] = joint[3 * j + 2]! + rx * f;
+      if (follower !== null && follower[j]! >= 0) gravityAtA(kin, follower[j]!);
     },
     emit(assists, limit) {
       part.fill(0);

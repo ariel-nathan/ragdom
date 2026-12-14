@@ -27,7 +27,7 @@ import type { Character, World } from '../../../src/world/types.js';
 import { armReach, BODY_SITES, PRIORITY, relax } from '../../../src/behaviours/index.js';
 import { bodyBalanceB } from '../../../src/behaviours/library/index.js';
 import { partPointToWorld, partRestDirToWorld, worldToPartRest } from '../../../src/behaviours/bodyFrame.js';
-import { projectToSurface, surfaceDistance } from '../../../src/behaviours/bodySurface.js';
+import { projectToSurface, siteFor, surfaceDistance } from '../../../src/behaviours/bodySurface.js';
 import { fingerPadOffset, handContactPoint, palmNormal } from '../../../src/behaviours/ik/arm.js';
 import { PELVIS_REST_Y, readStates } from './helpers.js';
 
@@ -304,7 +304,7 @@ export async function runReachTable(opts: {
 
   function measure(r: Run): { dist: number; palm: number; contact: boolean; handRest: [number, number, number] } {
     const ch = r.ch, rig = ch.rig, st = ch.sensors.states;
-    const site = BODY_SITES[r.site]!;
+    const site = siteFor(rig, r.site)!; // today's rig: BODY_SITES[r.site]; spine4 variant: the remapped site
     const part = rig.partIndex(site.part);
     projectToSurface(rig, part, site.offset, SP, SN);
     partPointToWorld(rig, st, part, SP, sw);

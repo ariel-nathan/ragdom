@@ -11,6 +11,9 @@
 import { STATE_STRIDE } from '../core/types.js';
 import type { RigInfo } from '../rig/types.js';
 import { conjInto, rotateInto } from './quat.js';
+import { spineSplitOf } from '../rig/variants.js';
+import { HUMANOID } from '../rig/humanoid.js';
+import { createRigInfo } from '../rig/rigInfo.js';
 
 const KIND_SPHERE = 0, KIND_CAPSULE = 1, KIND_BOX = 2, KIND_OTHER = 3;
 
@@ -205,3 +208,43 @@ function buildSites(): Record<string, BodySite> {
 export const BODY_SITES: Readonly<Record<string, BodySite>> = Object.freeze(buildSites());
 export const BODY_SITE_NAMES: readonly string[] = Object.freeze(Object.keys(BODY_SITES));
 
+const siteCache = new WeakMap<RigInfo, Map<string, BodySite | undefined>>();
+let refRig: RigInfo | undefined;
+
+/**
+ * The named site on this rig. Today's rig: BODY_SITES[name] itself. On a spine4-variant rig a site on one of today's
+ * trunk bodies (spine_lower / spine_upper) is moved to the half of that body holding the same rest surface point
+ * (today's box surface), with the offset pointing from the new body's centre at that point. Undefined for unknown names.
+ */
+export function siteFor(rig: RigInfo, name: string): BodySite | undefined {
+  const site = BODY_SITES[name];
+  const split = spineSplitOf(rig.def);
+  if (!site || !split) return site;
+  let m = siteCache.get(rig);
+  if (!m) { m = new Map(); siteCache.set(rig, m); }
+  if (m.has(name)) return m.get(name);
+  let out: BodySite = site;
+  const pair = split.pairs.find((p) => p.oldPart === site.part);
+  if (pair) {
+    refRig ??= createRigInfo(HUMANOID);
+    const op = refRig.partIndex(site.part);
+    const pt = new Float64Array(3), nrm = new Float64Array(3);
+    projectToSurface(refRig, op, site.offset, pt, nrm);
+    const wy = refRig.partRestPosition[3 * op + 1]! + pt[1]!;
+    let best = -1, bestD = Infinity;
+    for (const n of pair.parts) {
+      const i = rig.partIndex(n), s = rig.def.parts[i]!.shape;
+      const hy = s.kind === 'box' ? s.halfExtents[1] : 0.05;
+      const dy = Math.max(0, Math.abs(wy - rig.partRestPosition[3 * i + 1]!) - hy);
+      if (dy < bestD) { bestD = dy; best = i; }
+    }
+    const P = rig.partRestPosition, R = refRig.partRestPosition;
+    out = {
+      ...site,
+      part: rig.partNames[best]!,
+      offset: [R[3 * op]! + pt[0]! - P[3 * best]!, R[3 * op + 1]! + pt[1]! - P[3 * best + 1]!, R[3 * op + 2]! + pt[2]! - P[3 * best + 2]!],
+    };
+  }
+  m.set(name, out);
+  return out;
+}

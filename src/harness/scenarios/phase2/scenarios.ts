@@ -4,6 +4,7 @@
  * numbers in `targets.ts`. See `judge.ts` for the definitions of "recovered", "step" and "fell cleanly".
  */
 import { FIXED_DT } from '../../../core/types.js';
+import { applyTrunkImpulse } from '../../../rig/variants.js';
 import type { Vec3 } from '../../../core/types.js';
 import { balanceDef, currentBalanceImpl } from './balanceImpl.js';
 import type { Character, World } from '../../../world/types.js';
@@ -65,14 +66,14 @@ function pushAction(p: PushSpec): StepAction {
   const mag = Math.hypot(p.impulse[0], p.impulse[1], p.impulse[2]);
   if (!p.sustain) {
     return at(p.t, (ctx) => {
-      ctx.character.applyImpulse(p.part, p.impulse);
+      applyTrunkImpulse(ctx.character, p.part, p.impulse);
       ctx.mark('push', { part: p.part, magnitude: mag, x: p.impulse[0], z: p.impulse[2] });
     });
   }
   const t1 = p.t + p.sustain;
   const first = stepOfTime(p.t);
   return between(p.t, t1, (ctx) => {
-    ctx.character.applyImpulse(p.part, p.impulse);
+    applyTrunkImpulse(ctx.character, p.part, p.impulse);
     if (ctx.step === first) ctx.mark('push', { part: p.part, magnitude: mag * Math.round(p.sustain! / FIXED_DT), x: p.impulse[0], z: p.impulse[2], sustained: true });
   });
 }

@@ -37,6 +37,8 @@ const injEvents = (rec: Recording, type: string): RecordedEvent[] => rec.events.
 function expectedZone(part: string, from: string): string {
   if (part === 'spine_upper') return from === 'back' ? 'upperBack' : 'chest';
   if (part === 'spine_lower') return from === 'back' ? 'lowerBack' : 'abdomen';
+  if (part === 'spine_thoracic') return from === 'back' ? 'upperBack' : 'chest'; // spine4 variant bodies
+  if (part === 'spine_lumbar') return from === 'back' ? 'lowerBack' : 'abdomen';
   if (part.startsWith('thigh')) return 'thigh';
   if (part.startsWith('upperarm')) return 'upperArm';
   if (part.startsWith('hand')) return 'hand';

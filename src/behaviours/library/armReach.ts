@@ -118,7 +118,7 @@ import { writeJointDofs } from '../anatomy.js';
 import { HUMANOID } from '../../rig/humanoid.js';
 import type { RigInfo } from '../../rig/types.js';
 import { partPointToWorld, partRestDirToWorld, partRestRotationDelta, partRestToWorld, worldDirToPartRest, worldToPartRest } from '../bodyFrame.js';
-import { BODY_SITES, BODY_SITE_NAMES, projectToSurface, surfaceDistance } from '../bodySurface.js';
+import { BODY_SITE_NAMES, projectToSurface, siteFor, surfaceDistance } from '../bodySurface.js';
 import { armChain, createArmIKResult, fingerPadOffset, handContactPoint, solveArmIKInto, type ArmIKOptions } from '../ik/arm.js';
 import { ARM_DOFS, ArmSolver } from '../ik/armSolver.js';
 import { defineBehaviour } from '../params.js';
@@ -740,7 +740,7 @@ export const armReach = defineBehaviour({
         lastKey = key; SC[6] = -1; needPlan = true; legsPlanned = false; autoPrefer = -1; replans = 0; slips = 0; declined = false; SC[5] = 0;
         stackSet = false; stackBack = false; stackTop = -1; keepPlan[0] = 0; keepPlan[1] = 0; lay[0] = 0; lay[1] = 0; layT[0] = 0; layT[1] = 0; BO.fill(0);
       }
-      const site = params.target === 'part' && params.site !== '' ? BODY_SITES[params.site] : undefined;
+      const site = params.target === 'part' && params.site !== '' ? siteFor(rig, params.site) : undefined;
       if (params.target === 'part' && params.site !== '' && !site) throw new RangeError(`armReach: unknown site '${params.site}'`);
       const partName = site ? site.part : params.part;
       part = params.target === 'part' ? rig.partIndex(partName) : -1;

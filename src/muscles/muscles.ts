@@ -10,6 +10,7 @@ import { createGravityCompensation } from './gravityComp.js';
 import { createInertiaGains } from './inertiaGains.js';
 import { GRAVITY, STATE_STRIDE } from '../core/types.js';
 import { hypot3, hypot4 } from '../core/math.js';
+import { spineSplitOf } from '../rig/variants.js';
 
 /**
  * Create the muscle system of one character.
@@ -77,6 +78,15 @@ export function createMuscleSystem(
       backend.setFriction(bodies[p]!, fricBase[p]! * v * v);
     }
   }
+  // spine4 variant: leader/follower joint pairs (split targets, copied tone) and drive damping multipliers; null on today's rig
+  const split = spineSplitOf(rig.def);
+  const pairL = split ? Int32Array.from(split.pairs.map((p) => rig.jointIndex(p.leader))) : null;
+  const pairF = split ? Int32Array.from(split.pairs.map((p) => rig.jointIndex(p.follower))) : null;
+  let dampScale: Float64Array | null = null;
+  if (split) {
+    dampScale = new Float64Array(J).fill(1);
+    for (const [n, v] of Object.entries(split.dampingScale)) dampScale[rig.jointIndex(n)] = v;
+  }
   const jParent = new Int32Array(J);
   for (let j = 0; j < J; j++) {
     fric0[j] = passive * rig.jointMaxTorque[j]!;
@@ -122,6 +132,7 @@ export function createMuscleSystem(
     assistTorque: 0,
 
     apply(frame: ControlFrame, states?: Float32Array, contacts?: PartContacts, dt?: number): void {
+      if (pairL !== null) splitSpine(frame, pairL, pairF!);
       const pose = frame.pose;
       for (let j = 0; j < J; j++) {
         const k4 = j * 4;
@@ -167,6 +178,7 @@ export function createMuscleSystem(
           const zeta = Math.max(0, frame.dampingRatio[j]!);
           drives[k3] = kS;
           drives[k3 + 1] = 2 * zeta * Math.sqrt(kS * rig.jointChainInertia[j]!);
+          if (dampScale !== null) drives[k3 + 1] = drives[k3 + 1]! * dampScale[j]!;
           drives[k3 + 2] = rig.jointMaxTorque[j]! * Math.max(0, frame.torqueScale[j]!);
         }
       }
@@ -229,6 +241,43 @@ export function createMuscleSystem(
     },
   };
   return sys;
+}
+
+/**
+ * spine4 variant: behaviours drive today's two trunk joints (the leaders) and never name the followers. The stack's
+ * base writes every joint (rest pose, weight 1, tone 1), so the followers always arrive "written" with the base's
+ * identity. The total bend asked of the old joint is D_l * D_f (D_f is identity unless something wrote it); each of
+ * the two joints gets half of it, sqrt(D_l * D_f) (exact for these rest-aligned bodies), and the follower takes the
+ * leader's weights, tone, damping ratio and scales. Mutates the frame in place (it is the final blended frame,
+ * rebuilt every step). Allocation-free.
+ */
+function splitSpine(frame: ControlFrame, pairL: Int32Array, pairF: Int32Array): void {
+  const pose = frame.pose;
+  for (let i = 0; i < pairL.length; i++) {
+    const l = pairL[i]!, f = pairF[i]!;
+    if (l < 0 || f < 0) continue;
+    const a = 4 * l, b = 4 * f;
+    const ax = pose[a]!, ay = pose[a + 1]!, az = pose[a + 2]!, aw = pose[a + 3]!;
+    const bx = pose[b]!, by = pose[b + 1]!, bz = pose[b + 2]!, bw = pose[b + 3]!;
+    let x = aw * bx + ax * bw + ay * bz - az * by;
+    let y = aw * by - ax * bz + ay * bw + az * bx;
+    let z = aw * bz + ax * by - ay * bx + az * bw;
+    let w = aw * bw - ax * bx - ay * by - az * bz;
+    const n = hypot4(x, y, z, w);
+    if (n > 1e-9) { x /= n; y /= n; z /= n; w /= n; } else { x = 0; y = 0; z = 0; w = 1; }
+    if (w < 0) { x = -x; y = -y; z = -z; w = -w; }
+    // sqrt(q) = normalise(x, y, z, 1 + w)
+    const m = hypot4(x, y, z, 1 + w);
+    x /= m; y /= m; z /= m; w = (1 + w) / m;
+    pose[a] = x; pose[a + 1] = y; pose[a + 2] = z; pose[a + 3] = w;
+    pose[b] = x; pose[b + 1] = y; pose[b + 2] = z; pose[b + 3] = w;
+    frame.poseWeight[f] = frame.poseWeight[l]!;
+    frame.tone[f] = frame.tone[l]!;
+    frame.dampingRatio[f] = frame.dampingRatio[l]!;
+    frame.toneWeight[f] = frame.toneWeight[l]!;
+    frame.toneScale[f] = frame.toneScale[l]!;
+    frame.torqueScale[f] = frame.torqueScale[l]!;
+  }
 }
 
 /**

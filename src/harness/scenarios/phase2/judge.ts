@@ -13,6 +13,7 @@
  * disturbance time, s; 0 when there is none), plus descriptive keys (`p2kind`, `dir`, `J`, `part`...).
  */
 import { POSE_STRIDE } from '../../../core/types.js';
+import { defaultHumanoid } from '../../../rig/variants.js';
 import { bodyIndex, barePartName, durationOf } from '../../metrics.js';
 import type { Recording } from '../../types.js';
 import { CLEAN_FALL, EVENT_MATCH, KNOCK_WINDOW, LOAD, MOTION, RECOVERY_COM_SPEED, RECOVERY_HOLD, RETARGET, SANITY, SOLE_CONTACT_TOL, SPAWN_SETTLE, SPAWN_SETTLED_COM_SPEED, STEP_CLASS } from './targets.js';
@@ -413,14 +414,11 @@ function soleTravel(rec: Recording, fi: number, i: number, c0: number[] | null, 
   return best;
 }
 
-/** Parent of each humanoid part (the rig's joint tree; the _l/_r suffix is kept). */
-const PART_PARENT: Readonly<Record<string, string | null>> = {
-  pelvis: null, spine_lower: 'pelvis', spine_upper: 'spine_lower', neck: 'spine_upper', head: 'neck',
-  ...Object.fromEntries(['l', 'r'].flatMap((s) => [
-    [`clavicle_${s}`, 'spine_upper'], [`upperarm_${s}`, `clavicle_${s}`], [`forearm_${s}`, `upperarm_${s}`], [`hand_${s}`, `forearm_${s}`],
-    [`thigh_${s}`, 'pelvis'], [`shin_${s}`, `thigh_${s}`], [`foot_${s}`, `shin_${s}`],
-  ])),
-};
+/**
+ * Parent of each humanoid part (the rig's joint tree; the _l/_r suffix is kept), from the rig the world spawns by
+ * default (today's humanoid: the same 19 entries as the former literal table; the spine4 variant adds its column).
+ */
+const PART_PARENT: Readonly<Record<string, string | null>> = Object.fromEntries(defaultHumanoid().parts.map((p) => [p.name, p.parent]));
 
 /** Index of character 0's body with that bare part name, or -1. */
 function findPart(rec: Recording, part: string): number {

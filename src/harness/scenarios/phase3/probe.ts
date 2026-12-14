@@ -20,7 +20,7 @@ import type { ScenarioContext } from '../../types.js';
 const STRIDE = 13;
 const DEG = 180 / Math.PI;
 
-interface Idx { head: number; spL: number; spU: number; pel: number; hands: number[]; knees: number[]; uaL: number; faL: number; uaR: number; faR: number }
+interface Idx { head: number; spL: number; spU: number; spX: number; spY: number; pel: number; hands: number[]; knees: number[]; uaL: number; faL: number; uaR: number; faR: number }
 const cache = new WeakMap<object, Idx>();
 
 function indices(ctx: ScenarioContext): Idx {
@@ -29,7 +29,7 @@ function indices(ctx: ScenarioContext): Idx {
   if (!v) {
     const p = (n: string): number => rig.partNames.indexOf(n);
     v = {
-      head: rig.head, spL: p('spine_lower'), spU: p('spine_upper'), pel: rig.pelvis,
+      head: rig.head, spL: p('spine_lower'), spU: p('spine_upper'), spX: p('spine_lumbar'), spY: p('spine_thoracic'), pel: rig.pelvis,
       hands: [p('hand_l'), p('hand_r'), p('forearm_l'), p('forearm_r')].filter((i) => i >= 0),
       knees: [p('shin_l'), p('shin_r'), p('thigh_l'), p('thigh_r')].filter((i) => i >= 0),
       uaL: p('upperarm_l'), faL: p('forearm_l'), uaR: p('upperarm_r'), faR: p('forearm_r'),
@@ -58,8 +58,15 @@ export function phase3Probe(ctx: ScenarioContext): void {
   ctx.track('headSpeed', Math.hypot(st[h + 7]!, st[h + 8]!, st[h + 9]!));
   ctx.track('headImpact', s.partImpactSpeed[I.head]!);
   ctx.track('headForce', s.partContact[I.head] === 1 ? Math.max(F(I.head), 1e-3) : 0);
-  ctx.track('trunkForce', Math.max(s.partContact[I.spL] === 1 ? Math.max(F(I.spL), 1e-3) : 0, s.partContact[I.spU] === 1 ? Math.max(F(I.spU), 1e-3) : 0));
-  ctx.track('trunkImpact', Math.max(s.partImpactSpeed[I.spL]!, s.partImpactSpeed[I.spU]!));
+  if (I.spX < 0) {
+    ctx.track('trunkForce', Math.max(s.partContact[I.spL] === 1 ? Math.max(F(I.spL), 1e-3) : 0, s.partContact[I.spU] === 1 ? Math.max(F(I.spU), 1e-3) : 0));
+    ctx.track('trunkImpact', Math.max(s.partImpactSpeed[I.spL]!, s.partImpactSpeed[I.spU]!));
+  } else {
+    // spine4 variant: the four trunk bodies
+    const tf = (i: number): number => (s.partContact[i] === 1 ? Math.max(F(i), 1e-3) : 0);
+    ctx.track('trunkForce', Math.max(tf(I.spL), tf(I.spU), tf(I.spX), tf(I.spY)));
+    ctx.track('trunkImpact', Math.max(s.partImpactSpeed[I.spL]!, s.partImpactSpeed[I.spU]!, s.partImpactSpeed[I.spX]!, s.partImpactSpeed[I.spY]!));
+  }
   const hL = Math.max(F(I.hands[0]!), F(I.hands[2]!)), hR = Math.max(F(I.hands[1]!), F(I.hands[3]!));
   let knee = 0;
   for (const i of I.knees) knee = Math.max(knee, F(i));

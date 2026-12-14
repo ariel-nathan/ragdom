@@ -7,6 +7,7 @@
  */
 import { FIXED_DT, STATE_STRIDE } from '../../../core/types.js';
 import type { Vec3 } from '../../../core/types.js';
+import { spineSplitOf } from '../../../rig/variants.js';
 import { partPointToWorld, worldDirToPartRest } from '../../../behaviours/bodyFrame.js';
 import { projectToSurface } from '../../../behaviours/bodySurface.js';
 import { handContactPoint } from '../../../behaviours/ik/arm.js';
@@ -101,11 +102,18 @@ export function jointRotVec(rig: RigInfo, st: ArrayLike<number>, j: number, out:
 
 const DEG = 180 / Math.PI;
 const RV = new Float64Array(3);
+const RV2 = new Float64Array(3);
+/** spine4 variant: add the follower joint's rotation vector to RV, so a track still measures today's joint (the pair). No-op on today's rig. */
+function addFollower(rig: RigInfo, st: ArrayLike<number>, name: string): void {
+  if (!spineSplitOf(rig.def)) return;
+  jointRotVec(rig, st, rig.jointIndex(name), RV2);
+  RV[0] = RV[0]! + RV2[0]!; RV[1] = RV[1]! + RV2[1]!; RV[2] = RV[2]! + RV2[2]!;
+}
 function trackJoints(ctx: ScenarioContext): void {
   const c = ctx.character, rig = c.rig, st = c.sensors.states;
   const j = (n: string): number => rig.jointIndex(n);
-  jointRotVec(rig, st, j('lumbar'), RV); ctx.track('lumF', RV[0]! * DEG); ctx.track('lumL', -RV[2]! * DEG); ctx.track('lumR', RV[1]! * DEG);
-  jointRotVec(rig, st, j('thoracic'), RV); ctx.track('thoF', RV[0]! * DEG); ctx.track('thoL', -RV[2]! * DEG); ctx.track('thoR', RV[1]! * DEG);
+  jointRotVec(rig, st, j('lumbar'), RV); addFollower(rig, st, 'lumbar_upper'); ctx.track('lumF', RV[0]! * DEG); ctx.track('lumL', -RV[2]! * DEG); ctx.track('lumR', RV[1]! * DEG);
+  jointRotVec(rig, st, j('thoracic'), RV); addFollower(rig, st, 'thoracic_upper'); ctx.track('thoF', RV[0]! * DEG); ctx.track('thoL', -RV[2]! * DEG); ctx.track('thoR', RV[1]! * DEG);
   jointRotVec(rig, st, j('neck'), RV); ctx.track('neckF', RV[0]! * DEG); ctx.track('neckL', -RV[2]! * DEG);
   jointRotVec(rig, st, j('knee_l'), RV); ctx.track('kneeL', RV[0]! * DEG);
   jointRotVec(rig, st, j('knee_r'), RV); ctx.track('kneeR', RV[0]! * DEG);

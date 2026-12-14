@@ -10,6 +10,7 @@
  * step after the one whose update emitted `balanceLost` (one frame, 17 ms, after the event).
  */
 import { FIXED_DT, type Vec3 } from '../../../core/types.js';
+import { applyTrunkImpulse } from '../../../rig/variants.js';
 import { bodyBalanceB } from '../../../behaviours/library/balance2/index.js';
 import { limp } from '../../../behaviours/library/limp.js';
 import { startFall, type FallParams } from '../../../behaviours/library/falls/index.js';
@@ -255,7 +256,7 @@ function make(spec: Spec, mode: FallMode): AfterStepScenario {
     ctx.mark('knockout', { at: String(ko.at), delay: ko.delay ?? 0 });
   };
   const pushes = spec.pushes.map((p) => at(PUSH_TIME, (ctx) => {
-    ctx.character.applyImpulse(p.part, p.impulse);
+    applyTrunkImpulse(ctx.character, p.part, p.impulse);
     ctx.mark('push', { part: p.part, magnitude: Math.hypot(...p.impulse), x: p.impulse[0], y: p.impulse[1], z: p.impulse[2] });
   }));
   return {

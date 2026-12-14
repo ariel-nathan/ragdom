@@ -12,6 +12,7 @@
  */
 import { FIXED_DT } from '../../core/types.js';
 import type { Vec3 } from '../../core/types.js';
+import { applyTrunkImpulse } from '../../rig/variants.js';
 import type { BodyId } from '../../backend/types.js';
 import { relax } from '../../behaviours/index.js';
 import type { BehaviourDef } from '../../behaviours/types.js';
@@ -81,7 +82,7 @@ export function between(t0: number, t1: number, fn: StepAction): StepAction {
  */
 export function pushAt(time: number, part: number | string, impulse: Vec3, worldPoint?: Vec3): StepAction {
   return at(time, (ctx) => {
-    ctx.character.applyImpulse(part, impulse, worldPoint);
+    if (worldPoint === undefined) applyTrunkImpulse(ctx.character, part, impulse); else ctx.character.applyImpulse(part, impulse, worldPoint);
     ctx.mark('push', {
       part: String(part),
       magnitude: Math.hypot(impulse[0], impulse[1], impulse[2]),
