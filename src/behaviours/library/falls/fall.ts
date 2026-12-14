@@ -35,7 +35,7 @@
  * has finished: a trigger for a get-up).
  */
 import type { RigInfo } from '../../../rig/types.js';
-import { spineSplitOf } from '../../../rig/variants.js';
+import { chestPointInto, spineSplitOf } from '../../../rig/variants.js';
 import { jointDofs, writeJointDofs } from '../../anatomy.js';
 import type { BehaviourContext, BehaviourStatus } from '../../types.js';
 import { BACKWARD, COLLAPSE, DESCEND_CROUCH, DESCEND_LIE, DESCEND_QUAD, DESCEND_REACH, DESCEND_SIT, DESCEND_SIT_SIDE_LEFT, DESCEND_SIT_SIDE_RIGHT, DESCEND_FOREARM_SIDE_LEFT, DESCEND_FOREARM_SIDE_RIGHT, DESCEND_FOREARM_LIE_LEFT, DESCEND_FOREARM_LIE_RIGHT, FORWARD, REST_PRONE, REST_SIDE_LEFT, REST_SIDE_RIGHT, REST_SUPINE, SIDE_LEFT, SIDE_RIGHT, SPIN, type FallPoseSpec } from './poses.js';
@@ -160,6 +160,8 @@ export class BodyFall {
   private readonly startPose: Float32Array;
   private readonly feet: Int32Array;
   private readonly chest: number;
+  /** Today's chest point (position 0-2, velocity 3-5; rig/variants chestPointInto), refreshed where it is read. */
+  private readonly cp = new Float64Array(6);
   // ---- reach to contact (per arm: 0 left, 1 right)
   private readonly solvers: ArmSolver[];
   private readonly rq: Float64Array[];
@@ -348,9 +350,10 @@ export class BodyFall {
   private classify(ctx: BehaviourContext): void {
     const s = ctx.sensors;
     const st = s.states;
-    const fl = this.feet[0]! * STRIDE, fr = this.feet[1]! * STRIDE, c = this.chest * STRIDE;
-    const px = st[c]! - 0.5 * (st[fl]! + st[fr]!), pz = st[c + 2]! - 0.5 * (st[fl + 2]! + st[fr + 2]!);
-    const vx = st[c + 7]! - 0.5 * (st[fl + 7]! + st[fr + 7]!), vz = st[c + 9]! - 0.5 * (st[fl + 9]! + st[fr + 9]!);
+    const fl = this.feet[0]! * STRIDE, fr = this.feet[1]! * STRIDE, cp = this.cp;
+    chestPointInto(this.rig, st, cp, 0);
+    const px = cp[0]! - 0.5 * (st[fl]! + st[fr]!), pz = cp[2]! - 0.5 * (st[fl + 2]! + st[fr + 2]!);
+    const vx = cp[3]! - 0.5 * (st[fl + 7]! + st[fr + 7]!), vz = cp[5]! - 0.5 * (st[fl + 9]! + st[fr + 9]!);
     const dx = px + vx / OMEGA, dz = pz + vz / OMEGA;
     // heading: the sensor's facing while the trunk is within ~30 deg of upright, then held. The facing of a trunk tipped past
     // horizontal flips (its forward axis points back), which would turn a backward fall into a "forward" one mid-air.
@@ -395,7 +398,9 @@ export class BodyFall {
     const tti = tti0 - tti0 === 0 ? Math.min(0.5, Math.max(0, tti0)) : 0.3;
     const dx = this.dirX, dz = this.dirZ;
     const lx = dz, lz = -dx; // left of the fall direction
-    const cx = st[c]! + st[c + 7]! * tti + dx * p.reachLead, cz = st[c + 2]! + st[c + 9]! * tti + dz * p.reachLead;
+    const cp = this.cp;
+    chestPointInto(this.rig, st, cp, 0);
+    const cx = cp[0]! + cp[3]! * tti + dx * p.reachLead, cz = cp[2]! + cp[5]! * tti + dz * p.reachLead;
     // a backward fall: the hands go behind; "left" of the fall direction is then the character's right
     const back = this.w[1]! > 0.5 ? -1 : 1;
     const feetY = this.groundY0;
@@ -549,7 +554,8 @@ export class BodyFall {
     // firm legs and trunk so the body tips over onto its side instead of balancing on the head
     if (phase !== PHASE_PROTECT && phase !== PHASE_REST && p.stallHeadN > 0 && this.stallAt < 0) {
       const hf = s.partForce ? s.partForce[this.headPart]! : 0;
-      const inverted = s.states[this.pelvisPart * STRIDE + 1]! > s.states[this.chest * STRIDE + 1]! + 0.05;
+      chestPointInto(this.rig, s.states, this.cp, 0);
+      const inverted = s.states[this.pelvisPart * STRIDE + 1]! > this.cp[1]! + 0.05;
       this.stallT = hf > p.stallHeadN && inverted ? this.stallT + dt : 0;
       if (this.stallT >= p.stallTime) {
         this.stallAt = t;
@@ -911,7 +917,8 @@ export class BodyFall {
    * that carries load keeps its target (a loaded hand is not dragged). */
   private setHandTargets(ctx: BehaviourContext): void {
     const s = ctx.sensors, S = this.S, fx = S[12]!, fz = S[13]!, lx = fz, lz = -fx;
-    const st = s.states, c = this.chest * STRIDE, f = s.partForce;
+    const st = s.states, c = this.chest * STRIDE, f = s.partForce, cp = this.cp;
+    chestPointInto(this.rig, st, cp, 0);
     for (let a = 0; a < 2; a++) {
       if (f && f[this.hands[a]!]! >= 0.5 * this.params.descendLoadN) continue;
       const sg = a === 0 ? 1 : -1;
@@ -925,8 +932,8 @@ export class BodyFall {
         this.dcTarget[3 * a] = x; this.dcTarget[3 * a + 1] = y; this.dcTarget[3 * a + 2] = z;
         continue;
       }
-      const x = sit ? st[pc]! - fx * this.params.descendSitHandBack + sg * lx * 0.22 : st[c]! + fx * this.params.descendHandLead + sg * lx * 0.17;
-      const z = sit ? st[pc + 2]! - fz * this.params.descendSitHandBack + sg * lz * 0.22 : st[c + 2]! + fz * this.params.descendHandLead + sg * lz * 0.17;
+      const x = sit ? st[pc]! - fx * this.params.descendSitHandBack + sg * lx * 0.22 : cp[0]! + fx * this.params.descendHandLead + sg * lx * 0.17;
+      const z = sit ? st[pc + 2]! - fz * this.params.descendSitHandBack + sg * lz * 0.22 : cp[2]! + fz * this.params.descendHandLead + sg * lz * 0.17;
       this.rayO[0] = x; this.rayO[1] = st[c + 1]! + 0.3; this.rayO[2] = z;
       const y = ctx.world.raycast(this.rayO, this.rayD, 4, this.hit) ? this.hit.point[1] : this.groundY0;
       this.dcTarget[3 * a] = x; this.dcTarget[3 * a + 1] = y; this.dcTarget[3 * a + 2] = z;

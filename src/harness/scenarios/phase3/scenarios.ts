@@ -131,6 +131,13 @@ const DESCENT_DURATION = 14;
 
 /** Time (s) of the wounded-leg shot (both feet in stance, quiet standing). */
 export const WOUND_TIME = 1;
+
+/** Scale of every scripted push impulse (harness noise probe, e.g. 0.99 / 1.01; default 1 = the suite as specified). Process-wide. */
+const pushScale = { value: 1 };
+export function setPhase3PushScale(s: number): void {
+  if (!(s > 0) || !Number.isFinite(s)) throw new Error(`phase 3 push scale must be > 0, got ${s}`);
+  pushScale.value = s;
+}
 const directors = new WeakMap<World, InjuryDirector>();
 const WV = new Float64Array(3), WQ = new Float64Array(4);
 
@@ -270,7 +277,8 @@ function make(spec: Spec, mode: FallMode): AfterStepScenario {
     ctx.mark('knockout', { at: String(ko.at), delay: ko.delay ?? 0 });
   };
   const pushes = spec.pushes.map((p) => at(PUSH_TIME, (ctx) => {
-    applyTrunkImpulse(ctx.character, p.part, p.impulse);
+    const s = pushScale.value;
+    applyTrunkImpulse(ctx.character, p.part, s === 1 ? p.impulse : [p.impulse[0] * s, p.impulse[1] * s, p.impulse[2] * s]);
     ctx.mark('push', { part: p.part, magnitude: Math.hypot(...p.impulse), x: p.impulse[0], y: p.impulse[1], z: p.impulse[2] });
   }));
   return {

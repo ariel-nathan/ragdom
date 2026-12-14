@@ -313,7 +313,7 @@ function segmentBlocked(ax: number, ay: number, az: number, bx: number, by: numb
 
 /**
  * Trunk assistance target for hand h (the closure 'trunkTarget' in armReach): the rotation (about the lowest pivot
- * pj, in its parent's rest axes) that brings the rest shoulder sj within 85 % of the arm's length of the contact
+ * pj, in its parent's rest axes; `pv` the pivot points, rest space) that brings the rest shoulder sj within 85 % of the arm's length of the contact
  * centre CW (95 % on the feet, loaded), forward flexion first for targets below the pelvis. Writes the target
  * rotation vector into TR[2], TR[5], TR[8]. At module level, not a per-instance closure: a reach started after an
  * earlier one ran its copy of a closure unoptimized (the first instance's compiled code is tied to its context),
@@ -322,14 +322,15 @@ function segmentBlocked(ax: number, ay: number, az: number, bx: number, by: numb
 function trunkTargetInto(
   rig: RigInfo, states: Float32Array | Float64Array, cache: RigCache, params: { readonly trunk: number }, TR: Float64Array, W: Float64Array,
   W_30_33: Float64Array, CW: Float64Array, armLen: readonly number[], h: number, pivots: number, pivotParent: number, pj: number, sj: number, loaded: boolean,
+  pv: Float64Array, gain2: number,
 ): void {
   TR[2] = 0; TR[5] = 0; TR[8] = 0;
   if (pivots === 0 || params.trunk <= 0 || pivotParent < 0) return;
   const an = cache.anchor;
   // contact centre in the pivot parent's rest space
   worldToPartRest(rig, states, pivotParent, CW, W_30_33);
-  const ax = an[3 * sj]! - an[3 * pj]!, ay = an[3 * sj + 1]! - an[3 * pj + 1]!, az = an[3 * sj + 2]! - an[3 * pj + 2]!;
-  const bx = W[30]! - an[3 * pj]!, by = W[31]! - an[3 * pj + 1]!, bz = W[32]! - an[3 * pj + 2]!;
+  const ax = an[3 * sj]! - pv[3 * pj]!, ay = an[3 * sj + 1]! - pv[3 * pj + 1]!, az = an[3 * sj + 2]! - pv[3 * pj + 2]!;
+  const bx = W[30]! - pv[3 * pj]!, by = W[31]! - pv[3 * pj + 1]!, bz = W[32]! - pv[3 * pj + 2]!;
   const a = Math.sqrt(ax * ax + ay * ay + az * az), b = Math.sqrt(bx * bx + by * by + bz * bz);
   if (a < 1e-6 || b < 1e-6) return;
   // on the feet the arm extends further before the trunk leans (a forward lean moves the
@@ -338,7 +339,7 @@ function trunkTargetInto(
   const d0 = Math.sqrt((ax - bx) ** 2 + (ay - by) ** 2 + (az - bz) ** 2);
   if (d0 <= D) return;
   // the upper pivot turns the shoulder on a shorter radius: a little extra angle
-  const gain = (pivots === 2 ? 1.15 : 1) * params.trunk;
+  const gain = (pivots === 2 ? gain2 : 1) * params.trunk;
   let fl = 0, ax2 = ax, ay2 = ay, az2 = az;
   if (pivots === 2 && by < 0) {
     // a target below the pelvis: bend forward first (the spine's large range; a person
@@ -500,6 +501,25 @@ export const armReach = defineBehaviour({
     const JOINTS = Int32Array.of(cl.clavicle, cl.shoulder, cl.elbow, cl.wrist, cr.clavicle, cr.shoulder, cr.elbow, cr.wrist);
     const lumbarChild = UJ.lumbar >= 0 ? rig.jointChild[UJ.lumbar]! : -1;
     const thoracicChild = UJ.thoracic >= 0 ? rig.jointChild[UJ.thoracic]! : -1;
+    // trunk pivots (rest space): each spine joint's anchor. On a split spine (rig/variants.ts) the pair under a leader bends
+    // as two equal halves, which turns the bodies above like a single joint at the MIDPOINT of the two anchors (exact to
+    // first order in the angle), not at the leader's anchor: the pivot is moved there, or the shoulder travels ~27 % (thoracic
+    // only) less than planned and the reach falls short. With both pivots the bend about the lumbar point is shared with
+    // the thoracic one; gain2 (1.15 on today's rig) keeps the shoulder travel per planned radian of today's two joints.
+    const pivotAt = Float64Array.from(cache.anchor);
+    let gain2 = 1.15;
+    {
+      const mid = (j: number): void => {
+        const f = j >= 0 ? cache.splitFollower[j]! : -1;
+        if (f >= 0) for (let i = 0; i < 3; i++) pivotAt[3 * j + i] = 0.5 * (cache.anchor[3 * j + i]! + cache.anchor[3 * f + i]!);
+      };
+      mid(UJ.lumbar); mid(UJ.thoracic);
+      if (UJ.lumbar >= 0 && UJ.thoracic >= 0 && (pivotAt[3 * UJ.lumbar + 1] !== cache.anchor[3 * UJ.lumbar + 1] || pivotAt[3 * UJ.thoracic + 1] !== cache.anchor[3 * UJ.thoracic + 1])) {
+        const ys = cache.anchor[3 * cl.shoulder + 1]!;
+        const lever = (a: Float64Array): number => (0.55 * (ys - a[3 * UJ.lumbar + 1]!) + 0.45 * (ys - a[3 * UJ.thoracic + 1]!)) / (ys - a[3 * UJ.lumbar + 1]!);
+        gain2 = 1.15 * lever(cache.anchor) / lever(pivotAt);
+      }
+    }
     const hipJ = [rig.jointIndex('hip_l'), rig.jointIndex('hip_r')];
     const kneeJ = [rig.jointIndex('knee_l'), rig.jointIndex('knee_r')];
     const ankleJ = [rig.jointIndex('ankle_l'), rig.jointIndex('ankle_r')];
@@ -763,7 +783,7 @@ export const armReach = defineBehaviour({
       ikOpts.clavicle = params.clavicle;
       // spine joints between the chest and the target (trunk assistance)
       if (part >= 0 && thoracicChild >= 0 && inSubtree(part, thoracicChild)) { pivots = 0; pivotParent = -1; }
-      else if (part >= 0 && lumbarChild >= 0 && inSubtree(part, lumbarChild)) { pivots = UJ.thoracic >= 0 ? 1 : 0; pivotParent = lumbarChild; }
+      else if (part >= 0 && lumbarChild >= 0 && inSubtree(part, lumbarChild)) { pivots = UJ.thoracic >= 0 ? 1 : 0; pivotParent = UJ.thoracic >= 0 ? rig.partParent[thoracicChild]! : lumbarChild; }
       else { pivots = UJ.lumbar >= 0 && UJ.thoracic >= 0 ? 2 : 0; pivotParent = UJ.lumbar >= 0 ? rig.partParent[lumbarChild]! : -1; }
       fingerContact = part >= 0 && (params.contact === 'fingers' || (params.contact === 'site' && site?.contact === 'fingers'));
       targetLeg = -1; kneeBelow = false; footTarget = false;
@@ -1121,7 +1141,7 @@ export const armReach = defineBehaviour({
       TR[2] = 0; TR[5] = 0; TR[8] = 0;
       if (pivots === 0 || params.trunk <= 0 || pivotParent < 0) return;
       trunkTargetInto(rig, ctx.sensors.states, cache, params, TR, W, W_30_33, CW, armLen, h, pivots, pivotParent,
-        pivots === 2 ? UJ.lumbar : UJ.thoracic, JOINTS[4 * h + 1]!, legLoaded(ctx, 0) || legLoaded(ctx, 1));
+        pivots === 2 ? UJ.lumbar : UJ.thoracic, JOINTS[4 * h + 1]!, legLoaded(ctx, 0) || legLoaded(ctx, 1), pivotAt, gain2);
     };
 
     /** Apply rotation vector (TR values) × share on spine joint j, additive on below, clamped. */

@@ -20,6 +20,8 @@ export interface PoolOptions {
   readonly onResult?: (report: RunReport, done: number, total: number) => void;
   /** Worker module (default ./scenario-worker.ts); it must speak the same TaskMessage / RunReport protocol. */
   readonly workerFile?: URL;
+  /** Passed to every worker as worker_threads `workerData` (worker-specific options, e.g. the phase 3 push scale). */
+  readonly workerData?: unknown;
 }
 
 export function defaultJobs(): number {
@@ -50,7 +52,7 @@ export async function runPool(tasks: readonly PoolTask[], options: PoolOptions):
       w.postMessage({ id, scenario: t.scenario, seed: t.seed, save: options.save, outDir: options.outDir, diagEvery: options.diagEvery } satisfies TaskMessage);
     };
     for (let i = 0; i < n; i++) {
-      const w: Worker & { busy?: boolean } = new Worker(workerFile);
+      const w: Worker & { busy?: boolean } = new Worker(workerFile, options.workerData === undefined ? undefined : { workerData: options.workerData });
       workers.push(w);
       w.on('message', (m: 'ready' | RunReport) => {
         if (m === 'ready') {

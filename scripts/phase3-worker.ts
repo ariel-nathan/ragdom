@@ -4,12 +4,14 @@
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parentPort } from 'node:worker_threads';
+import { parentPort, workerData } from 'node:worker_threads';
 import { encodeRecording, runScenario } from '../src/harness/index.js';
-import { analyseFall, phase3HeightAt, PHASE3_SCENARIOS } from '../src/harness/scenarios/phase3/index.js';
+import { analyseFall, phase3HeightAt, PHASE3_SCENARIOS, setPhase3PushScale } from '../src/harness/scenarios/phase3/index.js';
 import { createWorld } from '../src/world/index.js';
 import type { RunReport, TaskMessage } from './scenario-worker.js';
 
+const ps = (workerData as { pushScale?: number } | undefined)?.pushScale;
+if (ps !== undefined) setPhase3PushScale(ps);
 const byName = new Map(PHASE3_SCENARIOS.map((s) => [s.name, s]));
 const safe = (s: string): string => s.replace(/[^A-Za-z0-9._-]+/g, '_');
 
