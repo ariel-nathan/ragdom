@@ -164,6 +164,26 @@ export const BALANCE_B_PARAMS = {
     default: 0, min: -180, max: 180, unit: 'deg',
     doc: 'Facing used while headingLive is on (same convention as the sensor heading: 0 = +z, positive toward +x).',
   },
+  splitFoot: {
+    default: 0, min: 0, max: 2,
+    doc: 'Commanded step into a split stance (0 = none, 1 = left foot, 2 = right foot): when set (or when any split value changes while set) and the body is standing, that foot steps by splitForward / splitLateral from where it is, in the heading frame, lands on its toes (splitToes) and the split is held: no closing step, the balance holds the body between the feet. Set 0 to release (the heel comes down and the stance is recentred). A recovery step forced by a disturbance drops the split until the host sets it again.',
+  },
+  splitForward: {
+    default: 0, min: -0.8, max: 0.8, unit: 'm',
+    doc: 'splitFoot: forward (+) / backward (-) offset of the commanded step from where the foot is, along the heading.',
+  },
+  splitLateral: {
+    default: 0, min: -0.3, max: 0.3, unit: 'm',
+    doc: 'splitFoot: sideways offset of the commanded step, outward (+, away from the other foot) or inward (-).',
+  },
+  splitToes: {
+    default: 0.5, min: 0, max: 0.9, unit: 'rad',
+    doc: 'splitFoot: heel-up pitch of the stepping foot about its toe edge at touchdown and while the split is held (0 = flat). The foot then stands on its toe strip.',
+  },
+  splitDuration: {
+    default: 0.5, min: 0.25, max: 1.5, unit: 's',
+    doc: 'splitFoot: duration of the commanded step.',
+  },
   recentre: {
     default: true,
     doc: 'After a recovery, take a small closing step to restore a normal stance.',
