@@ -17,6 +17,9 @@
  *  - `out.pelvisRotation`: pelvis orientation relative to the heading frame (xyzw; identity = upright, facing +Z).
  *  - `out.contact`: 1 when the clip has that foot (left, right) down; the tracker's stance logic follows it.
  *  - `out.phase`: stride phase 0..1 (0 = left touchdown), informative.
+ *  - `out.pelvisPosition` (optional, read by the animated mode only, see animated/animatedLocomotion.ts): the clip's pelvis
+ *    centre of mass in the heading frame (x left, z forward relative to the root, y = height above the ground under the
+ *    root). NaN y = not given: the animated mode then puts the lower stance foot of the clip on the ground.
  * Optional steering (`setCommand`): the tracker passes the commanded speed and turn rate (a clip blend uses them as
  * its blend parameters; a fixed clip ignores them). `reset(phase, speed)`: start at that stride phase and speed.
  */
@@ -33,6 +36,8 @@ export interface GaitSample {
   /** Left, right: 1 = foot down in the clip. */
   readonly contact: Float64Array;
   phase: number;
+  /** Optional: pelvis COM position (m, heading frame; y = height above the ground). NaN = not given. */
+  readonly pelvisPosition?: Float64Array;
 }
 
 export interface GaitPoseSource {
@@ -49,6 +54,7 @@ export function createGaitSample(rig: RigInfo): GaitSample {
   const s: GaitSample = {
     pose, weight: new Float32Array(J), rootVelocity: new Float64Array(3), yawRate: 0.5,
     pelvisRotation: Float64Array.of(0, 0, 0, 1), contact: Float64Array.of(1, 1), phase: 0.5,
+    pelvisPosition: Float64Array.of(Number.NaN, Number.NaN, Number.NaN),
   };
   s.yawRate = 0; s.phase = 0;
   return s;
