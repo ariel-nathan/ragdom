@@ -270,6 +270,18 @@ Limp: director options `legFavour` (true), `favourMax` 0.6, `favourGain` 1.5 →
 at 0.5 / s, so it comes in over ~1 s). Condition (`conditionParams`, layer `injuryCondition`):
 `buckleTau` 0.3 s, `buckleDepth` 0.95, `trunkTau` 0.15 s, `neckTau` 0.4 s.
 
+Balance give-ups for a wounded character (bodyBalanceB, director option `woundedBalance` true): while any wound is
+open the director sets `staggerFatigue` (`woundedStaggerFatigue` 0.15: leg strength lost per recovery step, so a long
+stagger ends: it steadies or the legs give) and `hipsLow` (`woundedHipsLow` 0.8: once the knees buckle and the pelvis
+drops below 0.8 of its standing height it stops stepping on from a squat: balanceLost reason hipsLow, then the fall).
+`woundedFatigue` 'scaled' (default: fatigue × min(2, 0.5 + pain + 2 × blood loss): gentler for a light wound, up to 0.3
+per step when badly hurt) or 'fixed'. Measured on the full phase 4 report: off 840/960, fixed 841, scaled 842 (both
+raise the thigh-25 load-share cases by 5 runs and cost 3 on the reach precision of thigh-back / thigh-right-25). A healthy character's
+values are the host's: nothing is set before the first wound, and once healed (no wounds) the director sets
+`healthyStaggerFatigue` / `healthyHipsLow` (default 0 / 0, the balance's defaults) and stops touching them. A
+restarted balance layer (e.g. the walking controller handing back) gets them again. The step budget
+(`maxRecoverySteps`, `maxRecoveryTime`) stays the host's.
+
 ## Layers
 
 | layer | priority | does |
@@ -284,7 +296,8 @@ at 0.5 / s, so it comes in over ~1 s). Condition (`conditionParams`, layer `inju
 
 - weakening: bodyBalanceB `sink` ramps with blood loss to 0.5 at the sinking threshold (a half-squat with balance still
   active). A balance without `sink` gets `kneeBend` instead.
-- sinking: `sink` → 1; 0.5 s after it has had time to get there (the balance applies it at ≤ 0.5 / s) the director
+- sinking: `sink` → 1; 0.5 s after it has had time to get there (the balance applies it at ≤ 1/3 per s since balance
+  5c2ad60, so sink 1 takes 3 s from 0; the director keeps a copy of the rate until the balance exports it) the director
   calls `startDescent(character, { strength, consciousness, capArmL, capArmR, capLegL, capLegR })`.
 - `balanceLost` at any stage: `startFall(character, { strength, consciousness, capArmL, capArmR, capLegL, capLegR })`.
 - unconscious or dead while still up: `startFall` with consciousness 0 (fully passive: a knocked-out neck stays loose).

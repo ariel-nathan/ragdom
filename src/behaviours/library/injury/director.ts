@@ -52,6 +52,11 @@ const HAS_SINK = 'sink' in (bodyBalanceB.params as Record<string, unknown>);
 /** sink at the sinking threshold (weakening ramps to it), and the wait after sink reaches 1 before the descent (s). */
 const SINK_WEAK = 0.5;
 const SINK_SETTLE = 0.5;
+/** bodyBalanceB applies `sink` at most this fast (1/s). A copy of balance2's private SINK_RATE (1/3 since 5c2ad60) until
+ *  the balance exports it: keep in step with controller.ts. */
+const BAL_SINK_RATE = 1 / 3;
+const HAS_STAGGER_FATIGUE = 'staggerFatigue' in (bodyBalanceB.params as Record<string, unknown>);
+const HAS_HIPS_LOW = 'hipsLow' in (bodyBalanceB.params as Record<string, unknown>);
 
 export interface HitInput {
   /** Part name or index. */
@@ -112,6 +117,17 @@ export interface InjuryDirectorOptions {
    *  The stagger itself is the balance's (its own per-step leg weakening, `staggerFatigue`, when the host turns it on):
    *  the director only times it, and a balanceLost first is a startFall as always. */
   readonly legGone?: boolean;
+  /** Balance give-ups for a wounded character (bodyBalanceB): `staggerFatigue` (leg strength lost per recovery step,
+   *  default 0.15) and `hipsLow` (stop stepping once the knees buckle and the pelvis drops below this fraction of its
+   *  standing height, default 0.8), set while any wound is open; `woundedFatigue` 'scaled' (default: × 0.5 +
+   *  pain + 2 × blood loss, capped at 2) or 'fixed'. Healed (no wounds): `healthyStaggerFatigue` / `healthyHipsLow` (default 0 / 0,
+   *  the balance's own defaults: the host's values). `woundedBalance` false: the director never touches them. */
+  readonly woundedBalance?: boolean;
+  readonly woundedStaggerFatigue?: number;
+  readonly woundedHipsLow?: number;
+  readonly woundedFatigue?: 'fixed' | 'scaled';
+  readonly healthyStaggerFatigue?: number;
+  readonly healthyHipsLow?: number;
   readonly legGoneCap?: number;
   readonly legGoneDelayMin?: number;
   readonly legGoneDelayMax?: number;
@@ -211,6 +227,10 @@ export class InjuryDirector {
   private fallCause = '';
   private favourCmdL = 0;
   private favourCmdR = 0;
+  /** Balance give-ups last commanded, and to which balance layer (a restarted balance gets them again). NaN: never set. */
+  private fatigueCmd = Number.NaN;
+  private hipsLowCmd = Number.NaN;
+  private balGuardLayer = -1;
   /** A leg that cannot bear weight: 2 left, 3 right (limb index), -1 none; the stagger's end (model time). */
   private legGoneLimb = -1;
   private legGoneEnd = 0;
@@ -227,7 +247,9 @@ export class InjuryDirector {
     this.opts = {
       reach: options.reach ?? true, reachDelay: options.reachDelay ?? 0.3, reachMinSeverity: options.reachMinSeverity ?? 0.1,
       reachTimeout: options.reachTimeout ?? 3, reachLostGrace: options.reachLostGrace ?? 1, reachRetry: options.reachRetry ?? 2, timeOrigin: options.timeOrigin ?? 0, twoHands: options.twoHands ?? true, reachVariation: options.reachVariation ?? 0,
-      legGone: options.legGone ?? true, legGoneCap: options.legGoneCap ?? 0.15, legGoneDelayMin: options.legGoneDelayMin ?? 0.5, legGoneDelayMax: options.legGoneDelayMax ?? 1,
+      legGone: options.legGone ?? true, woundedBalance: options.woundedBalance ?? true, woundedStaggerFatigue: options.woundedStaggerFatigue ?? 0.15,
+      woundedHipsLow: options.woundedHipsLow ?? 0.8, woundedFatigue: options.woundedFatigue ?? 'scaled', healthyStaggerFatigue: options.healthyStaggerFatigue ?? 0,
+      healthyHipsLow: options.healthyHipsLow ?? 0, legGoneCap: options.legGoneCap ?? 0.15, legGoneDelayMin: options.legGoneDelayMin ?? 0.5, legGoneDelayMax: options.legGoneDelayMax ?? 1,
       clutchGain: options.clutchGain ?? 16, clutchMin: options.clutchMin ?? 3, clutchMax: options.clutchMax ?? 20, guard: options.guard ?? true,
       legFavour: options.legFavour ?? true, favourMax: options.favourMax ?? 0.6, favourGain: options.favourGain ?? 1.5,
       collapse: options.collapse ?? (options.limpWhenUnconscious === false ? 'none' : 'falls'),
@@ -324,6 +346,7 @@ export class InjuryDirector {
     this.manageCollapse();
     this.manageCrouch();
     this.manageFavour();
+    this.manageBalanceGuard();
     const cb = this.options.onEvent;
     if (cb) for (const e of this.events) cb(e);
   }
@@ -845,7 +868,7 @@ export class InjuryDirector {
     return true;
   }
 
-  /** Sink has had time to reach 1 (the balance applies it at ≤ 0.5 / s), or the balance has no sink. */
+  /** Sink has had time to reach 1 (the balance applies it at ≤ BAL_SINK_RATE / s), or the balance has no sink. */
   private sinkReady(): boolean {
     if (!this.opts.sinkCrouch || !HAS_SINK) return true;
     return !Number.isNaN(this.sinkFullAt) && this.model.time - this.sinkFullAt >= SINK_SETTLE;
@@ -903,6 +926,32 @@ export class InjuryDirector {
     this.favourCmdL = fl; this.favourCmdR = fr;
   }
 
+  /** Balance give-ups for a wounded character: staggerFatigue and hipsLow while any wound is open (scaled with pain and
+   *  blood loss with woundedFatigue 'scaled'), the healthy values once healed. In whole 0.01 steps, only on change or
+   *  when the balance layer is a new one. Nothing until the first wound (a healthy character keeps the host's values). */
+  private manageBalanceGuard(): void {
+    const o = this.opts;
+    if (!o.woundedBalance || (!HAS_STAGGER_FATIGUE && !HAS_HIPS_LOW) || this.fallLayer) return;
+    const m = this.model, wounded = m.wounds.length > 0;
+    if (!wounded && Number.isNaN(this.fatigueCmd)) return;
+    let bal: LayerHandle | null = null;
+    const ls = this.character.behaviours.layers;
+    for (let i = 0; i < ls.length; i++) if (ls[i]!.behaviour === o.balanceId && ls[i]!.status === 'running') { bal = ls[i]!; break; }
+    if (!bal?.setParams) return;
+    let fat = o.healthyStaggerFatigue, hips = o.healthyHipsLow;
+    if (wounded) {
+      const k = o.woundedFatigue === 'scaled' ? Math.min(2, 0.5 + m.pain + 2 * m.bloodLoss) : 1;
+      fat = Math.min(1, Math.round(100 * o.woundedStaggerFatigue * k) / 100);
+      hips = o.woundedHipsLow;
+    }
+    if (fat === this.fatigueCmd && hips === this.hipsLowCmd && bal.id === this.balGuardLayer) return;
+    if (HAS_STAGGER_FATIGUE && HAS_HIPS_LOW) bal.setParams({ staggerFatigue: fat, hipsLow: hips } as never);
+    else if (HAS_STAGGER_FATIGUE) bal.setParams({ staggerFatigue: fat } as never);
+    else bal.setParams({ hipsLow: hips } as never);
+    this.fatigueCmd = fat; this.hipsLowCmd = hips; this.balGuardLayer = bal.id;
+    if (!wounded) { this.fatigueCmd = Number.NaN; this.hipsLowCmd = Number.NaN; } // healed: back to the host's, hands off
+  }
+
   /** Weakening: the balance layer's `sink` ramps with blood loss to SINK_WEAK at the sinking threshold, then 1 (whole
    *  0.05 steps, only on change). A balance without `sink`: kneeBend from baseKneeBend to sinkKneeBend instead. */
   private manageCrouch(): void {
@@ -916,8 +965,8 @@ export class InjuryDirector {
       const want = m.stage >= STAGE_SINKING && m.stage < STAGE_UNCONSCIOUS ? 1 : m.stage >= 2 ? Math.round(20 * SINK_WEAK * u) / 20 : 0;
       if (want === this.sinkCmd) return;
       bal.setParams({ sink: want } as never);
-      // time from the last command to full sink at the balance's 0.5 / s
-      if (want === 1) this.sinkFullAt = m.time + (1 - this.sinkCmd) / 0.5; else this.sinkFullAt = Number.NaN;
+      // time from the last command to full sink at the balance's rate
+      if (want === 1) this.sinkFullAt = m.time + (1 - this.sinkCmd) / BAL_SINK_RATE; else this.sinkFullAt = Number.NaN;
       this.sinkCmd = want;
       return;
     }
