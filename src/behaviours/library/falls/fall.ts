@@ -55,7 +55,7 @@ export interface FallParams {
   consciousness: number; passiveTone: number; start: 'balanceLost' | 'direct' | 'descend'; reactTime: number;
   strength: number; descendTime: number; descendTone: number; descendFallDistance: number;
   descendFeedback: number; descendAnkleGain: number; descendHipGain: number; descendLateralGain: number; descendLead: number;
-  descendTolerance: number; descendKneelTime: number; descendLoadN: number; descendHold: number; descendHandLead: number; descendWait: number; descendBeginTolerance: number; descendBeginSpeed: number; descendBeginTime: number; descendIntegral: number; descendHandShare: number; descendToeLead: number; descendHandTouchN: number; descendLeanTime: number; descendHandWeightN: number; descendRoute: 'kneel' | 'sit'; descendSitLetGoY: number; descendSitHandBack: number; descendLieTime: number; descendSitSideReach: number; descendSinkSpeed: number; descendSitSideBack: number; descendSitTouchY: number; descendForearm: number; descendForearmY: number; descendForearmTime: number; descendHeadSpeed: number; descendForearmShare: number; descendForearmYield: number; descendFootFriction: number; descendAssist: number; descendSide: 'none' | 'left' | 'right' | 'auto'; descendPreset: 'auto' | 'none'; descendSideSitStrength: number; descendSideShift: number; descendSideAbd: number; rollDoneSpeed: number; rollDoneTime: number;
+  descendTolerance: number; descendKneelTime: number; descendLoadN: number; descendHold: number; descendHandLead: number; descendWait: number; descendBeginTolerance: number; descendBeginSpeed: number; descendBeginTime: number; descendIntegral: number; descendHandShare: number; descendToeLead: number; descendHandTouchN: number; descendLeanTime: number; descendHandWeightN: number; descendRoute: 'kneel' | 'sit'; descendSitLetGoY: number; descendSitHandBack: number; descendLieTime: number; descendSitSideReach: number; descendSinkSpeed: number; descendSitSideBack: number; descendSitTouchY: number; descendForearm: number; descendForearmY: number; descendForearmTime: number; descendHeadSpeed: number; descendForearmShare: number; descendForearmYield: number; descendArmYield: number; descendArmYieldTone: number; descendArmYieldDamping: number; descendArmYieldSet: number; descendFootFriction: number; descendAssist: number; descendSide: 'none' | 'left' | 'right' | 'auto'; descendPreset: 'auto' | 'none'; descendSideSitStrength: number; descendSideShift: number; descendSideAbd: number; rollDoneSpeed: number; rollDoneTime: number;
   braceTone: number; headTone: number; trunkTone: number; legTone: number;
   yieldTone: number; yieldDamping: number; trunkYieldTone: number; yieldTime: number;
   settleDelay: number; settleSpeed: number; settleTimeout: number; relaxTime: number;
@@ -271,6 +271,7 @@ export class BodyFall {
     if (this.dcWait === 0) this.release();
     this.fbHip = 0; this.fbAnk = 0; this.fbAbd = 0; this.fbIF = 0; this.fbIL = 0; this.dcS3 = 0; this.dcLean = 0; this.dcFa = 0; this.lieA = 0; this.autoSide = 0; this.sitTip = 0; this.hAf = 0; this.sitBrake = 0; this.armMask[0] = 1; this.armMask[1] = 1;
     this.dropK = 0;
+    this.yieldF.fill(0); this.armYield = 0; this.yieldArm = -1;
     this.lowered = 0; this.rollLow = 0; this.rollDone = 0; this.assistOn = 0;
     this.stallT = 0;
     this.stallAt = -1;
@@ -557,6 +558,7 @@ export class BodyFall {
     // reach is used for forward falls (forward class weight; the side and backward tables measured better: v8 notes)
     if (phase === PHASE_PROTECT && p.reach > 0 && this.dc === 0) this.reachUpdate(ctx);
     else if (this.dc > 0 && phase < PHASE_REST && this.armK > 0) this.descentReach(ctx);
+    if (p.descendArmYield > 0) this.armYieldUpdate(ctx, phase);
     this.write(ctx, phase);
     ctx.out.minSubsteps = phase < PHASE_SETTLE ? p.fallSubsteps : 0;
     return 'running';
@@ -856,6 +858,24 @@ export class BodyFall {
   private sideSign(): number { const d = this.params.descendSide; return d === 'left' ? 1 : d === 'right' ? -1 : d === 'auto' ? this.autoSide : 0; }
   /** descendSide auto: resolved at the hands stage (+1 left, −1 right; 0 before) */
   private autoSide = 0;
+  /** Arm yield (descendArmYield): yield level 0..1 of the yielding arm, its index (-1 none), per-arm low-passed load (N). */
+  armYield = 0;
+  private yieldArm = -1;
+  private readonly yieldF = new Float64Array(2);
+  /** Arm yield: which arm yields and how much (side-sit only; descendArmYield 0 = off, nothing computed). Allocation-free. */
+  private armYieldUpdate(ctx: BehaviourContext, phase: number): void {
+    const p = this.params, f = ctx.sensors.partForce, side = this.sideSign();
+    this.yieldArm = -1; this.armYield = 0;
+    if (!(p.descendArmYield > 0) || this.dc < 2 || side === 0 || p.descendRoute !== 'sit' || phase >= PHASE_REST) return;
+    const k = Math.min(1, ctx.dt / 0.2);
+    for (let a = 0; a < 2; a++) {
+      const l = f ? f[this.hands[a]!]! + f[this.forearms[a]!]! : 0;
+      this.yieldF[a] = this.yieldF[a]! + (l - this.yieldF[a]!) * k;
+    }
+    const a = this.dc === 3 && this.dcS3 > 0 && p.descendForearm > 0 ? this.lieA : side > 0 ? 0 : 1;
+    this.yieldArm = a;
+    this.armYield = p.descendArmYield * Math.min(1, this.yieldF[a]! / p.descendHandWeightN);
+  }
   private readonly fbPose: Float32Array;
   private readonly fb3 = new Float64Array(3);
   /** pose[j] = pose[j] * F, F the hip (flexion, ab/adduction) or ankle (dorsiflexion) feedback rotation. Allocation-free. */
@@ -1004,7 +1024,15 @@ export class BodyFall {
         out.pose[o] = x; out.pose[o + 1] = y; out.pose[o + 2] = z; out.pose[o + 3] = w4;
       }
       let tone: number, zeta: number;
-      if (reg === R_ARM && staged) { tone = p.braceTone; zeta = 1.5; }
+      if (reg === R_ARM && staged) {
+        tone = p.braceTone; zeta = 1.5;
+        // arm yield: the planted arm's shoulder and elbow give under its load (low tone, overdamped: folds at a bounded rate)
+        const ya = this.yieldArm;
+        if (ya >= 0 && this.armYield > 0 && (j === this.armJ[ya]![1] || j === this.armJ[ya]![2])) {
+          tone += (p.descendArmYieldTone - tone) * this.armYield;
+          zeta += (p.descendArmYieldDamping - zeta) * this.armYield;
+        }
+      }
       else if (reg === R_ARM) {
         // timed brace: braceTone until this hand touches (at most 0.4 s past the first impact), then impactBraceTone for
         // impactBraceTime, then down to yieldTone over yieldRamp (strong first, then the elbows give and absorb)
@@ -1057,6 +1085,22 @@ export class BodyFall {
           sv.writePose(this.rq[a]!, out.pose);
           if (ka < 1) this.nlerpBack(js, out.pose, 1 - ka);
         }
+      }
+    }
+    // arm yield set: the yielding shoulder and elbow targets follow their measured pose by descendArmYieldSet × yield (the
+    // arm does not spring back toward the IK's near-straight elbow: it folds until the forearm meets the floor)
+    const ya = this.yieldArm, us = p.descendArmYieldSet * this.armYield * (1 - rBody);
+    if (ya >= 0 && us > 0 && phase < PHASE_REST) {
+      for (let i = 1; i <= 2; i++) {
+        const j = this.armJ[ya]![i]!, o = 4 * j, M = this.cur;
+        measureJoint(this.rig, ctx.sensors.states, j, M, 0);
+        const d = out.pose[o]! * M[0]! + out.pose[o + 1]! * M[1]! + out.pose[o + 2]! * M[2]! + out.pose[o + 3]! * M[3]!;
+        const sg = d < 0 ? -1 : 1;
+        let x = out.pose[o]! + (sg * M[0]! - out.pose[o]!) * us, y = out.pose[o + 1]! + (sg * M[1]! - out.pose[o + 1]!) * us;
+        let z = out.pose[o + 2]! + (sg * M[2]! - out.pose[o + 2]!) * us, w4 = out.pose[o + 3]! + (sg * M[3]! - out.pose[o + 3]!) * us;
+        const l = Math.sqrt(x * x + y * y + z * z + w4 * w4) || 1;
+        x /= l; y /= l; z /= l; w4 /= l;
+        out.pose[o] = x; out.pose[o + 1] = y; out.pose[o + 2] = z; out.pose[o + 3] = w4;
       }
     }
   }
