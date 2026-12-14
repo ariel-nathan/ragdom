@@ -178,7 +178,8 @@ export const BALANCE_B_TUNING = {
   nrmFit: 0, fitTol: 0.02, fitRes: 0.01,
   // ankleSoft: a loaded stance foot whose sole is only partly in contact (share of the sole area in contact < softArea) gets ankle
   // tone x ankleSoft until the patch covers the sole again, so the foot can settle onto the ground under it (1 = off)
-  ankleSoft: 1, softArea: 0.8,
+  // (round 22 default ankleSoft 0.25, with dorsiCap 2 / dorsiReach 1: rough recovered 26 -> 30, slope-up 34 -> 38 of 40)
+  ankleSoft: 0.25, softArea: 0.8,
   // Two swing regimes (round 4): below accSpeed COM speed the accurate swing (toeRef, swingPelvisLead, swingOuter,
   // swingPeak) with durations scaled by durScale and floored at durFloor; faster steps (support must arrive within
   // about 0.3 s: the stance leg cannot buy time) keep the plain timing and fastPeak/fastOuter; closing steps
@@ -373,7 +374,7 @@ export const BALANCE_B_TUNING = {
   // within the joint limits); the other foot keeps hopIn of its usual force. hopPose 1: the leg's pose target meanwhile holds the
   // sole where it is from the pelvis raised by hopRise m (straight knee) instead of the swing reference.
   hopThrust: 0, hopT: 0.05, hopIn: 0, hopEdge: 0.01, hopPose: 1, hopRise: 0.03,
-  dorsiCap: 0, dorsiModes: 7, dorsiSw: 1, dorsiSlope: 4, dorsiReach: 0, // (dorsiReach 1: in a swing never above the swing foot's touchdown reach height; (dorsiSlope: deg, only feet on ground rising forward by more than this; dorsiModes: bitmask of the modes it acts in, 1 << mode: STAND 1, SHIFT 2, SWING 4; dorsiSw: in a swing only up to this phase)
+  dorsiCap: 2, dorsiModes: 7, dorsiSw: 1, dorsiSlope: 4, dorsiReach: 1, // (round 22 default dorsiCap 2, dorsiReach 1) (dorsiReach 1: in a swing never above the swing foot's touchdown reach height; (dorsiSlope: deg, only feet on ground rising forward by more than this; dorsiModes: bitmask of the modes it acts in, 1 << mode: STAND 1, SHIFT 2, SWING 4; dorsiSw: in a swing only up to this phase)
   closeEarly: 0.03, closeOff: 0, // (round 8, level ground only: push 30 pass 70 -> 80, push 75 7 -> 18; on slopes it cost slope-up pass) closeOff: closeOff: s off the ground (0 = off)
   // planner capturability test: longest step sequence (0 = off); see planner.ts and BalanceBDebug.notCapturable
   // capMargin (m): notCapturable only beyond this residual (push 60-75 recoveries miss by <= 1.1 m in the model, falls at
