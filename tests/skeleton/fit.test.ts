@@ -160,13 +160,15 @@ describe('fitting an imported T-pose skeleton (Mixamo names, cm, facing -Z)', ()
     const si = [bi('LeftForeArm'), 0, 0, 0], sw = [1, 0, 0, 0];
     const out = fit.bake(midForearm, si, sw, 4).positions;
     const el = anchorOf('forearm_l'), wr = anchorOf('hand_l');
-    expect(out[0]).toBeCloseTo(el[0]!, 6);
+    // (the rig's rest arm hangs a few degrees abducted: the midpoint, not the elbow's x)
+    expect(out[0]).toBeCloseTo((el[0]! + wr[0]!) / 2, 6);
     expect(out[1]).toBeCloseTo((el[1]! + wr[1]!) / 2, 6);
     expect(out[2]).toBeCloseTo(0, 6);
     // a fingertip-side vertex follows the hand and points down
     const finger = fit.bake([-81, 145, 0], [bi('LeftHandMiddle1'), 0, 0, 0], [1, 0, 0, 0], 4).positions;
     expect(finger[1]).toBeLessThan(wr[1]!);
-    expect(finger[0]).toBeCloseTo(wr[0]!, 2);
+    // on the forearm's line (forearm and hand are collinear at rest)
+    expect(finger[0]).toBeCloseTo(wr[0]! + ((wr[0]! - el[0]!) / (el[1]! - wr[1]!)) * (wr[1]! - finger[1]!), 2);
   });
 
   it('at rest every skinning matrix is the identity; moving one part moves only its bones', () => {
@@ -184,8 +186,8 @@ describe('fitting an imported T-pose skeleton (Mixamo names, cm, facing -Z)', ()
 
   it("'none' proportions keeps the mesh's own segment lengths", () => {
     const f2 = new SkeletonFit(rig, sk, { proportions: 'none' });
-    const e = [f2.fitWorld[bi('LeftForeArm') * 16 + 13]!, f2.fitWorld[bi('LeftHand') * 16 + 13]!];
-    expect(e[0]! - e[1]!).toBeCloseTo(25 * f2.globalScale, 6);
+    const a = bi('LeftForeArm') * 16 + 12, b = bi('LeftHand') * 16 + 12, w = f2.fitWorld;
+    expect(Math.hypot(w[a]! - w[b]!, w[a + 1]! - w[b + 1]!, w[a + 2]! - w[b + 2]!)).toBeCloseTo(25 * f2.globalScale, 6);
   });
 });
 

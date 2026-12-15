@@ -74,7 +74,9 @@ function sampleDeltas(n: number): Q4[] {
     return s / 4294967296;
   };
   const out: Q4[] = [];
-  for (const ax of [[1, 0, 0], [0, 1, 0], [0, 0, 1]]) for (let d = -180; d <= 180; d += 7.5) out.push(qAxisAngle(ax, (d * Math.PI) / 180));
+  // open interval: a half turn (d = +-180) has two swing-twist decompositions (twist +pi or -pi), so its violation is not a
+  // function of the rotation; which one a limit reports depends on rounding in its frames
+  for (const ax of [[1, 0, 0], [0, 1, 0], [0, 0, 1]]) for (let d = -172.5; d <= 172.5; d += 7.5) out.push(qAxisAngle(ax, (d * Math.PI) / 180));
   while (out.length < n) {
     const u = rnd() * 2 - 1, phi = rnd() * 2 * Math.PI, r = Math.sqrt(1 - u * u);
     out.push(qAxisAngle([r * Math.cos(phi), r * Math.sin(phi), u], (rnd() * 2 - 1) * 3.5));

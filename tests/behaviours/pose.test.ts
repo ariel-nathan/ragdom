@@ -22,6 +22,11 @@ const rotate = (qq: readonly number[], v: readonly number[]): number[] => {
   return [v[0]! + w * tx + (y * tz - z * ty), v[1]! + w * ty + (z * tx - x * tz), v[2]! + w * tz + (x * ty - y * tx)];
 };
 const angles = (): SwingTwistAngles => ({ swing1: 0, swing2: 0, twist: 0 });
+/** Rest direction (world, shoulder to elbow etc.) of a part's long axis: the rig's arm hangs a few degrees abducted. */
+const restDown = (part: string): number[] => {
+  const i = rig.partIndex(part);
+  return rotate(Array.from(rig.partRestRotation.subarray(4 * i, 4 * i + 4)), [0, -1, 0]);
+};
 
 describe('rig fixture', () => {
   it('has 19 parts / 18 joints with the expected names', () => {
@@ -61,7 +66,7 @@ describe('hinges', () => {
     // elbow flexion brings the forearm forward: axis is -X
     const elbow = j('elbow_l');
     setHingeAngle(rig, p, elbow, 90 * DEG);
-    const fwd = rotate(q(p, elbow), [0, -1, 0]);
+    const fwd = rotate(q(p, elbow), restDown('forearm_l'));
     expect(fwd[2]).toBeCloseTo(1, 5);
     expect(() => setHingeAngle(rig, p, j('hip_l'), 0)).toThrow(/not a hinge/);
   });
@@ -191,9 +196,11 @@ describe('aimSegment', () => {
     getSwingTwist(rig, p, sh, out);
     expect(Math.abs(out.twist)).toBeLessThan(1e-6);
     // opposite of the rest direction: 180° about swing1
-    const ang = aimSegment(rig, p, sh, [0, 1, 0]);
+    const down = restDown('upperarm_l');
+    const ang = aimSegment(rig, p, sh, down.map((x) => -x));
     expect(ang).toBeCloseTo(Math.PI, 9);
-    expect(rotate(q(p, sh), [0, -1, 0])[1]).toBeCloseTo(1, 6);
+    const up = rotate(q(p, sh), down);
+    for (let k = 0; k < 3; k++) expect(up[k]).toBeCloseTo(-down[k]!, 6);
     expect(() => aimSegment(rig, p, j('knee_l'), [0, -1, 0])).toThrow(/hinge/);
     expect(() => aimSegment(rig, p, sh, [0, 0, 0])).toThrow(RangeError);
   });
@@ -277,7 +284,7 @@ describe('definePose', () => {
     const clamped = definePose(rig, { knee_l: 170 }, { limits: 'clamp' });
     expect(getHingeAngle(rig, clamped, j('knee_l'))).toBeCloseTo(140 * DEG, 5);
     const aimed = definePose(rig, { shoulder_l: { aim: [1, 0, 0] } });
-    expect(rotate(q(aimed, j('shoulder_l')), [0, -1, 0])[0]).toBeCloseTo(1, 6);
+    expect(rotate(q(aimed, j('shoulder_l')), restDown('upperarm_l'))[0]).toBeCloseTo(1, 6);
   });
 });
 

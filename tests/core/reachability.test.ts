@@ -19,7 +19,7 @@ import { createWorldWith } from '../../src/world/createWorld.js';
 import { createStubBehaviourStack, createStubRng, createStubSensorSystem, type StubBehaviourStack } from '../../src/world/stubs.js';
 import type { Character, World } from '../../src/world/types.js';
 import { evalChainBounds, evalMustNotReach, evalMustReach } from './reachEval.js';
-import { CHAIN_BOUNDS, MUST_NOT_REACH, MUST_REACH, anatDelta, isMidline, sideName, type ReachCase } from './reachSpec.js';
+import { CHAIN_BOUNDS, MUST_NOT_REACH, MUST_REACH, anatDelta, inRestFrame, isMidline, sideName, type ReachCase } from './reachSpec.js';
 
 const rig: RigInfo = createRigInfo(HUMANOID);
 
@@ -94,7 +94,10 @@ function drive(targets: Map<number, Q4>): Map<number, Q4> {
 const sidesOf = (c: ReachCase): number[] => (c.joints.every((j) => isMidline(j.cls)) ? [1] : [1, -1]);
 function targetsOf(c: ReachCase, side: number): Map<number, Q4> {
   const m = new Map<number, Q4>();
-  for (const j of c.joints) m.set(rig.jointIndex(sideName(j.joint, side, isMidline(j.cls))), j.delta(side));
+  for (const j of c.joints) {
+    const ji = rig.jointIndex(sideName(j.joint, side, isMidline(j.cls)));
+    m.set(ji, inRestFrame(rig, ji, j.cls, j.delta(side)));
+  }
   return m;
 }
 

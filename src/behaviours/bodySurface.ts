@@ -188,6 +188,9 @@ function buildSites(): Record<string, BodySite> {
     out[`${name}_l`] = { part, offset: [off[0], off[1], off[2]], doc: `${doc} (left)` };
     out[`${name}_r`] = { part, offset: [-off[0], off[1], off[2]], doc: `${doc} (right)` };
   }
+  // the side of the neck is touched with the finger pads: the same-side palm cannot get there (the elbow stops at 145 deg
+  // with the shoulder joint 0.19 m out; with the palm the hand stopped 3.6 cm short, in contact)
+  for (const k of ['neck_side_l', 'neck_side_r']) out[k] = { ...out[k]!, contact: 'fingers' };
   sided('shoulder', 'upperarm', [0.3, 1, 0.3], 'Top / front of the shoulder', out);
   sided('upperarm', 'upperarm', [0.6, 0, 1], 'Upper arm, front-outer side (where it is gripped)', out);
   sided('elbow', 'forearm', [0.6, 1, -0.6], 'Elbow (back-outer point; cupped with the fingers)', out, 'fingers');

@@ -25,7 +25,8 @@
  * value is a little below it (e.g. shoulder flexion 170 of 180), and MUST-NOT-REACH
  * values sit clearly beyond every reference range.
  */
-import { DEG, qAxisAngle, qFromRotVec, qMul, vAdd, vCross, vScale, type Q4, type V3 } from '../../src/core/math.js';
+import { DEG, qAxisAngle, qConj, qFromRotVec, qMul, vAdd, vCross, vScale, type Q4, type V3 } from '../../src/core/math.js';
+import type { RigInfo } from '../../src/rig/types.js';
 
 export type AnatClass = 'hip' | 'knee' | 'ankle' | 'shoulder' | 'elbow' | 'wrist' | 'clavicle' | 'spine';
 type Dir = 'up' | 'down' | 'forward' | 'back' | 'lateral' | 'medial' | 'left';
@@ -70,6 +71,19 @@ export function anatDelta(cls: AnatClass, side: number, a: readonly number[]): Q
   if (isHingeClass(cls)) return qAxisAngle(dofAxis(cls, side, 0), (a[0] ?? 0) * DEG);
   const swing = qFromRotVec(vAdd(vScale(dofAxis(cls, side, 0), (a[0] ?? 0) * DEG), vScale(dofAxis(cls, side, 1), (a[1] ?? 0) * DEG)));
   return qMul(swing, qAxisAngle(dofAxis(cls, side, 2), (a[2] ?? 0) * DEG));
+}
+
+/**
+ * The anatomical delta of a joint of `rig` in the rig's rest frame of the limb: elbow and wrist DOFs are about the axes
+ * of the arm as it hangs at rest (the rig's arm hangs a few degrees abducted, so elbow flexion is about the medio-lateral
+ * axis of that arm, not the world X axis), i.e. D conjugated by the parent segment's rest rotation. Every other joint:
+ * D unchanged (their parents' rest rotations are not anatomical: the clavicle capsule lies along X).
+ */
+export function inRestFrame(rig: RigInfo, joint: number, cls: AnatClass, d: Q4): Q4 {
+  if (cls !== 'elbow' && cls !== 'wrist') return d;
+  const p = rig.partParent[rig.jointChild[joint]!]!, r = rig.partRestRotation;
+  const q: Q4 = [r[4 * p]!, r[4 * p + 1]!, r[4 * p + 2]!, r[4 * p + 3]!];
+  return qMul(qMul(q, d), qConj(q));
 }
 
 /** World-frame rotation about a joint's DOF axis applied AFTER a delta (e.g. horizontal adduction of a flexed arm). */

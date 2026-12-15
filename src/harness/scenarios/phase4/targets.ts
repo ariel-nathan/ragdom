@@ -101,7 +101,7 @@ export const REACT = {
  *  its centre; projected onto the surface) when the default (the surface point facing the hit) is not in the zone. */
 export interface ZoneCase { readonly label: string; readonly part: string; readonly from: readonly From[]; readonly local?: readonly [number, number, number]; readonly offset?: number; readonly impulse?: number }
 export const ZONE_CASES: readonly ZoneCase[] = [
-  { label: 'shoulder', part: 'upperarm_l', from: ['front', 'back'], local: [0, 0.12, 0] },
+  { label: 'shoulder', part: 'upperarm_l', from: ['front', 'back'], local: [0, 0.12, 0.04] },
   { label: 'upperBack', part: 'spine_upper', from: ['back'], offset: 0.08 },
   { label: 'lowerBack', part: 'spine_lower', from: ['back'], offset: 0.06 },
   { label: 'buttock', part: 'pelvis', from: ['back'], local: [0.07, -0.03, -0.12] },

@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { STATE_STRIDE } from '../../../src/core/types.js';
 import { createWorld } from '../../../src/world/index.js';
 import type { Character, World } from '../../../src/world/types.js';
-import { defineBehaviour, getJointAngles, holdPose, limp } from '../../../src/behaviours/index.js';
+import { defineBehaviour, getJointAngles, holdPose, limp, namedPose } from '../../../src/behaviours/index.js';
 import { DEG, readStates, report, simDelta, spawnPinned } from './helpers.js';
 
 const scaler = defineBehaviour({
@@ -105,11 +105,12 @@ beforeAll(async () => {
     const rig = ch.rig;
     const s = readStates(world, ch);
     const pose = new Float32Array(rig.jointCount * 4);
+    const target = namedPose(rig, 'tPose'); // arms horizontal: abduction 90 deg minus the rest arm's abduction
     let sag = 0;
     for (const side of ['shoulder_l', 'shoulder_r'] as const) {
       const j = rig.jointIndex(side);
       pose.set(simDelta(rig, s, j), 4 * j);
-      sag += (90 * DEG - getJointAngles(rig, pose, side).abduction) / 2;
+      sag += (getJointAngles(rig, target, side).abduction - getJointAngles(rig, pose, side).abduction) / 2;
     }
     c.sag = sag;
   }

@@ -33,12 +33,14 @@ const Y = (v: number) => (d: RigDims): number => {
 // ---- the common tail: hands and knees → half-kneel → rise → stand ---------------------------------------------------
 
 /**
- * Hands under the shoulders (clip frame x, z, lying face down with the pelvis at the origin): 3 cm inside the shoulder
+ * Hands under the shoulders (clip frame x, z, lying face down with the pelvis at the origin): 1.5 cm outside the shoulder
  * joint, 0.9 cm beyond it (rig-relative: they follow the shoulder width and trunk length). Kept planted from the push-up
- * until the trunk rises off them.
+ * until the trunk rises off them. (With the shoulder joints 0.38 m apart, 3 cm inside them put the hands so close under
+ * the chest that the arms could not hold them still while the trunk turned: bake hand slip up to 4.4 mm/frame, now
+ * <= 1.6 on both bodies; 1 cm outside left the 21-part player at 2.2 in sideL, 2 cm outside 2.9 in proneQuick's bake.)
  */
-const HAND_L = (d: RigDims): readonly [number, number] => [d.shoulderX - 0.03051, d.shoulderUp + 0.00896];
-const HAND_R = (d: RigDims): readonly [number, number] => [-(d.shoulderX - 0.03051), d.shoulderUp + 0.00896];
+const HAND_L = (d: RigDims): readonly [number, number] => [d.shoulderX + 0.015, d.shoulderUp + 0.00896];
+const HAND_R = (d: RigDims): readonly [number, number] => [-(d.shoulderX + 0.015), d.shoulderUp + 0.00896];
 /** Where the left foot steps (sole centre; 2.2 cm outside the hip joint): the final stance is beside it. */
 const FOOT_FWD = (d: RigDims): readonly [number, number] => [d.hipX + 0.0216052, 0.34];
 
@@ -436,7 +438,13 @@ export const SIDE_SIT_CLIP: ClipSpec = {
 
 /** The side-sit keys moved so that the sitter sits where it sat up. */
 const SK_OFF: readonly [number, number] = [0.02, 0.06];
-const SK_HAND_R = (d: RigDims): readonly [number, number] => [-(d.shoulderUp - 0.14) + SK_OFF[0], 0.16 + SK_OFF[1]];
+/**
+ * The propping hand: 14 cm from the shoulder toward the hips, 2 cm in from the shoulder joint (after SK_OFF). It was a
+ * fixed 0.16 m (1 cm in on 0.46 m shoulders); on 0.38 m shoulders the arm fell short of that at the sit-up and the hand
+ * slid (2.6 / 5.2 mm per frame on the 19- / 21-part bodies, 0.7 / 1.6 now). 4 cm in slid less but the player then
+ * kicked the forearm free of the ground at 4.8 m/s (4.4 here).
+ */
+const SK_HAND_R = (d: RigDims): readonly [number, number] => [-(d.shoulderUp - 0.14) + SK_OFF[0], d.shoulderX - 0.08 + SK_OFF[1]];
 const SK_BRACE = (t: number): KeySpec => ({
   t, stage: 'brace', at: [0, 0], rot: [0, -88, -6], still: true, contacts: ['handR'],
   pose: { lumbar: [8, 0, -8], thoracic: [8, 0, -6], neck: [38, 0, -25], head: [10], shoulder_r: [-15, 45, 0], elbow_r: [40],
