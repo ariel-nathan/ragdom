@@ -172,6 +172,61 @@ describe('clip gait (GaitPoseSource)', () => {
       expect(per).toBeLessThan(1024);
     });
   }
+
+  it('runs like a human jog at 2.5-3 m/s: step rate, stance duty, legs reachable within their limits', () => {
+    // human references (rounded): ~2.6 steps/s and duty ~0.35-0.4 at 2.5-3 m/s (the UAL1 jog clip alone: 2.1 steps/s,
+    // duty 0.16 when stride-scaled down to these speeds)
+    for (const v of [2.5, 3]) {
+      const g = createClipGait(rig19), s = createGaitSample(rig19);
+      g.setCommand(v, 0);
+      g.reset(0, v);
+      let t = 0, steps = 0, down = 0, n = 0, prev = 1, worstClamp = 0, short = 0;
+      for (let i = 0; i < 600; i++) {
+        t += 1 / 120;
+        g.sample(t, s);
+        if (i < 120) { prev = s.contact[0]!; continue; }
+        if (s.contact[0] && !prev) steps += 2;
+        prev = s.contact[0]!;
+        down += s.contact[0]!; n++;
+        for (const k of [0, 1, 3, 4]) worstClamp = Math.max(worstClamp, g.clamp[k]!);
+        short = Math.max(short, g.clamp[7]!, g.clamp[8]!);
+      }
+      expect(g.info[4]).toBe(1); // running (jog weight 1)
+      const rate = steps / (n / 120);
+      expect(rate).toBeGreaterThan(2.4);
+      expect(rate).toBeLessThan(2.9);
+      expect(down / n).toBeGreaterThan(0.3);
+      expect(down / n).toBeLessThan(0.45);
+      expect(worstClamp).toBeLessThan((2 * Math.PI) / 180); // hip / knee IK corrections under 2 degrees
+      expect(short).toBeLessThan(0.002);
+    }
+  });
+
+  it('walk <-> run: hysteresis, the switch made at a touchdown', () => {
+    const g = createClipGait(rig19), s = createGaitSample(rig19);
+    let t = 0, prevW = 0, switchPhase = Number.NaN;
+    const go = (v: number, sec: number): void => {
+      g.setCommand(v, 0);
+      for (let i = 0; i < sec * 120; i++) {
+        t += 1 / 120;
+        g.sample(t, s);
+        const w = g.info[4]!;
+        if (prevW === 0 && w > 0 && !(switchPhase === switchPhase)) switchPhase = s.phase;
+        prevW = w;
+      }
+    };
+    go(1.4, 3);
+    expect(g.info[4]).toBe(0);
+    go(2.4, 4);
+    expect(g.info[4]).toBe(1);
+    // the walk -> run blend starts right after a touchdown (phase just past 0 or 0.5)
+    const ph = switchPhase % 0.5;
+    expect(ph).toBeLessThan(0.05);
+    go(2.0, 3); // between the thresholds (1.85, 2.15): stays running
+    expect(g.info[4]).toBe(1);
+    go(1.6, 3);
+    expect(g.info[4]).toBe(0);
+  });
 });
 
 describe('bake (needs the source GLB, skipped without it)', () => {
