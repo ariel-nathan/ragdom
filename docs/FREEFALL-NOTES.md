@@ -31,6 +31,9 @@ landing ends in the fall's own IMPACT / ROLL / SETTLE / REST, and the get-up (An
      horizontal axis) starts the stage only when at least `airLongFlight` (0.35 s) of fall is left. Bodies tipping over a
      ledge or down a slope are airborne for a moment too. Without this gate, phase 3 lost 19 of 20 ledge runs and 8
      slope-up-backward runs (head impulse); with it, those families match main exactly.
+     The upright path also requires a fall that began in the air: airborne for the layer's whole life. A fall that started
+     on the ground (pushed off a ledge) and then left it is a topple, so it gets the stage only for a long flight. Without
+     this rule, the 21-part body's phase 3 ledge-forward lost 2/10.
    - **Brush rule:** a contact while more than 0.12 s of flight was still predicted ends the stage instead of counting as
      the landing (a foot brushing the ledge edge).
    - **Flail:** the arms windmill (a shoulder flexion/abduction ellipse, elbows following) in the sense of the trunk's

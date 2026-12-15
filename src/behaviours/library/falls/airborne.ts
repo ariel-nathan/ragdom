@@ -7,7 +7,8 @@
  * Stages (mode):
  *  1 FLIGHT  activates once the body has been airborne airDelay s with at least airMinFlight s of fall left (a ballistic
  *            prediction from the clearance of the lowest part over the ground probed under the predicted landing point), and
- *            only for an upright body (pelvis within 30 deg, trunk not tumbling) unless airLongFlight s of fall are left: a
+ *            only for an upright body (pelvis within 30 deg, trunk not tumbling) whose fall began in the air, unless
+ *            airLongFlight s of fall are left: a
  *            body tipping over a ledge or down a slope is briefly airborne too, and is left to the protective fall. A
  *            contact while more than AIR_BRUSH_T s of flight were predicted (a foot brushing the ledge) ends the stage
  *            instead of counting as the landing.
@@ -190,7 +191,10 @@ export class AirborneStage {
         // a real flight: upright (pelvis within 30 deg, not tumbling) with a little fall left, or a long fall left whatever
         // the attitude. A body tipping over a ledge or down a slope is briefly airborne too: its protective fall is left alone
         // (measured: without this gate phase 3 lost 19 of 20 ledge runs and 8 slope-up-backward runs, head impulse)
-        const tw = s.trunkAngVel, upright = s.pelvisUp[1]! > Math.cos(30 * DEG) && tw[0]! * tw[0]! + tw[2]! * tw[2]! < 4;
+        // Also only for a fall that began in the air (airborne since the layer started): a fall that started on the ground
+        // (pushed off a ledge) and then left it is a topple, also left to the protective fall unless the flight is long
+        // (the 21-part body's phase 3 ledge-forward lost 2/10 to the stage's short flight otherwise).
+        const tw = s.trunkAngVel, upright = s.pelvisUp[1]! > Math.cos(30 * DEG) && tw[0]! * tw[0]! + tw[2]! * tw[2]! < 4 && s.airTime >= t - 2 * dt;
         if (this.tLand >= p.airLongFlight || upright && (this.tLand >= p.airMinFlight || this.landed === 0 && this.tLand >= 0.05 && s.airTime >= 0.2)) {
           this.mode = AIR_FLIGHT; this.t0 = t; this.vPre = Math.max(0, -s.comVel[1]!); this.wIn = 0; this.tOut = -1; this.landed = 0;
           const rng = ctx.rng;
