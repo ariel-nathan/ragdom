@@ -130,7 +130,7 @@ stepping. `npx tsx scripts/dev/external-pose-table.ts`.
 
 Reading it: the walking error is the feet and hands (the clip's feet reach 5.4 m/s and 3000 m/s² at heel strike);
 it is prediction lag, not a frame or convention error (standing is exact to a millimetre, the identity round trip to
-1e-6). Pushing the frame before stepping cuts it 3-5x at 30 and 60 Hz. With `plantFeet: true` the planted feet and IK
+1e-5 rad / 1e-5 m). Pushing the frame before stepping cuts it 3-5x at 30 and 60 Hz. With `plantFeet: true` the planted feet and IK
 legs leave the host pose by design; the constant 2.46 cm while standing is where the planted pose puts the body
 relative to the host's absolute pelvis height (not investigated further: `plantFeet: false` is the default).
 With the procedural gait as host (feet up to 8.9 m/s) the 60 Hz "step, then push" error is 3.0 / 7.9 / 14.7 cm.
