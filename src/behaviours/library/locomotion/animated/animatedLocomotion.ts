@@ -32,8 +32,10 @@
  *  - an impulse on a part (Character.applyImpulse, which this object wraps while it exists) at or above the part's
  *    threshold (AnimParams takeoverImpulse × region scale, or partImpulse[name]); smaller ones give an additive flinch;
  *  - a dynamic body (prop, physical character) hitting a part with an estimated impulse m_other · closing speed above
- *    contactImpulse (the share contactShare of it is applied to the body at the switch);
+ *    contactImpulse (the share contactShare of it is applied to the body at the switch); a contact closing slower than
+ *    bumpSpeed is not a hit (default 0: every contact counts);
  *  - a part penetrating a static / kinematic body by more than wallDepth, foot-on-walkable-ground excepted (a wall);
+ *  - another animated character's body (its kinematic shadow), by the policy `shadowContacts` (see below);
  *  - a foot touching down with no ground within stepDownMax (a ledge), or ground under a planted foot steeper than
  *    maxSlope;
  *  - a fall or limp layer started by someone else, a condition strength below stopStrength, or the host (takeOver()).
@@ -55,6 +57,23 @@
  *    severe one cannot run). A leg below legGoneCap hands the body to physics.
  *  - Bleeding out (setCondition strength): the speed cap falls, staggers come at a rising rate, and below stopStrength
  *    the existing take-over ('weak') hands the body to the balance and the injury director's slow collapse.
+ *
+ * Contacts between characters (docs/EXTERNAL-POSE-NOTES.md, measured there): the backend cannot switch collision off
+ * between two characters (each character is its own collision group), so the shadows still touch; what this object
+ * controls is whether a touch hands a body to physics.
+ *  - `shadowContacts` (option, live property), for a contact with another character's kinematic shadow:
+ *    'pair' (default): a FIRST touch between the two (they were not touching the step before) while their pelvises
+ *    close at shadowBumpSpeed or more hands BOTH bodies to physics in the same step (reason 'shadow'), so neither is
+ *    shoved by the other's infinite mass; slower touches and overlaps that persist are ignored (two walkers brushing
+ *    past or bumping: the host's own avoidance keeps them apart).
+ *    'wall': the old rule (a part more than wallDepth inside another shadow hands this body over like a wall; the other
+ *    stays kinematic and shoves it). 'ignore': never.
+ *  - `AnimatedLocomotion.ignoreContacts(world, a, b)`: contacts between characters a and b never hand either over, in
+ *    any mode of either (a host that keeps two characters apart itself, a rider and a mount, a carried body).
+ *
+ * External pose (externalPose.ts): a source with plantFeet false puts the solver in follow mode (the body is the
+ * source's pose, animPose.ts); a source's takeDiscontinuity() places the bodies at the new pose (setBodyPose) instead of
+ * moving them there, and shifts the solver's planted feet with the root.
  *
  * Allocation: none per step in 'animated' (events and mode switches allocate a little).
  */
@@ -79,7 +98,9 @@ import { partPointToWorld } from '../../../bodyFrame.js';
 import { handContactPoint } from '../../../ik/arm.js';
 
 export type AnimMode = 'off' | 'animated' | 'blending' | 'physical' | 'fallen' | 'clip';
-export type TakeoverReason = 'impulse' | 'contact' | 'wall' | 'ledge' | 'slope' | 'host' | 'fall' | 'weak' | 'handover' | 'wound';
+export type TakeoverReason = 'impulse' | 'contact' | 'wall' | 'ledge' | 'slope' | 'host' | 'fall' | 'weak' | 'handover' | 'wound' | 'shadow';
+/** What a contact with another animated character's kinematic shadow does (AnimatedLocomotion.shadowContacts). */
+export type ShadowContactPolicy = 'pair' | 'wall' | 'ignore';
 
 export type AnimEvent =
   | { type: 'takeover'; reason: TakeoverReason; part: string; time: number;
@@ -134,6 +155,8 @@ export interface AnimatedLocomotionOptions {
   readonly seed?: number;
   /** Params of the reactions while moving (moveReact.ts MOVE_REACT_PARAMS). */
   readonly moveReact?: Partial<MoveReactParams>;
+  /** Contacts with another animated character's shadow (see the header). Default 'pair'. */
+  readonly shadowContacts?: ShadowContactPolicy;
 }
 
 /** Grade of the last hit while animated ('light' | 'medium' | 'heavy'), for a host's readout. */
@@ -141,8 +164,20 @@ export interface AnimHitGrade { grade: '' | 'light' | 'medium' | 'heavy'; part: 
 
 const ANIM_LAYER_ID = 'animPose';
 const FALL_LAYERS: readonly string[] = ['bodyFall', 'limp'];
-/** Kinematic bodies of every animated character (contacts with them are treated as static). */
-const kinematicBodies = new Set<number>();
+/** Kinematic bodies of every animated character, per world (contacts with them are treated as static). Per world: body
+ *  ids are small integers that every world reuses, so one set for all worlds made a body of another (or a disposed) world
+ *  count as an animated shadow here. */
+const kinematicByWorld = new WeakMap<World, Set<number>>();
+function kinematicSetOf(world: World): Set<number> {
+  let s = kinematicByWorld.get(world);
+  if (s === undefined) { s = new Set<number>(); kinematicByWorld.set(world, s); }
+  return s;
+}
+/** Per world: the AnimatedLocomotion owning each character body (a 'pair' shadow contact takes the other over too). */
+const ownerByWorld = new WeakMap<World, Map<number, AnimatedLocomotion>>();
+/** Per world: character id pairs whose contacts never hand a body over (key: lo · 2^20 + hi). */
+const ignoredByWorld = new WeakMap<World, Set<number>>();
+const pairKey = (a: number, b: number): number => (a < b ? a * 1048576 + b : b * 1048576 + a);
 /** A gait without a flight phase for this long (s) is a walk: the limp's uneven clock applies (see advance). */
 const LIMP_WALK_TIME = 0.5;
 const PS = 7;
@@ -160,6 +195,15 @@ export class AnimatedLocomotion {
   private _mode: AnimMode = 'off';
   private modeT = 0;
   private readonly world: World;
+  /** This world's set of animated (kinematic) character bodies. */
+  private readonly kinematicBodies: Set<number>;
+  private readonly owners: Map<number, AnimatedLocomotion>;
+  /** Policy for contacts with another character's kinematic shadow (header). Live. */
+  shadowContacts: ShadowContactPolicy;
+  /** Other characters' ids this one touched (non-speculative) in the last checked step / this step ('pair'). */
+  private touchPrev = new Set<number>();
+  private touchNow = new Set<number>();
+  private readonly otherChar = new Map<number, number>();
   private readonly sample: GaitSample;
   private readonly states: Float32Array;
   private readonly bodyPart = new Map<number, number>();
@@ -231,12 +275,19 @@ export class AnimatedLocomotion {
 
   constructor(world: World, character: Character, options: AnimatedLocomotionOptions = {}) {
     this.world = world;
+    this.kinematicBodies = kinematicSetOf(world);
+    let own = ownerByWorld.get(world);
+    if (own === undefined) { own = new Map(); ownerByWorld.set(world, own); }
+    this.owners = own;
+    for (let i = 0; i < character.bodies.length; i++) own.set(character.bodies[i]!, this);
+    this.shadowContacts = options.shadowContacts ?? 'pair';
     this.character = character;
     const rig = character.rig;
     this.params = { ...ANIM_PARAMS, ...(options.params ?? {}) };
     this.source = options.source ?? createAnimatedGait(rig);
     this.sample = createGaitSample(rig);
     this.solver = new AnimPoseSolver(rig, world, this.params);
+    this.solver.follow = this.source.plantFeet === false;
     this.states = new Float32Array(STATE_STRIDE * rig.partCount);
     for (let i = 0; i < character.bodies.length; i++) this.bodyPart.set(character.bodies[i]!, i);
     this.handleFalls = options.handleFalls ?? true;
@@ -285,6 +336,17 @@ export class AnimatedLocomotion {
   speedCap = Infinity;
 
   setParams(p: Partial<AnimParams>): void { Object.assign(this.params, p); }
+
+  /**
+   * Contacts between characters a and b never hand either of them to physics (any AnimatedLocomotion of this world, any
+   * mode); `ignore` false restores the policy. The contacts themselves still happen: kinematic shadows push dynamic
+   * bodies, two dynamic bodies collide (the backend has no collision filter between two characters).
+   */
+  static ignoreContacts(world: World, a: Character, b: Character, ignore = true): void {
+    let s = ignoredByWorld.get(world);
+    if (s === undefined) { s = new Set(); ignoredByWorld.set(world, s); }
+    if (ignore) s.add(pairKey(a.id, b.id)); else s.delete(pairKey(a.id, b.id));
+  }
 
   /** Desired horizontal velocity (world, m/s). The animation turns toward it (or toward setFacing) and walks forward. */
   setVelocity(vx: number, vz: number): void { this.cmd[0] = vx; this.cmd[1] = vz; this.cmdDirect = false; }
@@ -374,6 +436,10 @@ export class AnimatedLocomotion {
     if (this.disposed) return;
     this.disposed = true;
     if (this._mode === 'animated' || this._mode === 'blending' || this._mode === 'clip') this.setDynamic();
+    for (let i = 0; i < this.character.bodies.length; i++) {
+      const b = this.character.bodies[i]!;
+      if (this.owners.get(b) === this) this.owners.delete(b);
+    }
     this.animLayer?.stop(0);
     (this.character as { applyImpulse: Character['applyImpulse'] }).applyImpulse = this.origImpulse;
     this._mode = 'off';
@@ -447,6 +513,15 @@ export class AnimatedLocomotion {
     const rate = animated ? rc.clockRate : 1;
     this.clock += dt * rate;
     this.source.sample(this.clock, s);
+    // a jump of the source (teleport): the solver's world state moves with the root, the bodies are placed (not moved)
+    const jump = this.source.takeDiscontinuity?.() === true;
+    if (jump) {
+      const an = s.anchor, sv0 = this.solver, ppos = s.pelvisPosition;
+      if (an !== undefined && an[0] === an[0]) {
+        const y = an[1]! === an[1]! && ppos !== undefined && ppos[1]! === ppos[1]! ? an[1]! + ppos[1]! - sv0.pelvisPos[1]! : 0;
+        sv0.shift(an[0]! - sv0.root[0]!, y, an[2]! - sv0.root[1]!);
+      }
+    }
     // the limp's uneven clock carries the root motion with it (planted feet stay planted); the stagger moves the root
     if (rate !== 1) { s.rootVelocity[0] = s.rootVelocity[0]! * rate; s.rootVelocity[2] = s.rootVelocity[2]! * rate; }
     const sv = this.solver;
@@ -460,10 +535,11 @@ export class AnimatedLocomotion {
     this.solver.step(s, dt);
     const pp = this.solver.pelvisPos;
     pv[0] = pp[0]!; pv[1] = pp[1]!; pv[2] = pp[2]!;
-    pv[3] = (pp[0]! - px) / dt; pv[4] = (pp[1]! - py) / dt; pv[5] = (pp[2]! - pz) / dt;
+    if (jump) { pv[3] = 0; pv[4] = 0; pv[5] = 0; }
+    else { pv[3] = (pp[0]! - px) / dt; pv[4] = (pp[1]! - py) / dt; pv[5] = (pp[2]! - pz) / dt; }
     if (this.solver.groundLost) { this.switchToPhysics('ledge', this.character.rig.footL, true); return; }
     if (this.solver.slopeTooSteep) { this.switchToPhysics('slope', this.character.rig.footL, true); return; }
-    this.issueTargets(dt);
+    this.issueTargets(dt, this.solver.targets, jump);
     if (blending && !this.solver.blending) { this.setMode('animated'); this.emit({ type: 'animated', time: this.world.time }); }
   }
 
@@ -489,13 +565,15 @@ export class AnimatedLocomotion {
     this.startBlend(this.params.returnBlend);
   }
 
-  private issueTargets(dt: number, t: Float64Array = this.solver.targets): void {
+  /** Kinematic targets for the next step; `place`: put the bodies there first (a teleport: no velocity across it). */
+  private issueTargets(dt: number, t: Float64Array = this.solver.targets, place = false): void {
     const be = this.world.backend, bodies = this.character.bodies;
     const pos = this.pos, rot = this.rot;
     for (let i = 0; i < bodies.length; i++) {
       const o = PS * i;
       pos[0] = t[o]!; pos[1] = t[o + 1]!; pos[2] = t[o + 2]!;
       rot[0] = t[o + 3]!; rot[1] = t[o + 4]!; rot[2] = t[o + 5]!; rot[3] = t[o + 6]!;
+      if (place) be.setBodyPose(bodies[i]!, pos, rot);
       be.moveKinematic(bodies[i]!, pos, rot, dt);
     }
   }
@@ -603,11 +681,11 @@ export class AnimatedLocomotion {
       const b = c.bodies[i]!;
       be.setMotionType(b, 'kinematic');
       be.setKinematicContacts?.(b, true);
-      kinematicBodies.add(b);
+      this.kinematicBodies.add(b);
     }
   }
 
-  private setMode(m: AnimMode): void { this._mode = m; this.modeT = 0; }
+  private setMode(m: AnimMode): void { this._mode = m; this.modeT = 0; this.touchPrev.clear(); }
 
   /** All parts kinematic (contacts on), the blend from the measured body started, the anim layer running. */
   private startBlend(blend: number): void {
@@ -654,7 +732,7 @@ export class AnimatedLocomotion {
       const b = c.bodies[i]!;
       be.setKinematicContacts?.(b, false);
       be.setMotionType(b, 'dynamic');
-      kinematicBodies.delete(b);
+      this.kinematicBodies.delete(b);
     }
   }
 
@@ -779,8 +857,12 @@ export class AnimatedLocomotion {
     this.syncRoles();
     let bestJ = 0, bestI = -1, bestPart = -1, bestSign = 1;
     let wallPart = -1;
+    let pairV = 0, pairPart = -1, pairBody = -1;
     const fl = this.character.rig.footL, fr = this.character.rig.footR;
     const lying = this._mode === 'clip';
+    const ign = ignoredByWorld.get(this.world), myId = this.character.id, pol = this.shadowContacts;
+    const touch = this.touchNow;
+    touch.clear();
     for (let i = 0; i < c.count; i++) {
       const a = c.bodyA[i]!, b = c.bodyB[i]!;
       const pa = this.bodyPart.get(a), pb = this.bodyPart.get(b);
@@ -789,10 +871,26 @@ export class AnimatedLocomotion {
       const other = pa !== undefined ? b : a;
       const sign = pa !== undefined ? 1 : -1;
       const s = sep !== undefined ? sep[i]! : -d[9 * i + 6]!;
-      const mOther = kinematicBodies.has(other) ? 0 : (this.otherMass.get(other) ?? 0);
+      const oc = this.otherChar.get(other);
+      if (oc !== undefined && ign !== undefined && ign.size > 0 && ign.has(pairKey(myId, oc))) continue;
+      const kin = this.kinematicBodies.has(other);
+      if (kin && oc !== undefined && pol !== 'wall') {
+        // another animated character's shadow
+        if (pol === 'ignore' || s > SPECULATIVE) continue;
+        if (touch.has(oc)) continue;
+        touch.add(oc);
+        if (this.touchPrev.has(oc)) continue;
+        // a first touch: how fast the two bodies close (pelvis velocities, horizontal, along the line between the pelvises;
+        // the touching limbs' own speed says little: a forearm swinging past closes at 3.5 m/s, measured)
+        const vc = this.pelvisClosing(this.owners.get(other));
+        if (vc >= p.shadowBumpSpeed && vc > pairV) { pairV = vc; pairPart = part; pairBody = other; }
+        continue;
+      }
+      const mOther = kin ? 0 : (this.otherMass.get(other) ?? 0);
       if (mOther > 0) {
         if (s > SPECULATIVE) continue;
         const vc = cls !== undefined ? cls[i]! : d[9 * i + 7]!;
+        if (vc < p.bumpSpeed) continue; // a slow bump (bumpSpeed 0: never)
         const J = mOther * (vc > 0 ? vc : 0);
         if (J > bestJ) { bestJ = J; bestI = i; bestPart = part; bestSign = sign; }
         continue;
@@ -809,12 +907,20 @@ export class AnimatedLocomotion {
       else if (sp > -p.wallDepth) continue;
       wallPart = part;
     }
+    const tp = this.touchPrev; this.touchPrev = touch; this.touchNow = tp;
     if (bestJ > p.contactImpulse && bestI >= 0) {
       const o = 9 * bestI, k = p.contactShare * bestJ * bestSign;
       this.jv[0] = d[o + 3]! * k; this.jv[1] = d[o + 4]! * k; this.jv[2] = d[o + 5]! * k;
       this.jp[0] = d[o]!; this.jp[1] = d[o + 1]!; this.jp[2] = d[o + 2]!;
       this.switchToPhysics('contact', bestPart, true);
       this.origImpulse.call(this.character, bestPart, this.jv, this.jp);
+      return true;
+    }
+    if (pairPart >= 0) {
+      // both shadows go physical in this step: neither shoves the other with an infinite mass
+      const partner = this.owners.get(pairBody);
+      this.switchToPhysics('shadow', pairPart, true);
+      if (partner !== undefined && partner !== this) partner.shadowTakeover(pairBody);
       return true;
     }
     if (wallPart >= 0) {
@@ -824,12 +930,32 @@ export class AnimatedLocomotion {
     return false;
   }
 
+  /** Horizontal closing speed (m/s, > 0 approaching) of this pelvis and another animated character's (last targets). */
+  private pelvisClosing(o: AnimatedLocomotion | undefined): number {
+    if (o === undefined) return 0;
+    const a = this.pelvis, b = o.pelvis;
+    const dx = b[0]! - a[0]!, dz = b[2]! - a[2]!, l = Math.hypot(dx, dz);
+    if (l < 1e-6) return 0;
+    return ((a[3]! - b[3]!) * dx + (a[5]! - b[5]!) * dz) / l;
+  }
+
+  /** The other side of a 'pair' shadow contact: physical now (its touched body `body`). */
+  private shadowTakeover(body: number): void {
+    const m = this._mode;
+    if (m !== 'animated' && m !== 'blending' && m !== 'clip') return;
+    this.switchToPhysics('shadow', this.bodyPart.get(body) ?? this.character.rig.pelvis, true);
+  }
+
   private syncRoles(): void {
     const w = this.world;
     if (w.bodiesVersion === this.rolesVersion) return;
     this.rolesVersion = w.bodiesVersion;
     this.otherMass.clear();
-    for (const v of w.bodyViews) if (v.role !== 'static') this.otherMass.set(v.body as number, v.mass);
+    this.otherChar.clear();
+    for (const v of w.bodyViews) {
+      if (v.role !== 'static') this.otherMass.set(v.body as number, v.mass);
+      if (v.role === 'character' && v.character >= 0) this.otherChar.set(v.body as number, v.character);
+    }
   }
 
   /** Character.applyImpulse while this object exists. */

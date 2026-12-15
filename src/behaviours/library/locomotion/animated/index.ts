@@ -1,5 +1,6 @@
 /** Animated locomotion (kinematic animation with a physical take-over); see animatedLocomotion.ts. */
-export { AnimatedLocomotion, ANIM_LAYER_ID, type AnimEvent, type AnimMode, type AnimatedLocomotionOptions, type AnimHitGrade, type TakeoverReason } from './animatedLocomotion.js';
+export { AnimatedLocomotion, ANIM_LAYER_ID, type AnimEvent, type AnimMode, type AnimatedLocomotionOptions, type AnimHitGrade, type ShadowContactPolicy, type TakeoverReason } from './animatedLocomotion.js';
+export { createExternalPoseSource, type DeriveRule, type ExternalPoseOptions, type ExternalPoseSource } from './externalPose.js';
 export { MoveReactions, MOVE_REACT_PARAMS, type MoveReactParams } from './moveReact.js';
 export { createAnimatedGait, type AnimatedGaitOptions, type AnimatedGaitSource } from './animatedGait.js';
 export { AnimPoseSolver, type GroundQuery } from './animPose.js';

@@ -18,6 +18,15 @@ export interface AnimParams {
   /** Share of that contact impulse applied to the now physical body at the take-over (the object already bounced off
    *  the animated, infinitely heavy body; this is the part of its momentum a real body of finite mass would have taken). */
   contactShare: number;
+  /** Closing speed (m/s) below which a contact with a dynamic body is not a hit at all (a slow bump: leaning on a
+   *  physical character, brushing past it). 0 = every contact counts (the default; see docs/EXTERNAL-POSE-NOTES.md for
+   *  what a higher value trades: the kinematic body then pushes the other with its infinite mass instead of yielding). */
+  bumpSpeed: number;
+  /** shadowContacts 'pair': at the first touch of two animated characters' shadows, the speed (m/s) at which their
+   *  pelvises close (horizontal, along the line between them) at or above which both are handed to physics (slower
+   *  first touches and persisting overlaps are ignored). Measured (scripts/dev/shadow-contacts.ts): two walkers head-on
+   *  close at 2.8 m/s (ignored), a 3.5 m/s run into a standing character at 3.5, two runners at 7. */
+  shadowBumpSpeed: number;
   /** Penetration (m) of a part into a static or animated body (a wall, another animated character) that hands the body
    *  to physics. Feet: twice this, and only against a surface steeper than groundCos (a riser, a wall), never a step edge. */
   wallDepth: number;
@@ -87,6 +96,8 @@ export const ANIM_PARAMS: Readonly<AnimParams> = Object.freeze({
   partImpulse: Object.freeze({}),
   contactImpulse: 12,
   contactShare: 0.5,
+  bumpSpeed: 0,
+  shadowBumpSpeed: 3,
   wallDepth: 0.01,
   groundCos: 0.3,
   maxSlope: 35,

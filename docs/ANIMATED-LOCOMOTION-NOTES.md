@@ -27,7 +27,13 @@ injuryDirector.setLocomotion(anim);  // strength caps the speed; below stopStren
 A host supplies its own animation by passing any `GaitPoseSource` as `source` (joint rotations per step, root
 velocity, yaw rate, foot contact flags; optional `pelvisPosition`). The built-in placeholder is `createAnimatedGait(rig)`
 (the procedural gait plus stand / start / stop / turn in place through the same interface). Parts and joints are looked
-up by name; both rigs (19 parts, 21 with `spineSegments: 4`) are tested.
+up by name; both rigs (19 parts, 21 with `spineSegments: 4`) are tested. The `GaitSample` contract (frames, units,
+pose convention, contact and planting) is documented field by field in `gaitSource.ts`.
+
+A host that animates its own skeleton passes `createExternalPoseSource(rig, { clock: world })` as `source` and pushes
+its bones' world rotations and the hips position once per rendered frame; contacts between two animated characters
+are governed by `shadowContacts` (default `'pair'`) and `AnimatedLocomotion.ignoreContacts`. Both are described, with
+measurements, in [EXTERNAL-POSE-NOTES.md](EXTERNAL-POSE-NOTES.md).
 
 ## Design
 
