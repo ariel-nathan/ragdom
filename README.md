@@ -5,7 +5,7 @@ Active ragdolls for the browser.
 A ragdom character is a physics body with muscles. It balances, falls, reacts to hits, gets up and walks.
 The core is TypeScript and does not depend on a render engine. A Three.js binding is included.
 
-**Demo: <https://sinew.arielnathan.com>**
+**Demo: <https://ragdom.arielnathan.com>**
 
 > **Status:** pre-1.0. The API can change. The npm package `ragdom` is not published yet.
 

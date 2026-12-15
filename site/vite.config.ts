@@ -1,5 +1,5 @@
 /**
- * Public website (https://sinew.arielnathan.com). Build: `npm run build:site` (records the clips, then this config),
+ * Public website (https://ragdom.arielnathan.com). Build: `npm run build:site` (records the clips, then this config),
  * output in site/dist. Preview the built output only: `npx vite preview --config site/vite.config.ts`.
  *
  * - The landing shell (index.html, style, main.ts) never imports three or the library; the live demo

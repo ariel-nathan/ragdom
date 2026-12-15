@@ -39,7 +39,7 @@ A development tool, not part of the library: a Three.js viewer with a live simul
 behaviour sliders, wound and fall markers, a recorder) and a replay mode for `.rec` recordings (`?replay=<url>`, or
 drop a `.rec` file on the page). The record button downloads the live session as a `.rec` you can attach to an issue.
 URL parameters include `seed`, `characters`, `terrain`, `walking=1`, `getup=1`, `falls=`, `arms=`, `balance=A|B`, `tone`
-and `pin=1` (see `sandbox/src/main.ts`). The live demo is at <https://sinew.arielnathan.com>.
+and `pin=1` (see `sandbox/src/main.ts`). The live demo is at <https://ragdom.arielnathan.com>.
 
 The dev server also serves the git-ignored `reports/` folder at `/reports/` so a recording a judge wrote can be opened
 with `?replay=/reports/<...>.rec`.
