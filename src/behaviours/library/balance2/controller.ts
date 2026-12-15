@@ -489,6 +489,16 @@ export const BALANCE_B_TUNING = {
   // hopLead (s): the capture point is taken hopLead s ahead instead of hopDur (0 = hopDur)
   // hopClW: how far across from the hop's target the other foot closes (m; 0 = stanceWidth)
   hopSwing: 1, hopDur: 0.21, hopOff: -0.07, hopHeight: 0.2, hopOther: 1, hopLead: 0, hopClW: 0.3,
+  // hopClFree: the announced hop-other foot, still off the ground and unloaded after the landing, closes without the 0.8 m/s
+  // body-speed wait of the closing step (that wait keeps a trailing foot's support while the body is fast; an airborne foot gives
+  // none). With the wait, its close raced the recovery step's 0.05 s gate on a speed falling through 0.8 m/s, and a 3 % speed
+  // difference between a push and its mirror (push-090/270-75: 0.799 / 0.828) took different steps 27 cm apart.
+  // hopClOut (m): such a foot closes while the capture point is within hopClOut of the landed foot (instead of 0.03), and
+  // hopClShift: its target moves from the announced point by hopClShift x the capture point's offset outside the landed foot
+  // (continuous in the state, where the 0.03 m test switched between the announced point and a recovery step ~0.2 m apart)
+  // (round 24: decide push 75 pass 30 -> 45 of 80, total pass 1503 -> 1517; mirrored first two steps within 2 frames and
+  // 3 cm at push 65-80 and 95 N·s, was 65, 70, 85)
+  hopClFree: 1, hopClOut: 0.08, hopClShift: 2,
   dorsiCap: 2, dorsiModes: 7, dorsiSw: 1, dorsiSlope: 4, dorsiReach: 1, // (round 22 default dorsiCap 2, dorsiReach 1) (dorsiReach 1: in a swing never above the swing foot's touchdown reach height; (dorsiSlope: deg, only feet on ground rising forward by more than this; dorsiModes: bitmask of the modes it acts in, 1 << mode: STAND 1, SHIFT 2, SWING 4; dorsiSw: in a swing only up to this phase)
   // dragAir (s): also a trailing foot that has just come off the ground unloaded (off for at most dragAir s, sole within 3 cm):
   // pulled off by the body moving away, it would otherwise slide or hang unannounced until the closing wait ends (0 = off)
@@ -2330,15 +2340,17 @@ export function createBalanceBController(params: BalanceBParams, rig: RigInfo): 
     const setGo = (BALANCE_B_TUNING.closeSet > 0 && v.setT >= BALANCE_B_TUNING.closeSetT)
       || (BALANCE_B_TUNING.closeDeg > 0 && sinceLand >= BALANCE_B_TUNING.closeDegT && v.speed < BALANCE_B_TUNING.closeDegV
         && v.marginNow < BALANCE_B_TUNING.closeDegM && v.marginNow > -0.1 && staggered());
-    if (params.recentre && !splitHold && (v.refHold || offGo || setGo || trDrag) && v.lastFoot >= 0 && sinceLand > closeAfter && v.speed < 0.8 && stance[0] === 1 && stance[1] === 1) {
+    const hopFree = BALANCE_B_TUNING.hopClFree > 0 && trOff && v.hopClK === 1 - v.lastFoot;
+    if (params.recentre && !splitHold && (v.refHold || offGo || setGo || trDrag) && v.lastFoot >= 0 && sinceLand > closeAfter && (v.speed < 0.8 || hopFree) && stance[0] === 1 && stance[1] === 1) {
       const tr = 1 - v.lastFoot, ld = v.lastFoot;
       (ga[0] = xi[0]!, ga[1] = xi[1]!, ga[2] = 0, clampToRectA(rect[ld]!, ga, v2));
-      const dIn = Math.sqrt((xi[0]! - v2[0]!) ** 2 + (xi[1]! - v2[1]!) ** 2);
-      if ((load[tr]! < 0.25 || setGo) && (dIn < 0.03 || (trAir && dIn < BALANCE_B_TUNING.dragAirIn) || offGo || setGo || (trDrag && BALANCE_B_TUNING.dragGo < 3)) && (offGo || (trDrag && BALANCE_B_TUNING.dragGo === 1) || abnormalStance() >= 0 || (setGo && BALANCE_B_TUNING.closeDeg > 0))) {
+      const dIn = Math.sqrt((xi[0]! - v2[0]!) ** 2 + (xi[1]! - v2[1]!) ** 2), oX = xi[0]! - v2[0]!, oZ = xi[1]! - v2[1]!;
+      if ((load[tr]! < 0.25 || setGo) && (dIn < (hopFree ? BALANCE_B_TUNING.hopClOut : 0.03) || (trAir && dIn < BALANCE_B_TUNING.dragAirIn) || offGo || setGo || (trDrag && BALANCE_B_TUNING.dragGo < 3)) && (offGo || (trDrag && BALANCE_B_TUNING.dragGo === 1) || abnormalStance() >= 0 || (setGo && BALANCE_B_TUNING.closeDeg > 0))) {
         v.setT = 0;
         if (v.hopClK === tr) {
-          // hopOther: the foot announced at the hop's take-off closes where it was announced
-          v.hopClK = -1; cand[0] = hopCl[0]!; cand[1] = hopCl[1]!;
+          // hopOther: the foot announced at the hop's take-off closes where it was announced (moved by hopClShift x the
+          // capture point's offset outside the landed foot)
+          v.hopClK = -1; cand[0] = hopCl[0]! + oX * BALANCE_B_TUNING.hopClShift; cand[1] = hopCl[1]! + oZ * BALANCE_B_TUNING.hopClShift;
           v.swingHold = 0;
           beginStep(ctx, tr, params.stepDuration, true, false);
           return;
