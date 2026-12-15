@@ -2,7 +2,7 @@
 
 Notes from the faster-walking work. The physical DCM walker (`locomotion/controller.ts`) is stable up to about 0.6 m/s.
 Above that, walking is meant to be driven by an animation: a kinematic gait reference that the fully simulated body
-tracks, as in Euphoria. This document covers the design, the measured numbers and what failed.
+tracks, as in animation-driven simulated characters in games. This document covers the design, the measured numbers and what failed.
 
 **Summary.** The pieces are built and are off by default: the pose-source interface, the procedural walk/jog, the
 tracker layer, the switch between walker and tracker, the push hand-over and the walking report. With the feature

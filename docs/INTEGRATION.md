@@ -171,7 +171,7 @@ mobile devices. Measure in your target browser before committing to a character 
 - No models are included. The built-in mannequin is generated from the rig's shapes.
 - Models you load must be licensed for your use. Check the licence of every character asset and of the animation clips
   you ship; some free model sites forbid use in redistributed binaries.
-- The baked walking and get-up clips come from the Quaternius Universal Animation Library (CC0), fitted to the sinew
+- The baked walking and running clips come from the Quaternius Universal Animation Library (CC0; the get-up clips are authored in code), fitted to the sinew
   body. Source and licence: `docs/CLIPS-NOTES.md` and `src/behaviours/library/locomotion/animated/clips/NOTICE.md`.
   If you do not use walking, import neither `enableWalking` nor `enableGetUp` and the clips stay out of your bundle.
 - Jolt Physics (MIT) is loaded through the `jolt-physics` package.
