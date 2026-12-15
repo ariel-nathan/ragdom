@@ -297,6 +297,9 @@ export class InjuryDirector {
   /** Hands that failed per wound id: bit 1 left, bit 2 right. */
   private readonly failedHands = new Map<number, number>();
   private reachStart = 0;
+  /** A wound out of a person's reach (behind the back, armReach 'unreachable' with outOfReach): the hand stays at the nearest
+   *  point it gets to (no pressure) until this model time, then lets go; -1 none. */
+  private oorEnd = -1;
   private reachReached = false;
   private limpLayer: LayerHandle | null = null;
   private limpDead = false;
@@ -766,6 +769,19 @@ export class InjuryDirector {
         // after it got there, 'unreachable' with a small residual means the held hand sits a little off the exact point
         // (armReach's held-off timer; measured residual 2.6 cm on a back-of-thigh hold): keep the hold, do not switch
         const res = Number((e.data as { residual?: number } | undefined)?.residual ?? 1);
+        if (e.type === 'unreachable' && (e.data as { outOfReach?: boolean } | undefined)?.outOfReach === true) {
+          // out of a person's reach (between the shoulder blades, say): no other hand gets it and it is not tried again
+          // until healed; the hand stays as near as it gets, a while (the clutch time), then lets go
+          this.unreachable.add(wid);
+          this.handEvent(wid, hand, 'unreachable');
+          if (this.oorEnd < 0) {
+            let sev = 0.5;
+            for (let k = 0; k < this.model.wounds.length; k++) if (this.model.wounds[k]!.id === wid) sev = this.model.wounds[k]!.severity;
+            const o = this.opts;
+            this.oorEnd = this.model.time + Math.min(o.clutchMax, Math.max(o.clutchMin, 2 + o.clutchGain * sev * (0.5 + 0.5 * this.model.pain)));
+          }
+          continue;
+        }
         if ((this.reachedMask & bit) !== 0 && res < HELD_OFF_MAX) continue;
         if (this.reachReached && res < HELD_OFF_MAX && bit === 0) continue;
         // two hands: one cannot get there → go on with the other (no lift); the wound gets one hand from now on
@@ -774,7 +790,11 @@ export class InjuryDirector {
         return;
       }
     }
-    if (rl.status === 'failed' || rl.status === 'stopped') { this.model.setPressure(wid, false); this.reachLayer = null; this.handEvent(wid, this.reachHand, 'released'); return; }
+    if (rl.status === 'failed' || rl.status === 'stopped') { this.model.setPressure(wid, false); this.reachLayer = null; this.oorEnd = -1; this.handEvent(wid, this.reachHand, 'released'); return; }
+    if (this.oorEnd >= 0) {
+      if (this.model.time >= this.oorEnd) { const hand = this.reachHand; this.stopReach(); this.handEvent(wid, hand, 'letGo'); }
+      return;
+    }
     // no terminal event in time: treated as lost (the reach may be stuck without saying so)
     if (!this.reachReached && this.model.time - this.reachStart >= this.opts.reachTimeout) this.failHand(wid, this.reachHand, 'timeout');
   }
@@ -842,6 +862,7 @@ export class InjuryDirector {
 
   private stopReach(): void {
     if (this.reachLayer) { this.reachLayer.stop(0.4); this.model.setPressure(this.reachWound, false); }
+    this.oorEnd = -1;
     this.reachLayer = null;
     this.reachWound = -1;
     this.reachedMask = 0;
@@ -930,6 +951,7 @@ export class InjuryDirector {
     this.reachHand = hand;
     this.reachStack = stack;
     this.reachStart = m.time;
+    this.oorEnd = -1;
     this.reachReached = false;
     this.reachedMask = 0;
     this.reachResolved = '';
@@ -966,6 +988,8 @@ export class InjuryDirector {
         else if (e.type === 'unreachable' || e.type === 'assistNeeded') {
           const res = Number((e.data as { residual?: number } | undefined)?.residual ?? 1);
           if (this.r2Reached && res < HELD_OFF_MAX) continue;
+          // (out of a person's reach: not tried again until healed)
+          if ((e.data as { outOfReach?: boolean } | undefined)?.outOfReach === true) this.unreachable.add(this.r2Wound);
           this.handEvent(this.r2Wound, this.r2Hand, 'unreachable');
           this.r2RetryAt.set(this.r2Wound, m.time + 2 * this.opts.reachRetry);
           this.stopSecond(false);
