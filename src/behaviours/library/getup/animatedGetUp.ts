@@ -70,7 +70,7 @@ export interface AnimatedGetUpParams {
 }
 
 export const ANIMATED_GETUP_PARAMS: AnimatedGetUpParams = {
-  settleSpeed: 0.2, settleTime: 0.6, delay: 0.5, minConsciousness: 0.6, minStrength: 0.5, minLegCap: 0.6, minInjuredLegCap: 0.35,
+  settleSpeed: 0.2, settleTime: 0.4, delay: 0.15, minConsciousness: 0.6, minStrength: 0.5, minLegCap: 0.6, minInjuredLegCap: 0.35,
   minArmCap: 0.6, blockedWait: 1, maxCandidates: 4, auto: true,
 };
 
@@ -175,7 +175,8 @@ export class AnimatedGetUp {
       const ev = c.behaviours.events;
       for (let i = 0; i < ev.length; i++) {
         const e = ev[i]!;
-        if (e.type === 'atRest' && e.behaviour === 'bodyFall' && (this.state === 'idle' || this.state === 'standing')) this.arm();
+        // 'lowered' (trunk on the ground) arms early: the settle below then decides, without waiting for the fall's own rest dwell
+        if ((e.type === 'atRest' || e.type === 'lowered') && e.behaviour === 'bodyFall' && (this.state === 'idle' || this.state === 'standing')) this.arm();
         if (e.type === 'balanceLost' && this.state === 'standing' && !this.hostAnim) {
           this.counts.fallsAfterStanding++;
           if (this.options.handleFalls ?? true) startFall(c);

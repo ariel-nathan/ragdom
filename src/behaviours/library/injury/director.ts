@@ -35,7 +35,10 @@ import { JOINT_SLOT_RIG, KIND_SPECS, LIMB_ARM_L, LIMB_ARM_R, zoneOf, ZONE_SPECS,
 /** What the director needs of a walking controller (locomotion's CharacterController satisfies it; injury does not
  *  import locomotion): the condition it walks with. */
 export interface InjuryLocomotionHandle {
-  setCondition(c: { strength?: number; favourLeft?: number; favourRight?: number }): void;
+  setCondition(c: { strength?: number; favourLeft?: number; favourRight?: number; holding?: boolean }): void;
+  /** Optional: a wound the hand will go to was just made. An animation-driven walker hands the body to physics here
+   *  (a kinematic arm cannot reach); a physical walker needs nothing. */
+  onWound?(): void;
 }
 
 const FIXED = 1 / 60;
@@ -253,7 +256,7 @@ export class InjuryDirector {
   /** Rig joint indices per JOINT_SLOTS entry (the clavicle with the shoulder). */
   private readonly slotJoints: readonly Int32Array[];
   private loco: InjuryLocomotionHandle | null = null;
-  private readonly locoCond = { strength: 1, favourLeft: 0, favourRight: 0 };
+  private readonly locoCond = { strength: 1, favourLeft: 0, favourRight: 0, holding: false };
   /** Why the fall started: '' none, 'descent', 'legGone', 'balanceLost', 'unconscious'. */
   private fallCause = '';
   private favourCmdL = 0;
@@ -379,6 +382,7 @@ export class InjuryDirector {
     }, zone, side);
     if (hit.applyImpulse !== false && imp > 0) c.applyImpulse(part, [d[0] * imp, d[1] * imp, d[2] * imp], point);
     if (!wasDead && !this.model.dead) this.react(zone, side, kind, imp, d, point, w.severity);
+    if (this.loco?.onWound && this.opts.reach && w.severity >= this.opts.reachMinSeverity) this.loco.onWound();
     this.writeState();
     return w;
   }
@@ -1044,7 +1048,7 @@ export class InjuryDirector {
     // the walking controller: the same strength and favour, once per step (no allocation: one reused object)
     if (this.loco) {
       const k = this.locoCond;
-      k.strength = m.strength; k.favourLeft = fl; k.favourRight = fr;
+      k.strength = m.strength; k.favourLeft = fl; k.favourRight = fr; k.holding = this.reachWound >= 0;
       this.loco.setCondition(k);
     }
     if (fl === this.favourCmdL && fr === this.favourCmdR) return;

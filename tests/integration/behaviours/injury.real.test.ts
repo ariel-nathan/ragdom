@@ -96,7 +96,7 @@ describe('InjuryDirector (real world)', () => {
     const d = new InjuryDirector(c, { locomotion: handle });
     for (let k = 0; k < 30; k++) { world.step(); d.update(); }
     expect(calls.length).toBe(30);
-    expect(calls[29]).toEqual({ strength: 1, favourLeft: 0, favourRight: 0 });
+    expect(calls[29]).toEqual({ strength: 1, favourLeft: 0, favourRight: 0, holding: false }); // holding: a hand is on a wound
     d.applyHit({ part: 'thigh_l', direction: [0, 0, -1], impulse: 10, kind: 'bullet', damage: 0.5, arterial: false });
     for (let k = 0; k < 60; k++) { world.step(); d.update(); }
     expect(calls.length).toBe(90);

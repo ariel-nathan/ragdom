@@ -206,6 +206,7 @@ function runIn(world: World, s: Phase5Scenario): Phase5Analysis {
     condition: () => ({ ...(s.condition ?? {}), consciousness: unconscious(simT) ? 0 : 1 }),
   });
   const N = Math.round(DURATION * 60);
+  let quietT = 0;
   let fell = false, startPose = '', clip = '', refused = '', restT = Number.NaN, startT = Number.NaN, handoverT = Number.NaN;
   let stood = false, lost = false, pen = 0, clipPen = 0, lim = 0, fallLim = 0, handoverDv = 0, shoveT = Number.NaN, shoveSpeed = 0;
   let fallRestarted = false, stoodAgain = false, obstaclePlaced = false, secondHandover = Number.NaN;
@@ -253,11 +254,16 @@ function runIn(world: World, s: Phase5Scenario): Phase5Analysis {
       const e = ev[k]!;
       if (e.type === 'balanceLost' && !fell && !anim) { fell = true; startFall(c); }
       if (e.type === 'balanceLost' && Number.isFinite(handoverT) && simT < handoverT + HOLD) lost = true;
-      if (e.type === 'atRest' && e.behaviour === 'bodyFall') {
-        log('atRest');
+      // the get-up arms at 'lowered' (trunk down) or atRest, whichever comes first: obstacles go in then
+      if ((e.type === 'atRest' || e.type === 'lowered') && e.behaviour === 'bodyFall') {
+        log(e.type);
         if (Number.isNaN(restT)) restT = simT;
-        if (s.obstacle && !obstaclePlaced) { addObstacle(world, c, s.obstacle, terrain, gu); obstaclePlaced = true; }
       }
+    }
+    // obstacles go in once the lowered body has been quiet for 0.2 s: the pose the get-up will match, before its settle (0.55 s) ends
+    if (s.obstacle && !obstaclePlaced && Number.isFinite(restT)) {
+      quietT = c.sensors.maxPartSpeed < 0.2 ? quietT + 1 / 60 : 0;
+      if (quietT >= 0.2) { addObstacle(world, c, s.obstacle, terrain, gu); obstaclePlaced = true; }
     }
     if (anim) for (const e of anim.events) {
       if (e.type === 'takeover') { if (!fell) { fell = true; anim.setVelocity(0, 0); } log(`takeover:${e.reason}`); }

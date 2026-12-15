@@ -58,7 +58,7 @@ import { AnimPoseSolver } from './animPose.js';
 import { ANIM_PARAMS, type AnimParams } from './params.js';
 
 export type AnimMode = 'off' | 'animated' | 'blending' | 'physical' | 'fallen' | 'clip';
-export type TakeoverReason = 'impulse' | 'contact' | 'wall' | 'ledge' | 'slope' | 'host' | 'fall' | 'weak' | 'handover';
+export type TakeoverReason = 'impulse' | 'contact' | 'wall' | 'ledge' | 'slope' | 'host' | 'fall' | 'weak' | 'handover' | 'wound';
 
 export type AnimEvent =
   | { type: 'takeover'; reason: TakeoverReason; part: string; time: number;
@@ -138,6 +138,7 @@ export class AnimatedLocomotion {
   private balParams: Record<string, unknown>;
   private readonly handleFalls: boolean;
   private readonly autoReturn: boolean;
+  private holding = false;
   private readonly stopStrength: number;
   private strength = 1;
   private favour = Float64Array.of(0, 0);
@@ -216,7 +217,8 @@ export class AnimatedLocomotion {
   setCommand(speed: number, turnRate: number): void { this.direct[0] = speed; this.direct[1] = turnRate; this.cmdDirect = true; }
 
   /** Injury / health condition (InjuryLocomotionHandle). Strength caps the speed; below stopStrength → physics. */
-  setCondition(c: { strength?: number; favourLeft?: number; favourRight?: number }): void {
+  setCondition(c: { strength?: number; favourLeft?: number; favourRight?: number; holding?: boolean }): void {
+    if (c.holding !== undefined) this.holding = c.holding;
     if (c.strength !== undefined) this.strength = Math.max(0, Math.min(1, c.strength));
     if (c.favourLeft !== undefined) this.favour[0] = c.favourLeft;
     if (c.favourRight !== undefined) this.favour[1] = c.favourRight;
@@ -236,6 +238,10 @@ export class AnimatedLocomotion {
   takeOver(reason: TakeoverReason = 'host'): void {
     if (this._mode === 'animated' || this._mode === 'blending' || this._mode === 'clip') this.switchToPhysics(reason, this.character.rig.pelvis, true);
   }
+
+  /** InjuryLocomotionHandle: a wound the hand will go to. Physics takes the body so the arm can reach; the usual return
+   *  blends back to animation once it stands quietly. */
+  onWound(): void { this.takeOver('wound'); }
 
   /** Back to animation from a standing physical body (after a get-up, or any time the host knows it stands). */
   resumeAnimation(blend = this.params.returnBlend): void {
@@ -544,6 +550,8 @@ export class AnimatedLocomotion {
       return;
     }
     if (!this.autoReturn || this.strength < this.stopStrength + 0.1) { this.quietT = 0; return; }
+    // a hand on a wound keeps the standing body physical (a kinematic arm cannot hold); a walk command returns as usual
+    if (this.holding && (this.cmdDirect ? this.direct[0]! : hypot2(this.cmd[0]!, this.cmd[1]!)) < 0.05) { this.quietT = 0; return; }
     const s = c.sensors;
     const v = Math.hypot(s.comVel[0]!, s.comVel[2]!);
     const quiet = v < p.returnSpeed && s.footL.contact && s.footR.contact && !this.balStepInFlight && s.posture === 'upright';
