@@ -101,6 +101,7 @@ export function createMuscleSystem(
   const pairLast = new Float64Array(npair * 4); // last follower target sent (held while the leader's angle moves less than 1e-3 rad)
   const pairTop = new Int32Array(npair); // the follower's child (top body of the pair)
   for (let i = 0; i < npair; i++) pairTop[i] = rig.jointChild[pairF[i]!]!;
+  const pairShift = new Float64Array(npair * 3); // last leader target shift sent (rotation vector, held while it moves less than 1e-3 rad)
   const rvA = new Float64Array(6), rvB = new Float64Array(6);
   for (let i = 0; i < npair; i++) {
     const l = pairL[i]!, f = pairF[i]!;
@@ -170,17 +171,24 @@ export function createMuscleSystem(
    * The leader's target is shifted by r = ½ (θ_l − θ_f) + c_l / (2 k_l) · (ω_l − ω_f) (measured rotation vectors / relative
    * angular velocities, leader in the pelvis-side body's frame, follower in the middle body's frame), so at the start of
    * each step the leader's drive gives k_l (θ_cmd / 2 + r − θ_l) − c_l ω_l = k (θ_cmd − θ_l − θ_f) − c (ω_l + ω_f): today's
-   * joint law on the pair's total. Zero when the halves move together (static bends unchanged). Only while the leader's motor
-   * is on (a toned body never sleeps: createWorld applySleepPolicy), so the changing target costs no sleep. Allocation-free.
+   * joint law on the pair's total. Zero when the halves move together (static bends unchanged). The shift is held while it
+   * moves less than 1e-3 rad, like the follower target: a changed motor target wakes the bodies, so without the hold a body
+   * at rest (a toned statue the engine may put to sleep) could never sleep. Allocation-free.
    */
   function compensateLeader(states: Float32Array, i: number): void {
     const l = pairL[i]!;
     relRotation(states, pairPP[i]!, pairPC[i]!, rvA);
     relRotation(states, pairPC[i]!, pairTop[i]!, rvB);
     const g = drives[3 * l + 1]! / (2 * drives[3 * l]!);
-    const rx = 0.5 * (rvA[0]! - rvB[0]!) + g * (rvA[3]! - rvB[3]!);
-    const ry = 0.5 * (rvA[1]! - rvB[1]!) + g * (rvA[4]! - rvB[4]!);
-    const rz = 0.5 * (rvA[2]! - rvB[2]!) + g * (rvA[5]! - rvB[5]!);
+    let rx = 0.5 * (rvA[0]! - rvB[0]!) + g * (rvA[3]! - rvB[3]!);
+    let ry = 0.5 * (rvA[1]! - rvB[1]!) + g * (rvA[4]! - rvB[4]!);
+    let rz = 0.5 * (rvA[2]! - rvB[2]!) + g * (rvA[5]! - rvB[5]!);
+    const o3 = 3 * i;
+    if (hypot3(rx - pairShift[o3]!, ry - pairShift[o3 + 1]!, rz - pairShift[o3 + 2]!) < 1e-3) {
+      rx = pairShift[o3]!; ry = pairShift[o3 + 1]!; rz = pairShift[o3 + 2]!;
+    } else {
+      pairShift[o3] = rx; pairShift[o3 + 1] = ry; pairShift[o3 + 2] = rz;
+    }
     const ang = hypot3(rx, ry, rz);
     if (!(ang > 1e-9)) return;
     // the spine bodies rest axis-aligned (identity rest rotations), so a joint target is the relative rotation in the parent
