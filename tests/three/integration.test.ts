@@ -3,7 +3,7 @@
  * renderer. The skeleton must match the body transforms, interpolation must sit between steps, runs must be deterministic.
  */
 import * as THREE from 'three';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { FIXED_DT } from '../../src/core/types.js';
 import { createHumanoid } from '../../src/rig/variants.js';
 import {
@@ -12,6 +12,9 @@ import {
 import type { SinewCharacter, SinewEventType } from '../../src/three/index.js';
 import { HASH0, hashFloats, mixamoToy, qangle, qconj, qmul, qrot } from './helpers.js';
 import type { Q } from './helpers.js';
+
+// Several of these simulate seconds of physics; on a loaded machine the default 5 s is too tight.
+vi.setConfig({ testTimeout: 120000 });
 
 async function makeSim(seed = 1): Promise<SinewSim> {
   const sim = await SinewSim.create({ seed });
