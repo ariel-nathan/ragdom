@@ -67,7 +67,7 @@ export interface FallParams {
   braceTone: number; headTone: number; trunkTone: number; legTone: number;
   yieldTone: number; yieldDamping: number; trunkYieldTone: number; yieldTime: number; rollArmTone: number; rollArmLower: boolean; rollArmTime: number;
   settleDelay: number; settleSpeed: number; settleTimeout: number; relaxTime: number;
-  restPose: 'relaxed' | 'supine' | 'template'; restTrunk: boolean; restKeep: number; restTone: number; restNeckTone: number; restDamping: number; restDwell: number; lowerTime: number; holdSpeed: number; holdBlend: number; restEase: number; restEaseTime: number; restEaseTone: number; restUnload: boolean; unloadLoad: number; unloadLockDeg: number; unloadTime: number; unloadYieldTone: number; unloadLift: number; unloadFoldDeg: number; unloadArmTone: number; unloadUnder: boolean; fallSubsteps: number;
+  restPose: 'relaxed' | 'supine' | 'template'; restTrunk: boolean; restVariety: number; restKeep: number; restTone: number; restNeckTone: number; restDamping: number; restDwell: number; lowerTime: number; holdSpeed: number; holdBlend: number; restEase: number; restEaseTime: number; restEaseTone: number; restUnload: boolean; unloadLoad: number; unloadLockDeg: number; unloadTime: number; unloadYieldTone: number; unloadLift: number; unloadFoldDeg: number; unloadArmTone: number; unloadUnder: boolean; fallSubsteps: number;
   stallHeadN: number; stallTime: number;
   reach: number; reachDrop: number; reachLateral: number; reachLead: number; reachMinElbow: number; reachIterations: number;
   impactBraceTone: number; impactBraceTime: number; yieldRamp: number;
@@ -96,14 +96,12 @@ const R_ARM = 0, R_LEG = 1, R_SPINE = 2, R_NECK = 3;
 const RV_GROUPS = ['armL', 'armR', 'legL', 'legR', 'spine', 'neck'] as const;
 /** restPose relaxed: pick temperature (rad): a variant is drawn with probability ∝ exp(-d / RV_TEMP), d its summed joint angle
  *  to the measured limb (Gumbel-max with a seeded draw): the nearest is the most likely, not the only one. */
-const RV_TEMP = 0.8;
+const RV_TEMP = 1.5;
 /** restPose relaxed: added to d (rad) when the opposite limb already took the same variant (the two sides differ more often). */
 const RV_SAME = 0.4;
 /** restPose relaxed: a hand or foot this far (m) or more above the ground as the variant is picked is held up: that limb goes
  *  the whole way to its variant (no limb left propped in the air). */
 const RV_RAISED = 0.25;
-/** restPose relaxed: seeded jitter (rad, each DOF of a picked variant, uniform ±): no two picks of a variant are the same. */
-const RV_JITTER = 8 * DEG;
 
 function buildTable(rig: RigInfo, spec: FallPoseSpec): Float64Array {
   const J = rig.jointCount;
@@ -257,8 +255,8 @@ export class BodyFall {
   private readonly rvq: Float32Array[][][];
   /** joint -> variant group (index into RV_GROUPS) */
   private readonly grp: Int8Array;
-  /** The picked variants as one dof table, the measured pose at the pick eased off its limits, a scratch pose and mask, the
-   *  per-joint share of the way to the variant, and the rest class the variants were picked for (-1 none). */
+  /** The picked variants as one dof table, the measured pose (live during SETTLE), a scratch pose, the per-joint share of the
+   *  way to the variant, and the rest class the variants were picked for (-1 none). */
   private readonly vt: Float64Array;
   private readonly m0: Float32Array;
   private readonly mq: Float32Array;
@@ -513,10 +511,11 @@ export class BodyFall {
   }
 
   /**
-   * Relaxed rest: pick, for lying class `cls`, one variant per group (RV_GROUPS): the one with the least summed joint angle to
-   * the measured pose plus RV_NOISE × a seeded draw; its joints go into vt. The measured pose eased off its limits (restEase,
-   * at least 1 deg) is m0; each group's share of the way to its variant is restVariety × (0.5 .. 1, seeded) × consciousness,
-   * 1 × consciousness for a limb whose hand / foot is held RV_RAISED or more above the ground. Allocation-free.
+   * Relaxed rest: pick, for lying class `cls`, one variant per group (RV_GROUPS; the trunk keeps the template unless restTrunk):
+   * a seeded draw weighted toward the variants nearest the measured limb (RV_TEMP, RV_SAME); its joints, restVariety of the way
+   * from the template, go into vt. m0 is the measured pose (updated every SETTLE step); each limb keeps a seeded share of it up
+   * to restKeep (none for a limb whose hand / foot is held RV_RAISED or more above the ground), and the variant share is scaled
+   * by consciousness (the consciousness pull toward the measured pose does the rest). Allocation-free.
    */
   private relaxPick(ctx: BehaviourContext, cls: number): void {
     const rig = this.rig, J = this.J, p = this.params, st = ctx.sensors.states, rng = ctx.rng;
@@ -550,13 +549,17 @@ export class BodyFall {
       }
       prev = best;
       this.debug.restPick[g] = best;
-      const T = tabs[best]!;
+      // the variant restVariety of the way from the template (a seeded jitter of ±8 deg per DOF on top cost ~20 phase 3
+      // protective runs, time to rest: dropped)
+      const T = tabs[best]!, R = this.rest[cls]!, vb = p.restVariety;
       for (let j = 0; j < J; j++) {
         if (this.grp[j] !== g) continue;
-        for (let d = 0; d < 3; d++) this.vt[3 * j + d] = T[3 * j + d]! + (d < this.dofCount[j]! ? RV_JITTER * (2 * rng.next() - 1) : 0);
+        for (let d = 0; d < 3; d++) {
+          const o = 3 * j + d;
+          this.vt[o] = R[o]! + vb * (T[o]! - R[o]!);
+        }
       }
-      // limbs: the measured pose kept by a seeded share up to restKeep; trunk and neck: the whole way (a lying trunk lies flat,
-      // or curled on a side)
+      // limbs: the measured pose kept by a seeded share up to restKeep; the neck: the whole way
       let a = g < 4 ? 1 - p.restKeep * rng.next() : 1;
       if (g < 4) {
         // the limb's end (hand / foot) held up off the ground: all the way to the variant

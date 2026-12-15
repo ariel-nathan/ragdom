@@ -181,13 +181,11 @@ const SUPINE_LEGS = both([
   { hip_: [5, 8, -15], knee_: [8], ankle_: [-15] },
   { hip_: [25, 25, -30], knee_: [40], ankle_: [-10] },
   { hip_: [40, 40, -35], knee_: [75], ankle_: [0] },
-  { hip_: [30, -12, 20], knee_: [45], ankle_: [-10] },
   { hip_: [5, 25, -15], knee_: [12], ankle_: [-20] },
 ]);
 const SUPINE_ARMS = both([
   { shoulder_: [5, 35, 0], elbow_: [20] },
   { shoulder_: [0, 8, 0], elbow_: [10] },
-  { shoulder_: [35, -15, 50], elbow_: [95] },
   { shoulder_: [30, 95, -30], elbow_: [75] },
   { shoulder_: [0, 70, -20], elbow_: [60] },
 ]);
@@ -202,7 +200,6 @@ const PRONE_LEGS = both([
 const PRONE_ARMS = both([
   { shoulder_: [20, 85, -30], elbow_: [90] },
   { shoulder_: [-5, 10, 30], elbow_: [10] },
-  { shoulder_: [15, 0, 70], elbow_: [110] },
   { shoulder_: [10, 45, 0], elbow_: [25] },
 ]);
 /** On the left side (the left limbs underneath). Lower leg: a little bent, bent, straight. Upper leg: drawn up forward onto
