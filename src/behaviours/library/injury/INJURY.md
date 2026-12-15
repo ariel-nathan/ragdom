@@ -4,6 +4,45 @@ One `InjuryDirector` per character. It owns the physiology (`InjuryModel`, pure 
 body through layers on the character's behaviour stack. The host applies hits, calls `update()` after every physics
 step, reads state and events, and draws blood. Measured behaviour: `npm run phase4:report`.
 
+## Severity scale (read this first)
+
+Every wound has a severity 0..1. It is the host's `damage` when given, else `impulse / refImpulse` of the kind (clamped):
+
+| kind | refImpulse (N·s) | penetrating | stun factor |
+|---|---|---|---|
+| bullet | 30 | yes | 0.6 |
+| blunt | 80 | no (never an instant kill) | 1.4 |
+| blade | 20 | yes | 0.2 |
+| blast | 120 | yes | 1.5 |
+
+The impulse is physics (it pushes the body); the severity is the injury. They are often not the same thing in a game:
+a sidearm round carrying 18 N·s is a 0.6 bullet by this scale, which kills nowhere. Pass `damage` per weapon, or a
+weapon profile (below), when the impulse you want to push with is not the severity you mean. Worked examples (default
+tables, `timeScale` 1):
+
+- bullet, 18 N·s, no `damage`: severity 0.6. Chest: no instant kill (threshold 0.9), a heavy bleed of 7.2 ml/s
+  (0.012 L/s × 0.6) that does not clot: dead from blood loss after about 5.8 min (2.5 L), slower with the hand on it
+  (× 0.4), 1.7 min at `timeScale` 3.5. Head: no kill (0.75), but 0.6 × 0.6 = 0.36 ≥ 0.35: knocked out for 8.2 s.
+  The same round with `damage: 0.95` kills on the chest, the upper back, the neck and the head.
+- blunt, 40 N·s (a hard punch or a bat swing): severity 0.5. Never an instant kill; no bleeding below 0.6 (48 N·s);
+  head: 0.5 × 1.4 = 0.7 ≥ 0.35, knocked out for 16 s (duration capped at 2 × `knockoutTime`).
+- blade, 10 N·s (a stab): severity 0.5. Chest bleed 0.012 × 1.4 × 0.5 = 8.4 ml/s; an instant kill needs 18 N·s on the
+  chest; a blade never knocks out (0.2 stun factor).
+- blast, 60 N·s: severity 0.5. Head knocked out (0.5 × 1.5 = 0.75), an instant kill needs 90 N·s on the head and
+  108 N·s on the chest.
+
+Lethality thresholds (zone `lethal` and `knockout` in `ZONE_SPECS`; every other zone never kills outright and never
+knocks out; the impulse columns are without `damage`):
+
+| zone | instant kill at severity | bullet / blade / blast impulse | knockout at severity × stun factor | bullet / blunt / blast impulse |
+|---|---|---|---|---|
+| head | 0.75 | 22.5 / 15 / 90 N·s | 0.35 | 17.5 / 20 / 28 N·s (a blade never) |
+| neck | 0.85 | 25.5 / 17 / 102 N·s | never | — |
+| chest | 0.9 | 27 / 18 / 108 N·s | never | — |
+| upperBack | 0.95 | 28.5 / 19 / 114 N·s | never | — |
+
+`describeHit` (below) answers the same question for any hit without firing it.
+
 ## Use
 
 ```ts
@@ -21,14 +60,17 @@ for (const e of injury.events) { /* blood, sounds, UI */ }
 ```
 
 `applyHit` options: `damage` (severity 0..1, overrides the impulse-derived one), `lethal` (force / forbid an instant
-kill), `applyImpulse: false` (the host's physics already applied it). Without `point`, the hit lands on the surface
-point facing it. The impulse goes into the physics; the part, the surface point and the zone come from it.
+kill), `arterial`, `damageType`, `applyImpulse: false` (the host's physics already applied it), and (below) `weapon`,
+`mortal`, `knockout`, `knockoutDelay`, `stagger`. Without `point`, the hit lands on the surface point facing it. The
+impulse goes into the physics; the part, the surface point and the zone come from it.
 
 Readable state: `stage`, `consciousness` (0..1), `strength` (0..1), `bloodLoss` (fraction), `wounds` (records
 below), `heldWound` / `heldHand` (the hand on a wound), `woundWorldPoint(wound, out)` (where to draw it now).
 
 Host controls: `bandage(woundId?)`, `heal({ blood, closeWounds, revive, pain })` (stages go back; reach failures are
-forgotten), `setFrozen(true)` (no bleeding, no recovery), `snapshot()` / `InjuryModel.restore()` (JSON-safe),
+forgotten; `closeWounds` / `revive` also cancel a scheduled death), `setFrozen(true)` (no bleeding, no recovery, scheduled
+deaths and delayed knockouts paused), `kill()`, `scheduleDeath()`, `stabilise()`, `describeHit()`, `serialize()` /
+`InjuryDirector.restore()`, `stagger()` (all below), `snapshot()` / `InjuryModel.restore()` (the model alone, JSON-safe),
 `dispose()`, `setReachDelay(s)` (live: the delay before the hand sets off toward a new wound; reference systems use
 0.1–0.2 s to 0.5 s; a heavy bleed still sets off within 0.3 s and an arterial one within 0.1 s), `setHandsBusy(l, r)`.
 
@@ -39,7 +81,148 @@ true, `legFavour` true (`favourMax` 0.6, `favourGain` 1.5), `collapse` 'falls' (
 `reactionParams`, `conditionParams`, `onEvent`, `twoHands` true, `reachVariation` 0, `legGone` true (`legGoneCap` 0.15,
 `legGoneDelayMin` 0.5 s, `legGoneDelayMax` 1 s, `legGoneLift` true, `legGoneLiftDelayMin` 1.6 s, `legGoneLiftDelayMax` 2.2 s,
 `legGoneLiftLoose` 1, `legGoneLiftQuietSpeed` 0.05 m/s, `legGoneLiftQuietCp` 0.07 m/s, `legGoneLiftQuietTime` 2/60 s,
-`legGoneLiftWait` 0 s, `legGoneLiftMaxImpulse` 5 N·s), `looseLegs` true.
+`legGoneLiftWait` 0 s, `legGoneLiftMaxImpulse` 5 N·s), `looseLegs` true, `zones` / `kinds` (per-director tables, below),
+`mortalDelay` [2, 4] s.
+
+## Lethality control
+
+All of this is opt-in: a director without these options and hits without these fields behaves bit-identically to
+before (phase 4 run hashes unchanged).
+
+### Host kill and mortal wounds
+
+- `injury.kill()`: dead now, `dead` event with cause `'host'` (once; the body goes down through the collapse as for any
+  death). `kill({ woundId })` names the wound in the event. `kill({ reaction: true, woundId?, delay? })`: the hit reaction
+  of that wound (default the latest) plays again and death lands `delay` s later (default 0.4: the reaction's latency,
+  rise and hold); without any wound it is an immediate kill.
+- `injury.scheduleDeath(seconds, { woundId?, cause? })`: death later (cause `'mortal'` by default, or `'host'`). A
+  `mortal` event {woundId, delay, cause} now, `dead` when it runs out. A second schedule only brings it closer. Model
+  time: paused while frozen. Blood loss may kill first (cause `'bloodLoss'`).
+- `applyHit({ ..., mortal })`: a mortal wound. No instant kill (unless `lethal: true`), so the full reaction plays: the
+  flinch, the hand to the wound, the stagger; then death after the delay. `mortal: true` draws the delay from the
+  director's `mortalDelay` range (default [2, 4] s), `mortal: 3` is 3 s, `mortal: [3, 5]` a range; ranges are seeded
+  (config `seed`, wound id): same seed and hits, same delays.
+- `injury.stabilise()` cancels a scheduled death (and a delayed knockout) with a `stabilised` event; `heal({ closeWounds
+  | revive })` does too. `injury.deathIn` reads the seconds left (−1: none).
+
+### Knockout: opt-out and react first
+
+- `knockout: false` on a hit: it never knocks out. Its stun is still added but the stun it leaves is capped at 0.8
+  (consciousness stays at least 0.2 × hypoperfusion, above `unconsciousAt`; a saturated stun would knock out by itself).
+- `knockoutDelay: s`: a knockout this hit causes lands `s` seconds later, and the hit's stun comes with it: the character
+  stays conscious and reacts meanwhile, then goes down (`knockout` event at the landing, duration as an immediate one).
+  A hit under the knockout threshold is unchanged. For a head shot that should react and then die, use `mortal` (with
+  `knockout: false` if the shot would knock out first).
+
+### Weapon profiles
+
+```ts
+import { createWeaponProfile } from './src/behaviours/library/injury/index.js';
+
+const sidearm = createWeaponProfile({
+  kind: 'bullet',
+  severity: { head: 0.55, chest: 0.85, upperBack: 0.85, neck: 0.85 },   // zones not listed: impulse / refImpulse
+  refImpulse: 18,                                                       // so an 18 N·s round is severity 1 elsewhere
+  mortalZones: { head: [1.2, 2], neck: [2, 3], chest: [3, 5], upperBack: [2.5, 4] },
+  knockout: false,
+  arterial: { abdomen: true },
+  stagger: 0.6,
+});
+injury.applyHit({ part, point, direction, impulse: 18, weapon: sidearm });
+```
+
+Fields (all optional but `kind`): `refImpulse` (severity 1 at this impulse), `severity` (a number, a per-zone table, or
+`(ctx) => number` with `{ zone, side, part, impulse, kind, local }`), `lethalZones` (a list of zones that kill outright,
+or per zone `true` / `false` / a severity threshold; zones not listed: the zone table), `mortalZones` (a list, using
+`mortalDelay`, or per zone `true` / seconds / [min, max]), `knockout`, `knockoutDelay`, `arterial` (boolean or per
+zone), `stagger` (0..1). The profile is validated (unknown zone or kind, ranges) and frozen. Anything given on the hit
+itself (`damage`, `lethal`, `mortal`, `knockout`, ...) wins over the profile.
+
+### Zone and kind tables per director
+
+`new InjuryDirector(character, { zones: { chest: { lethal: 0.6 }, head: { knockout: Infinity } }, kinds: { bullet:
+{ refImpulse: 18 } } })`: `ZONE_SPECS` / `KIND_SPECS` deep-merged with these for this director only (validated: unknown
+zones, kinds or fields throw; numbers ≥ 0, Infinity only for `clotTau`, `lethal`, `knockout`; `refImpulse` > 0; `limb`
+and `reach` are structural and cannot be changed). The exported defaults are frozen and never modified.
+`injury.zoneTable` / `injury.kindTable` read the merged tables; `resolveZoneTable` / `resolveKindTable` build one;
+`InjuryModel(config, { zones, kinds })` takes the same for a model alone. The overrides are part of the saved state.
+
+### Dry run: describeHit
+
+`injury.describeHit(part, localPoint, options)` returns what `applyHit` with the same options would do now, without
+changing anything: `{ part, zone, side, kind, severity, wouldKill, wouldKnockOut, knockoutDuration, knockoutDelay,
+mortalDelay (−1: none), bleedRate (L/s), bleedClass, arterial, damageType, stun, pain, limb, impair, lethalAt,
+knockoutAt }`. `localPoint` is in the part's rest axes from its centre of mass (as `wound.local`) and is used as given
+(not projected onto the surface). Seeded outcomes (an artery in a region's edge band, the damage type, a seeded mortal
+delay) depend on the next wound id, so they are exact for the next hit only. `InjuryModel.describe(hit, zone, side)` is
+the same for a model alone.
+
+### Stagger and push budget
+
+`staggerImpulse(character, { direction, strength = 0.8, hips = 0.6, budget = 'justHit' })` (also `injury.stagger(...)`
+and `applyHit({ ..., stagger: strength })` along the hit): a trunk-snap couple, the chest driven along the push by k
+and the pelvis the other way by 0.6 k, k = strength × the measured couple budget for that direction in the character's
+frame (the four directions blended by squared cosines). The trunk snaps hard while the centre of mass gets only 0.4 k.
+Returns `{ chest, pelvis, net, budget }` (N·s). At the default strength a just-hit standing character travels 0.4–0.6 m
+and its chest tilts 11–26° (grid medians at the nearest measured level), and nobody fell in the test (4 directions ×
+seeds 1–3).
+
+The budget (`PUSH_BUDGET`) is measured, `npx tsx scripts/injury-push-budget.ts` (phase 2 standing body: flat ground,
+bodyBalanceB, held spawn pose, 1 s settle; one horizontal push at t = 1 s; "up" = the pelvis never below 0.6 of its
+height within 4 s; seeds 1–10; levels in 5 N·s steps, refined in 2 N·s steps next to the first failure). Per body the
+largest level at which it and every lower measured level kept ≥ 9/10 up; 19-part / 21-part body, and the table value
+(the smaller):
+
+| condition | push | back | forward | left | right |
+|---|---|---|---|---|---|
+| standing (unhurt) | net shove on the chest | 70 / 70 → 70 | 90 / 90 → 90 | 64 / 62 → 62 | 64 / 66 → 64 |
+| standing (unhurt) | couple (+k chest, −0.6 k pelvis) | 90 / 94 → 90 | 105 / 105 → 105 | 62 / 66 → 62 | 64 / 68 → 64 |
+| just hit (18 N·s chest bullet, damage 0.6, same step) | net shove on the chest | 52 / 50 → 50 | 66 / 35 → 35 | 45 / 36 → 36 | 45 / 41 → 41 |
+| just hit | couple | 64 / 62 → 62 | 46 / 70 → 46 | 44 / 46 → 44 | 44 / 48 → 44 |
+
+"back" is a push backwards (a shot from the front). The edge is sharp: one level above, typically 0–7 of 10 stay up.
+Notes on the measurement: the 21-part body pushed forward just after a hit dips at 40–45 N·s (8/10, 7/10) and holds
+again at 50–66 N·s (9–10/10); the table keeps the conservative 35. The couple carries more chest impulse than a plain
+shove in every direction after a hit, and on the unhurt body except sideways (equal there). These are this harness's numbers on a standing balance; an
+animated walker, another reaction gain or a different hit lowers them (a game integration measured a net shove of about
+20 N·s toppling a just-hit walker, on 5–10 hits): re-measure for your setup with the script's `--hit`, `--body`,
+`--mode`, `--hips` and `--levels`.
+
+## Saving and restoring
+
+```ts
+const state = injury.serialize();                       // plain JSON-safe data, { format: 'sinew.injury', version: 1, ... }
+localStorage.setItem(key, JSON.stringify(state));
+// later, on a freshly spawned character (balance running):
+const injury2 = InjuryDirector.restore(character, JSON.parse(localStorage.getItem(key)!), { onEvent, locomotion });
+```
+
+The state holds the model snapshot (every wound with its bleed and pressure, blood lost, pain, stun, knockout timers,
+the stage, a scheduled death, a delayed knockout, the config and the zone / kind overrides) and the director's own state
+(the held wound and hand, the second hand, back-offs and retries, clutches, busy hands, whether the body was down and to
+which side). Options that are code (`onEvent`, `locomotion`, `reachParams`, ...) are passed again to `restore`; the
+config and tables come from the state. `restore(..., { timeOrigin })` moves the model clock to the host's time.
+
+What continues exactly: the physiology. Tested: restored on a character spawned in another world, the model snapshot
+equals the uninterrupted run's on every one of 480 steps, bit for bit, with the same events (bleed classes, stages, the
+scheduled death on the same step), with the hand off. That holds as long as the inputs after the restore are the same:
+the hits, and the pressure, which comes from the hands.
+
+What cannot be bit-identical, and why:
+- The body. Physics state (poses, velocities, contacts) and the behaviour layers' internal state (balance, armReach,
+  bodyFall, the hit reaction's transients, the leg buckle) are not saved: the character is a fresh spawn, so its motion
+  differs from the uninterrupted one and whatever depends on motion can differ.
+- The hands. A held wound gets a new reach from the rest pose; its pressure is kept while the hand travels (assumed
+  still on). Measured on an abdomen hold (seeds 1–4): back on the wound 0.80 s after the restore, blood loss over the
+  next 4 s equal to the uninterrupted run to 0.00 %. If the new reach is knocked off or cannot get there, the pressure
+  goes off and the bleed differs. A two-hand hold presses with one hand until both are back.
+- A body that was down is put down again (a controlled descent while conscious, a fall when unconscious or dead), not
+  teleported to its lying pose.
+- Balance commands (the sinking crouch, leg favour, wounded give-ups, a lifted foot) start again from the fresh
+  balance: a sinking character's half-squat ramps again, so its descent can come up to ~3.5 s later; a legGone stagger
+  in progress starts again (same seeded delay).
+- Restoring is silent: no events for what happened before. With `timeOrigin`, wound ages match up to floating-point
+  rounding.
 
 ## Wound record
 
@@ -171,12 +354,13 @@ On a hit, in this order (each only when it applies):
 4. `bleedStart` {woundId, part, zone, rate}
 5. `stun` {level, woundId}
 6. `knockout` {duration, woundId}
-7. `dead` {cause: 'instant', woundId}
+7. `dead` {cause: 'instant', woundId}, or `mortal` {woundId, delay, cause} for a mortal wound
 8. `stageChanged` {from, to, bloodLoss}
 
 Later: `bleedStop` {woundId, reason: clotted | bandaged | healed}, `bleedStart` again (a stopped bleed picks up, e.g. pressure released),
-`pressure` {woundId, on}, `unconscious` {cause: knockout | bloodLoss}, `conscious`, `stageChanged`,
-`dead` {cause: 'bloodLoss'} (once).
+`pressure` {woundId, on}, `unconscious` {cause: knockout | bloodLoss}, `conscious`, `stageChanged`, `knockout` (a
+delayed one landing), `mortal` (a death scheduled by `scheduleDeath` / `kill({ reaction })`), `stabilised` {woundId},
+`dead` {cause: 'bloodLoss' | 'host' | 'mortal', woundId} (once).
 
 From the director, the hand on a wound: `hand` {woundId, hand, state}. A `start` always comes first. After it:
 `reached` (pressing: the bleed drops by `pressureFactor`), `lost` (knocked off, e.g. by a step: it goes back and
@@ -271,7 +455,8 @@ are the times the phase 4 judge checks.
 - Faster or slower bleed-outs: `timeScale` (5–20 suits games). A wound's rate is fixed when it is made, so writing
   `config.timeScale` affects only later wounds; `injury.model.setTimeScale(k)` changes it live (existing wounds'
   rates are rescaled; clotting times are not). Earlier or later stages: the `*Loss` fractions.
-- No instant kills: `instantKill: false`, or `lethal: false` per hit.
+- No instant kills: `instantKill: false`, or `lethal: false` per hit. Lethality per weapon and zone: weapon profiles,
+  `mortal`, per-director `zones` (Lethality control).
 - Knockouts: `knockoutTime` and `stunTau` (and the zone `knockout` thresholds).
 - Pain: `painTau`, `painFloor`.
 

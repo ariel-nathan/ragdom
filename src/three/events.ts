@@ -38,8 +38,8 @@ export interface SinewEventMap {
   stage: SinewEventBase & { from: InjuryStage; to: InjuryStage; bloodLoss: number };
   unconscious: SinewEventBase & { cause: 'knockout' | 'bloodLoss' };
   conscious: SinewEventBase;
-  /** The character died (`cause`: an instant kill or blood loss). */
-  death: SinewEventBase & { cause: 'instant' | 'bloodLoss'; woundId: number };
+  /** The character died (`cause`: an instant kill, blood loss, a host kill() or a mortal wound / scheduled death). */
+  death: SinewEventBase & { cause: 'instant' | 'bloodLoss' | 'host' | 'mortal'; woundId: number };
   /** Animated walking handed the body to physics (reason: impulse, contact, wall, ledge, slope, host, fall, weak, handover, wound). */
   walkTakeover: SinewEventBase & { reason: string; part: string };
   /** Animated walking is back in control after physics had the body. */

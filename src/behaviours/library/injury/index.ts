@@ -4,7 +4,9 @@
  *  - zones.ts     body zones, kinds, per-zone physiology table, hit point → zone
  *  - model.ts     InjuryModel: deterministic, serialisable physiology and the stage machine; events
  *  - layers.ts    injuryCondition (torque / tone scales) and hitReaction (additive responses) layers
- *  - director.ts  InjuryDirector: the host-facing object per character
+ *  - director.ts  InjuryDirector: the host-facing object per character (kill, scheduleDeath, describeHit, serialize / restore)
+ *  - weapons.ts   weapon profiles (createWeaponProfile): severity and lethality per weapon and zone
+ *  - stagger.ts   staggerImpulse and the measured push budget (PUSH_BUDGET)
  *
  * Design notes and sources (original code; ideas only):
  *  - Behaviour split (reaction burst, then reach-for-wound, stagger, then injured-on-ground) follows the public
@@ -20,4 +22,6 @@
 export * from './zones.js';
 export * from './model.js';
 export { InjuryBodyState, createInjuryConditionDef, createHitReactionDef, SLOTS as INJURY_REACTION_SLOTS } from './layers.js';
-export { InjuryDirector, type HitInput, type InjuryDirectorOptions, type InjuryLocomotionHandle } from './director.js';
+export { InjuryDirector, type DescribeHitOptions, type HitInput, type InjuryDirectorOptions, type InjuryDirectorState, type InjuryLocomotionHandle } from './director.js';
+export { createWeaponProfile, weaponArterial, weaponLethal, weaponMortal, weaponSeverity, type WeaponContext, type WeaponProfile, type WeaponSpec } from './weapons.js';
+export { PUSH_BUDGET, pushBudgetFor, staggerImpulse, type PushDirection, type PushTable, type StaggerOptions, type StaggerResult } from './stagger.js';
