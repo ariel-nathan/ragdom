@@ -18,8 +18,8 @@ type Shoulder = NonNullable<HumanoidPoseSpec['shoulder']>;
 /** Hand speed (m/s) below which the arm counts as at rest. */
 const AT_REST = 0.05;
 
-/** Seconds after going limp until the left hand stays below AT_REST (10 s = never). */
-async function releaseArm(posture: 'standing' | 'supine', shoulder: Shoulder, passiveDamping?: number): Promise<number> {
+/** Seconds after going limp until the left hand stays below AT_REST, over `seconds` (that value = never). */
+async function releaseArm(posture: 'standing' | 'supine', shoulder: Shoulder, passiveDamping?: number, seconds = 10): Promise<number> {
   const w = await createWorld({ seed: 5, muscles: passiveDamping === undefined ? {} : { passiveDamping } });
   try {
     w.addStatic({ name: 'ground', shape: { kind: 'box', halfExtents: [60, 0.5, 60] }, position: [0, -0.5, 0] });
@@ -46,7 +46,7 @@ async function releaseArm(posture: 'standing' | 'supine', shoulder: Shoulder, pa
     const st = new Float32Array(STATE_STRIDE * P);
     const o = STATE_STRIDE * c.rig.handL;
     let last = 0;
-    for (let k = 1; k <= 600; k++) {
+    for (let k = 1; k <= 60 * seconds; k++) {
       w.step();
       w.backend.readStates(c.bodies, st);
       if (Math.hypot(st[o + 7]!, st[o + 8]!, st[o + 9]!) > AT_REST) last = k / 60;
@@ -85,7 +85,9 @@ describe('passive damping of limp joints', () => {
     }, 60_000);
   }
 
+  // Watched past 10 s: the arm still swings at 10 s with a peak hand speed of ~0.4 m/s, so whether the very last step of a
+  // 10 s window is above AT_REST depends on where in a swing it falls (a turning point read 9.97 s).
   it('without the damping the forward-raised arm is still swinging after 10 s (the test can fail)', async () => {
-    expect(await releaseArm('standing', { flexion: 90 }, 0)).toBeGreaterThanOrEqual(10);
+    expect(await releaseArm('standing', { flexion: 90 }, 0, 12)).toBeGreaterThan(10);
   }, 60_000);
 });
