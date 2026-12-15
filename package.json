@@ -45,6 +45,11 @@
       "import": "./dist/sinew-three.js",
       "default": "./dist/sinew-three.js"
     },
+    "./wasm": {
+      "types": "./dist/types/index.d.ts",
+      "import": "./dist/sinew-wasm.js",
+      "default": "./dist/sinew-wasm.js"
+    },
     "./package.json": "./package.json"
   },
   "unpkg": "./dist/sinew.js",
@@ -69,11 +74,12 @@
   "scripts": {
     "dev": "vite sandbox --port 5173",
     "build:sandbox": "vite build sandbox",
+    "build:lib": "node scripts/build-lib.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:release": "vitest run public-api tests/core tests/three",
     "verify:pack": "node scripts/release/verify-pack.mjs",
-    "prepack": "npm run build:lib && node scripts/release/finish-dist.mjs",
+    "prepack": "npm run build:lib",
     "prepublishOnly": "npm run typecheck && npm run test:release",
     "spike:report": "tsx scripts/spike-report.ts",
     "core:report": "tsx scripts/core-report.ts",
