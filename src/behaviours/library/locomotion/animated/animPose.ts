@@ -21,6 +21,14 @@
  *
  * Flags of the last step (read by the controller): groundLost (a foot came down with no ground within stepDownMax),
  * slopeTooSteep (ground under a planted foot steeper than maxSlope). Allocation-free per step.
+ *
+ * Absolute root (GaitSample.anchor, a host's own animation): step 1 puts the root at the anchor's x, z and heading instead
+ * of integrating (a stagger's extra root velocity is integrated into an offset on top of it that decays with
+ * ANCHOR_OFFSET_TAU); with the anchor's ground y the pelvis height is that y + pelvisPosition.y (no ground filter).
+ * Follow mode (`follow`, set for a source whose plantFeet is false): steps 3-5 are skipped. Every joint comes from the
+ * sample, the pelvis from pelvisPosition on the root (or, without a pelvis height, the lower contact foot of the clip on
+ * the filtered ground under the root), no planting, no leg IK, no ground clamp, no extra drop or stagger offset: the
+ * kinematic body is the source's pose. `planted` then mirrors the sample's contact flags.
  */
 import type { QueryFilter, QueryHit } from '../../../../backend/types.js';
 import { hypot2 } from '../../../../core/math.js';
@@ -48,6 +56,8 @@ const LOOKAHEAD = 0.2, SWING_GROUND_RATE = 4;
 /** Hip-ankle distance (fraction of the leg length) beyond which a planted foot is released. */
 const RELEASE_EXT = 1.0;
 const PLANT_ON = 0.008, PLANT_OFF = 0.008;
+/** Decay time (s) of a stagger's root offset over an absolute (anchored) root. */
+const ANCHOR_OFFSET_TAU = 0.6;
 const RAY_UP = 0.8, RAY_LEN = 4;
 
 export class AnimPoseSolver {
@@ -123,6 +133,10 @@ export class AnimPoseSolver {
    *  drop (m; a buckling leg, a limp): the planted feet stay where they are, the legs follow by IK. 0 = off. */
   readonly rootOffset = new Float64Array(2);
   extraDrop = 0;
+  /** Follow mode (see the header): the body is the sample's pose, no planting or leg IK. */
+  follow = false;
+  /** Integrated stagger offset (world x, z) over an anchored root. */
+  private readonly anchorOff = new Float64Array(2);
 
   constructor(rig: RigInfo, private readonly world: GroundQuery, private readonly params: AnimParams) {
     this.rig = rig;
@@ -310,15 +324,47 @@ export class AnimPoseSolver {
 
   get blending(): boolean { return this.blendDur > 0 && this.blendT < this.blendDur; }
 
+  /**
+   * Move everything the solver keeps in world coordinates (planted feet, contact points, ground references, the pelvis,
+   * the targets, the blend's start pose) by (dx, dy, dz): a teleport of the root, so the feet stay planted relative to it.
+   */
+  shift(dx: number, dy: number, dz: number): void {
+    this.root[0] = this.root[0]! + dx; this.root[1] = this.root[1]! + dz;
+    for (let k = 0; k < 2; k++) {
+      this.sole[3 * k] = this.sole[3 * k]! + dx; this.sole[3 * k + 1] = this.sole[3 * k + 1]! + dy; this.sole[3 * k + 2] = this.sole[3 * k + 2]! + dz;
+      this.lowPrev[2 * k] = this.lowPrev[2 * k]! + dx; this.lowPrev[2 * k + 1] = this.lowPrev[2 * k + 1]! + dz;
+      this.gP[2 * k] = this.gP[2 * k]! + dx; this.gP[2 * k + 1] = this.gP[2 * k + 1]! + dz;
+      this.ground[k] = this.ground[k]! + dy; this.gSwing[k] = this.gSwing[k]! + dy;
+    }
+    this.gStance += dy; this.gref[0] = this.gref[0]! + dy;
+    this.pelvisPos[0] = this.pelvisPos[0]! + dx; this.pelvisPos[1] = this.pelvisPos[1]! + dy; this.pelvisPos[2] = this.pelvisPos[2]! + dz;
+    this.bPel[0] = this.bPel[0]! + dx; this.bPel[1] = this.bPel[1]! + dy; this.bPel[2] = this.bPel[2]! + dz;
+    const t = this.targets;
+    for (let i = 0; i < this.rig.partCount; i++) { t[PS * i] = t[PS * i]! + dx; t[PS * i + 1] = t[PS * i + 1]! + dy; t[PS * i + 2] = t[PS * i + 2]! + dz; }
+  }
+
   /** One step: advance the root by `dt` with sample `s` and write the new targets. */
   step(s: GaitSample, dt: number): void {
     const rig = this.rig, p = this.params, root = this.root;
     this.groundLost = false; this.slopeTooSteep = false;
-    root[2] = wrap(root[2]! + s.yawRate * dt);
-    this.setHeading();
+    const an = s.anchor;
+    const anchored = an !== undefined && an[0] === an[0];
+    if (anchored) {
+      // absolute root (a host's animation): no integration, no drift; a stagger's push decays on top of it
+      const ao = this.anchorOff, f = Math.exp(-dt / ANCHOR_OFFSET_TAU);
+      if (this.follow) { ao[0] = 0; ao[1] = 0; } else { ao[0] = ao[0]! * f + this.rootOffset[0]! * dt; ao[1] = ao[1]! * f + this.rootOffset[1]! * dt; }
+      root[0] = an![0]! + ao[0]!; root[1] = an![2]! + ao[1]!; root[2] = wrap(an![3]!);
+      this.setHeading();
+    } else {
+      root[2] = wrap(root[2]! + s.yawRate * dt);
+      this.setHeading();
+      rotateInto(this.t3, 0, this.qh, 0, s.rootVelocity, 0);
+      root[0] = root[0]! + (this.t3[0]! + this.rootOffset[0]!) * dt; root[1] = root[1]! + (this.t3[2]! + this.rootOffset[1]!) * dt;
+    }
     const qh = this.qh;
-    rotateInto(this.t3, 0, qh, 0, s.rootVelocity, 0);
-    root[0] = root[0]! + (this.t3[0]! + this.rootOffset[0]!) * dt; root[1] = root[1]! + (this.t3[2]! + this.rootOffset[1]!) * dt;
+    // the root's ground: the anchor's ground height when given (exact), else the filtered ground reference
+    const anchorY = anchored && an![1]! === an![1]! ? an![1]! : Number.NaN;
+    if (this.follow) { this.stepFollow(s, dt, anchorY); return; }
     this.clipFeet(s);
     const gr = this.gref[0]!;
     // ---- feet ----
@@ -462,19 +508,11 @@ export class AnimPoseSolver {
     this.gref[0] = this.gref[0]! + this.gref[1]! * dt;
     rotateInto(this.t3, 0, qh, 0, this.cpel, 0);
     const pp = this.pelvisPos, pq = this.pelvisRot;
-    pp[0] = root[0]! + this.t3[0]!; pp[1] = this.gref[0]! + this.t3[1]!; pp[2] = root[1]! + this.t3[2]!;
+    pp[0] = root[0]! + this.t3[0]!; pp[1] = (anchorY === anchorY ? anchorY : this.gref[0]!) + this.t3[1]!; pp[2] = root[1]! + this.t3[2]!;
     mulInto(pq, 0, qh, 0, s.pelvisRotation, 0);
     normalizeAt(pq, 0);
     // blend from the measured body
-    let u = 1;
-    if (this.blendDur > 0 && this.blendT < this.blendDur) {
-      this.blendT += dt;
-      const x = Math.min(1, this.blendT / this.blendDur);
-      u = x * x * (3 - 2 * x);
-      const b = this.bPel;
-      pp[0] = b[0]! + (pp[0]! - b[0]!) * u; pp[1] = b[1]! + (pp[1]! - b[1]!) * u; pp[2] = b[2]! + (pp[2]! - b[2]!) * u;
-      slerpInto(pq, 0, b, 3, pq, 0, u);
-    }
+    const u = this.blendPelvis(dt);
     // the host's extra drop first (a buckling knee): the reach below measures the legs from the lowered pelvis (added on
     // top of a reach drop computed without it, both lowered the pelvis for the same over-extension, and the reach drop's
     // fast filter swung back when that foot lifted: a 0.55 m/s step in the pelvis velocity, measured)
@@ -556,6 +594,58 @@ export class AnimPoseSolver {
       if (!redo) break;
       forwardKinematics(rig, pose, pp, pq, this.targets, PS);
     }
+  }
+
+  /** The blend from the measured body (startBlend) applied to pelvisPos / pelvisRot; returns its weight u (1 = done). */
+  private blendPelvis(dt: number): number {
+    if (!(this.blendDur > 0 && this.blendT < this.blendDur)) return 1;
+    const pp = this.pelvisPos, pq = this.pelvisRot;
+    this.blendT += dt;
+    const x = Math.min(1, this.blendT / this.blendDur);
+    const u = x * x * (3 - 2 * x);
+    const b = this.bPel;
+    pp[0] = b[0]! + (pp[0]! - b[0]!) * u; pp[1] = b[1]! + (pp[1]! - b[1]!) * u; pp[2] = b[2]! + (pp[2]! - b[2]!) * u;
+    slerpInto(pq, 0, b, 3, pq, 0, u);
+    return u;
+  }
+
+  /** Follow mode (header): the sample's pose on its pelvis, nothing planted or solved. */
+  private stepFollow(s: GaitSample, dt: number, anchorY: number): void {
+    const rig = this.rig, root = this.root, qh = this.qh;
+    this.clipFeet(s);
+    let base = anchorY;
+    if (!(base === base)) {
+      // no ground height from the source: the filtered ground under the root
+      const g = this.probe(root[0]!, root[1]!, this.gref[0]!);
+      const gt = g === g ? g : this.gref[0]!, w = this.params.groundRate;
+      const acc = w * w * (gt - this.gref[0]!) - 2 * w * this.gref[1]!;
+      this.gref[1] = this.gref[1]! + acc * dt;
+      this.gref[0] = this.gref[0]! + this.gref[1]! * dt;
+      base = this.gref[0]!;
+    }
+    rotateInto(this.t3, 0, qh, 0, this.cpel, 0);
+    const pp = this.pelvisPos, pq = this.pelvisRot;
+    pp[0] = root[0]! + this.t3[0]!; pp[1] = base + this.t3[1]!; pp[2] = root[1]! + this.t3[2]!;
+    mulInto(pq, 0, qh, 0, s.pelvisRotation, 0);
+    normalizeAt(pq, 0);
+    const u = this.blendPelvis(dt);
+    const pose = this.pose, sp = s.pose, J = rig.jointCount;
+    for (let j = 0; j < J; j++) {
+      const o = 4 * j;
+      if (s.weight[j]! > 0) { pose[o] = sp[o]!; pose[o + 1] = sp[o + 1]!; pose[o + 2] = sp[o + 2]!; pose[o + 3] = sp[o + 3]!; }
+      else { pose[o] = 0; pose[o + 1] = 0; pose[o + 2] = 0; pose[o + 3] = 1; }
+      if (u < 1) slerpInto(pose, o, this.bPose, o, pose, o, u);
+    }
+    if (this.additive) this.additive(pose, qh);
+    splitPairs(pose, this.pairL, this.pairF);
+    forwardKinematics(rig, pose, pp, pq, this.targets, PS);
+    for (let k = 0; k < 2; k++) {
+      this.planted[k] = s.contact[k]! > 0.5 ? 1 : 0;
+      this.soleOf(this.targets, PS, this.feet[k]!, this.sole, 3 * k);
+      const fo = PS * this.feet[k]!;
+      for (let c = 0; c < 4; c++) this.footQ[4 * k + c] = this.targets[fo + 3 + c]!;
+    }
+    this.dbg.fill(0);
   }
 }
 
