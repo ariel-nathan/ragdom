@@ -54,13 +54,19 @@ async function runPhase3(name, seed) {
   const base = byName.get(name);
   if (!base) throw new Error('unknown scenario ' + name);
   const heightAt = phase3HeightAt(name);
-  let impl = null, out = null, step = 0;
-  const dur = base.duration + DUR_EXTRA, N = Math.round(dur * 60);
+  let impl = null, out = null, step = 0, settling = '', impact = '', rollDone = '', fallStep = -1, lastFast = -1;
+  const dur = base.duration + DUR_EXTRA, N = Math.round(dur * 60), N0 = Math.round(base.duration * 60);
   const sc = { ...base, duration: dur, onAfterStep(ctx) {
     base.onAfterStep?.(ctx); step++;
     const l = ctx.character.behaviours.layers.find((x) => x.behaviour === 'bodyFall' && x.status === 'running');
-    if (l) impl = l.impl;
-    if (step === N) out = describe(ctx.character, heightAt, impl);
+    if (l) { impl = l.impl; if (fallStep < 0) fallStep = step; }
+    if (fallStep >= 0 && step < N0 && ctx.character.sensors.maxPartSpeed > 0.1) lastFast = step;
+    for (const e of ctx.character.behaviours.events) {
+      if (e.type === 'settling' && !settling) settling = e.data.posture;
+      if (e.type === 'impact' && !impact) impact = e.data.part;
+      if (e.type === 'rollDone' && !rollDone) rollDone = e.data.posture;
+    }
+    if (step === N) { out = describe(ctx.character, heightAt, impl); out.settling = settling; out.impact = impact; out.rollDone = rollDone; out.ttr = fallStep < 0 ? -1 : (lastFast - fallStep + 1) / 60; out.pick = impl ? Array.from(impl.debug.restPick) : []; }
   } };
   await runScenario(sc, (s) => createWorld({ seed: s }), { seeds: [seed] });
   return out;
@@ -81,7 +87,7 @@ async function runWalk(name, seed) {
   const rnd = () => { rs = (Math.imul(rs, 1664525) + 1013904223) >>> 0; return rs / 4294967296; };
   const tPush = T0 + 3 + 0.7 * rnd();
   const n = Math.round((tPush + 7 + DUR_EXTRA) / (1 / 60));
-  let impl = null, passed = false;
+  let impl = null, passed = false, settling = '';
   for (let i = 0; i < n; i++) {
     const t = i / 60;
     if (i === Math.round(T0 * 60)) anim.enable();
@@ -93,10 +99,11 @@ async function runWalk(name, seed) {
     world.step();
     anim.update();
     const l = c.behaviours.layers.find((x) => x.behaviour === 'bodyFall' && x.status === 'running');
+    for (const e of c.behaviours.events) if (e.type === 'settling' && !settling) settling = e.data.posture;
     if (l) { impl = l.impl; if (!passed) { passed = true; if (Object.keys(OVR).length) startFall(c, OVR); } }
   }
   const out = describe(c, () => 0, impl);
-  out.animMode = anim.mode;
+  out.animMode = anim.mode; out.settling = settling;
   anim.dispose?.();
   world.dispose();
   return out;

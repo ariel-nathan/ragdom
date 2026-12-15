@@ -85,6 +85,21 @@ function tables(runs0) {
     const sd = DIMS.map((_, i) => Math.sqrt(vs.reduce((s, v) => s + (v[i] - mean[i]) ** 2, 0) / vs.length));
     lines.push(`  ${k} mean/sd: ` + DIMS.map((d, i) => `${d} ${mean[i].toFixed(0)}/${sd[i].toFixed(0)}`).join(', '));
   }
+  // settle class (bodyFall's 'settling' posture) -> final class
+  const tr = {};
+  for (const r of runs) { const k = `${r.a.settling || '-'}->${r.a.cls}`; tr[k] = (tr[k] ?? 0) + 1; }
+  lines.push('Settle class -> final class: ' + Object.entries(tr).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}`).join(', '));
+  // time to rest (from the fall layer start; phase 3 runs only) by picked variant
+  const tt = runs.filter((r) => r.a.ttr !== undefined && r.a.ttr >= 0);
+  if (tt.length) {
+    lines.push(`Time to rest (fall start to all parts < 0.1 m/s): mean ${(tt.reduce((s, r) => s + r.a.ttr, 0) / tt.length).toFixed(2)} s, > 4 s in ${tt.filter((r) => r.a.ttr > 4).length}/${tt.length}`);
+    const G = ['armL', 'armR', 'legL', 'legR', 'spine', 'neck'];
+    for (const k of ['prone', 'supine', 'side_l', 'side_r']) {
+      const rs = tt.filter((r) => r.a.fallRest === k && r.a.pick?.length);
+      if (!rs.length) continue;
+      lines.push(`  ${k} (n ${rs.length}): ` + G.map((g, gi) => g + ' ' + [0, 1, 2, 3, 4].map((v) => { const x = rs.filter((r) => r.a.pick[gi] === v); return x.length ? `${v}:${x.length}/${(x.reduce((s, r) => s + r.a.ttr, 0) / x.length).toFixed(1)}` : ''; }).filter(Boolean).join(' ')).join(' | '));
+    }
+  }
   const cr = runs.map((r) => crossing(r.a));
   lines.push(`Legs crossed (feet swapped sides): ${cr.filter((x) => x < 0).length}/${runs.length}; feet separation mean ${(cr.reduce((s, x) => s + x, 0) / cr.length).toFixed(2)} m`);
   const moving = runs.filter((r) => r.a.maxSpeed > 0.1).length, pen = runs.filter((r) => r.a.lowest < -0.03).length;
