@@ -83,7 +83,7 @@ const FPS = 60;
 /** Contact hysteresis on the retargeted lowest sole corner: height (m) and horizontal speed (m/s); gap / blip frames. */
 const CONTACT_ON_H = 0.03, CONTACT_ON_V = 1.2, CONTACT_OFF_H = 0.05, CONTACT_OFF_V = 2.0, GAP_FILL = 5, BLIP_DROP = 2;
 
-class SourceSkeleton {
+export class SourceSkeleton {
   readonly idx = new Map<string, number>();
   constructor(readonly doc: GltfDoc) { doc.nodes.forEach((n, i) => this.idx.set(n.name, i)); }
   bone(name: string): number { const i = this.idx.get(name); if (i === undefined) throw new Error(`source bone ${name} missing`); return i; }
@@ -391,6 +391,16 @@ export function bakeUal1(rmPath: string, inplacePath?: string): { pack: ClipPack
     const partOfJoint = (j: number): string => rig.partNames[rig.jointChild[j]!]!;
     const pelvisPos = new Float32Array(3 * F), pelvisRot = new Float32Array(4 * F);
     const kneeDir = new Float64Array(3);
+    // per shoulder joint: the sinew rest upper-arm and forearm directions and the elbow hinge axis (rest world, read from
+    // the rig, so a change of the rig's arm geometry or shoulder width is followed)
+    const armOf = new Map<number, { forearm: string; u0: V; e0: V; axis: V }>();
+    for (const s of ['l', 'r'] as const) {
+      const sh = jAnchor(`shoulder_${s}`), el = jAnchor(`elbow_${s}`), wr = jAnchor(`wrist_${s}`);
+      const ej = rig.def.parts[rig.jointChild[rig.jointIndex(`elbow_${s}`)]!]!.joint!;
+      if (ej.type !== 'hinge') continue;
+      const al = Math.hypot(...ej.axis);
+      armOf.set(rig.jointIndex(`shoulder_${s}`), { forearm: `forearm_${s}`, u0: sub(el, sh), e0: sub(wr, el), axis: [ej.axis[0] / al, ej.axis[1] / al, ej.axis[2] / al] });
+    }
     for (let f = 0; f < F; f++) {
       const i = rot(f);
       const d = delta[i]!;
@@ -398,8 +408,34 @@ export function bakeUal1(rmPath: string, inplacePath?: string): { pack: ClipPack
         pose[4 * j] = 0; pose[4 * j + 1] = 0; pose[4 * j + 2] = 0; pose[4 * j + 3] = 1;
         if (legJ.has(j)) continue;
         const c = partOfJoint(j), p = rig.partNames[rig.partParent[rig.jointChild[j]!]!]!;
-        const dc = d.get(c), dp = d.get(p);
+        let dc = d.get(c);
+        const dp = d.get(p);
         if (!dc || !dp) continue;
+        const arm = armOf.get(j);
+        if (arm) {
+          // shoulder: twist the upper arm about its own axis so that the elbow hinge axis is normal to the plane of the
+          // source upper arm and forearm; the hinge then reproduces the source forearm direction exactly (without this the
+          // hinge projection below drops the forearm's swing out of the hinge plane: up to 45 deg in the jog, the hands
+          // 10-20 cm off). Weighted out for a nearly straight arm, where that plane is undefined.
+          const df = d.get(arm.forearm);
+          if (df) {
+            const au = qrot(dc, arm.u0), fd = qrot(df, arm.e0);
+            const ul = Math.hypot(...au), a: V = [au[0] / ul, au[1] / ul, au[2] / ul];
+            const n: V = [a[1] * fd[2] - a[2] * fd[1], a[2] * fd[0] - a[0] * fd[2], a[0] * fd[1] - a[1] * fd[0]];
+            const sinT = Math.hypot(...n) / Math.hypot(...fd);
+            const h = qrot(dc, arm.axis), hd = h[0] * a[0] + h[1] * a[1] + h[2] * a[2];
+            const hp: V = [h[0] - hd * a[0], h[1] - hd * a[1], h[2] - hd * a[2]];
+            const wgt = Math.min(1, Math.max(0, (sinT - 0.09) / (0.34 - 0.09)));
+            if (wgt > 0) {
+              const cx = hp[1] * n[2] - hp[2] * n[1], cy = hp[2] * n[0] - hp[0] * n[2], cz = hp[0] * n[1] - hp[1] * n[0];
+              const phi = Math.atan2(cx * a[0] + cy * a[1] + cz * a[2], hp[0] * n[0] + hp[1] * n[1] + hp[2] * n[2]);
+              const hw = 0.5 * wgt * phi, sh = Math.sin(hw);
+              dc = qnorm(qmul([a[0] * sh, a[1] * sh, a[2] * sh, Math.cos(hw)], dc));
+              d.set(c, dc);
+              rec(`${rig.jointNames[j]!} twist added`, Math.abs(wgt * phi));
+            }
+          }
+        }
         let q = qnorm(qmul(qinv(dp), dc));
         const jd = rig.def.parts[rig.jointChild[j]!]!.joint!;
         if (jd.type === 'hinge') {

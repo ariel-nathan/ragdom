@@ -93,3 +93,82 @@ export function rotate64(out: Float64Array, o: number, q: Float64Array, qi: numb
   const tx = 2 * (qy * vz - qz * vy), ty = 2 * (qz * vx - qx * vz), tz = 2 * (qx * vy - qy * vx);
   out[o] = vx + qw * tx + (qy * tz - qz * ty); out[o + 1] = vy + qw * ty + (qz * tx - qx * tz); out[o + 2] = vz + qw * tz + (qx * ty - qy * tx);
 }
+
+/**
+ * Reshape the rotation q = pose[o..o+3] about a cycle mean (clip gait, slow-running synthesis):
+ *   q' = m' · (m⁻¹ · q)^a,   m' = slerp(ref, m, w)
+ * m = mean[o..], ref = ref[o..] (another clip's mean), p[0] = a (excursion scale about the mean, 1 = unchanged), p[1] = w
+ * (1 = keep the own mean). Parameters in an array (no boxed double arguments). In place.
+ */
+export function shapeAbout32(pose: Float32Array, o: number, mean: Float32Array, ref: Float32Array, p: Float64Array): void {
+  const a = p[0]!, w = p[1]!;
+  const mx = mean[o]!, my = mean[o + 1]!, mz = mean[o + 2]!, mw = mean[o + 3]!;
+  const qx = pose[o]!, qy = pose[o + 1]!, qz = pose[o + 2]!, qw = pose[o + 3]!;
+  // d = m⁻¹ q
+  let dx = mw * qx - mx * qw - my * qz + mz * qy;
+  let dy = mw * qy - my * qw - mz * qx + mx * qz;
+  let dz = mw * qz - mz * qw - mx * qy + my * qx;
+  let dw = mw * qw + mx * qx + my * qy + mz * qz;
+  if (dw < 0) { dx = -dx; dy = -dy; dz = -dz; dw = -dw; }
+  // d^a
+  const vl = Math.sqrt(dx * dx + dy * dy + dz * dz);
+  if (vl > 1e-9) {
+    const h = a * Math.atan2(vl, dw), s = Math.sin(h) / vl;
+    dx *= s; dy *= s; dz *= s; dw = Math.cos(h);
+  } else { dx = 0; dy = 0; dz = 0; dw = 1; }
+  // m' = slerp(ref, m, w)
+  let nx = mx, ny = my, nz = mz, nw = mw;
+  if (w < 1) {
+    let rx = ref[o]!, ry = ref[o + 1]!, rz = ref[o + 2]!, rw = ref[o + 3]!;
+    let dot = rx * mx + ry * my + rz * mz + rw * mw;
+    if (dot < 0) { rx = -rx; ry = -ry; rz = -rz; rw = -rw; dot = -dot; }
+    let wr = 1 - w, wm = w;
+    if (dot < 0.9995) { const th = Math.acos(dot > 1 ? 1 : dot), sn = Math.sin(th); wr = Math.sin((1 - w) * th) / sn; wm = Math.sin(w * th) / sn; }
+    nx = wr * rx + wm * mx; ny = wr * ry + wm * my; nz = wr * rz + wm * mz; nw = wr * rw + wm * mw;
+    const l = Math.sqrt(nx * nx + ny * ny + nz * nz + nw * nw);
+    nx /= l; ny /= l; nz /= l; nw /= l;
+  }
+  // q' = m' d
+  let x = nw * dx + nx * dw + ny * dz - nz * dy;
+  let y = nw * dy - nx * dz + ny * dw + nz * dx;
+  let z = nw * dz + nx * dy - ny * dx + nz * dw;
+  let ww = nw * dw - nx * dx - ny * dy - nz * dz;
+  const l = Math.sqrt(x * x + y * y + z * z + ww * ww);
+  x /= l; y /= l; z /= l; ww /= l;
+  pose[o] = x; pose[o + 1] = y; pose[o + 2] = z; pose[o + 3] = ww;
+}
+
+/** shapeAbout32 for Float64Array rotations (the pelvis). */
+export function shapeAbout64(q4: Float64Array, o: number, mean: Float64Array, ref: Float64Array, p: Float64Array): void {
+  const a = p[0]!, w = p[1]!;
+  const mx = mean[o]!, my = mean[o + 1]!, mz = mean[o + 2]!, mw = mean[o + 3]!;
+  const qx = q4[o]!, qy = q4[o + 1]!, qz = q4[o + 2]!, qw = q4[o + 3]!;
+  let dx = mw * qx - mx * qw - my * qz + mz * qy;
+  let dy = mw * qy - my * qw - mz * qx + mx * qz;
+  let dz = mw * qz - mz * qw - mx * qy + my * qx;
+  let dw = mw * qw + mx * qx + my * qy + mz * qz;
+  if (dw < 0) { dx = -dx; dy = -dy; dz = -dz; dw = -dw; }
+  const vl = Math.sqrt(dx * dx + dy * dy + dz * dz);
+  if (vl > 1e-9) {
+    const h = a * Math.atan2(vl, dw), s = Math.sin(h) / vl;
+    dx *= s; dy *= s; dz *= s; dw = Math.cos(h);
+  } else { dx = 0; dy = 0; dz = 0; dw = 1; }
+  let nx = mx, ny = my, nz = mz, nw = mw;
+  if (w < 1) {
+    let rx = ref[o]!, ry = ref[o + 1]!, rz = ref[o + 2]!, rw = ref[o + 3]!;
+    let dot = rx * mx + ry * my + rz * mz + rw * mw;
+    if (dot < 0) { rx = -rx; ry = -ry; rz = -rz; rw = -rw; dot = -dot; }
+    let wr = 1 - w, wm = w;
+    if (dot < 0.9995) { const th = Math.acos(dot > 1 ? 1 : dot), sn = Math.sin(th); wr = Math.sin((1 - w) * th) / sn; wm = Math.sin(w * th) / sn; }
+    nx = wr * rx + wm * mx; ny = wr * ry + wm * my; nz = wr * rz + wm * mz; nw = wr * rw + wm * mw;
+    const l = Math.sqrt(nx * nx + ny * ny + nz * nz + nw * nw);
+    nx /= l; ny /= l; nz /= l; nw /= l;
+  }
+  let x = nw * dx + nx * dw + ny * dz - nz * dy;
+  let y = nw * dy - nx * dz + ny * dw + nz * dx;
+  let z = nw * dz + nx * dy - ny * dx + nz * dw;
+  let ww = nw * dw - nx * dx - ny * dy - nz * dz;
+  const l = Math.sqrt(x * x + y * y + z * z + ww * ww);
+  x /= l; y /= l; z /= l; ww /= l;
+  q4[o] = x; q4[o + 1] = y; q4[o + 2] = z; q4[o + 3] = ww;
+}
