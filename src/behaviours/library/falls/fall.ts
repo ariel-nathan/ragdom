@@ -67,7 +67,7 @@ export interface FallParams {
   braceTone: number; headTone: number; trunkTone: number; legTone: number;
   yieldTone: number; yieldDamping: number; trunkYieldTone: number; yieldTime: number; rollArmTone: number; rollArmLower: boolean; rollArmTime: number;
   settleDelay: number; settleSpeed: number; settleTimeout: number; relaxTime: number;
-  restPose: 'relaxed' | 'supine' | 'template'; restTrunk: boolean; restVariantSpeed: number; restVariety: number; restKeep: number; restTone: number; restNeckTone: number; restDamping: number; restDwell: number; lowerTime: number; holdSpeed: number; holdBlend: number; restEase: number; restEaseTime: number; restEaseTone: number; restUnload: boolean; unloadLoad: number; unloadLockDeg: number; unloadTime: number; unloadYieldTone: number; unloadLift: number; unloadFoldDeg: number; unloadArmTone: number; unloadUnder: boolean; fallSubsteps: number;
+  restPose: 'relaxed' | 'supine' | 'template'; restTrunk: boolean; restVariantSpeed: number; restMaxSlope: number; restVariety: number; restKeep: number; restTone: number; restNeckTone: number; restDamping: number; restDwell: number; lowerTime: number; holdSpeed: number; holdBlend: number; restEase: number; restEaseTime: number; restEaseTone: number; restUnload: boolean; unloadLoad: number; unloadLockDeg: number; unloadTime: number; unloadYieldTone: number; unloadLift: number; unloadFoldDeg: number; unloadArmTone: number; unloadUnder: boolean; fallSubsteps: number;
   stallHeadN: number; stallTime: number;
   reach: number; reachDrop: number; reachLateral: number; reachLead: number; reachMinElbow: number; reachIterations: number;
   impactBraceTone: number; impactBraceTime: number; yieldRamp: number;
@@ -261,10 +261,9 @@ export class BodyFall {
   private readonly m0: Float32Array;
   private readonly mq: Float32Array;
   private readonly aJ: Float64Array;
-  /** per joint: 1 = held at the pose measured at the pick (mq; a propped arm), 0 = toward the live measured pose (m0) */
-  private readonly fz: Uint8Array;
   private relaxCls = -1;
-  /** relaxed rest: 1 once the variants may be picked (trunk on the ground and the COM slow, restVariantSpeed) */
+  /** relaxed rest: 1 once the variants may be picked (trunk on the ground and the COM slow, restVariantSpeed), 2 never (the
+   *  ground under the pelvis steeper than restMaxSlope then) */
   private rvGate = 0;
 
   constructor(private readonly params: FallParams, private readonly rig: RigInfo) {
@@ -314,7 +313,6 @@ export class BodyFall {
     this.m0 = new Float32Array(4 * J);
     this.mq = new Float32Array(4 * J);
     this.aJ = new Float64Array(J);
-    this.fz = new Uint8Array(J);
     this.region = new Int8Array(J);
     this.side = new Int8Array(J);
     this.isLimbArm = new Uint8Array(J);
@@ -567,23 +565,27 @@ export class BodyFall {
       }
       // limbs: the measured pose kept by a seeded share up to restKeep; the neck: the whole way
       let a = g < 4 ? 1 - p.restKeep * rng.next() : 1;
-      let hold = 0;
+      let prop = 0;
       if (g < 2) {
-        // an arm carrying the body (hand + forearm load >= unloadLoad: propped) keeps the pose it has at the pick (the rest
-        // unload lets a propped arm go gently; a variant pulled it out from under a body sitting propped on a slope, which then
-        // dropped onto its back: 75 deg limit violation, 9 cm joint separation)
+        // an arm carrying the body (hand + forearm load >= unloadLoad: propped) rests as the template arm, as before (the rest
+        // unload lets it go gently). A variant pulled it out from under a body sitting propped on a slope, which then dropped
+        // onto its back (75 deg limit violation, 9 cm joint separation); holding it at its pose at the pick left the arm pushed
+        // up, and the get-up's blend out of it swung the hand at up to 4.7 m/s (phase 5 limit 4.5)
         const f = ctx.sensors.partForce;
-        if (f && f[this.hands[g]!]! + f[this.forearms[g]!]! >= p.unloadLoad) hold = 1;
+        if (f && f[this.hands[g]!]! + f[this.forearms[g]!]! >= p.unloadLoad) prop = 1;
       }
-      if (g < 4 && hold === 0) {
+      if (prop) {
+        for (let j = 0; j < J; j++) if (this.grp[j] === g) { this.vt[3 * j] = R[3 * j]!; this.vt[3 * j + 1] = R[3 * j + 1]!; this.vt[3 * j + 2] = R[3 * j + 2]!; }
+        this.debug.restPick[g] = -1;
+        a = 1;
+      } else if (g < 4) {
         // the limb's end (hand / foot) held up off the ground: all the way to the variant
         const e = (g < 2 ? this.hands[g]! : this.feet[g - 2]!) * STRIDE;
         this.rayO[0] = st[e]!; this.rayO[1] = st[e + 1]! + 0.05; this.rayO[2] = st[e + 2]!;
         if (ctx.world.raycast(this.rayO, this.rayD, 2, this.hit) && this.hit.distance - 0.05 >= RV_RAISED) a = 1;
       }
       a *= c;
-      if (hold) a = 0;
-      for (let j = 0; j < J; j++) if (this.grp[j] === g) { this.aJ[j] = a; this.fz[j] = hold; }
+      for (let j = 0; j < J; j++) if (this.grp[j] === g) this.aJ[j] = a;
     }
     this.relaxCls = cls;
   }
@@ -732,7 +734,13 @@ export class BodyFall {
       // knees) rests as the template until then: the rest unload lets it down (variants picked at the settle start moved the
       // legs and arms under a body sitting propped on a slope, which then dropped onto its back: 75 deg limit violation, 9 cm
       // joint separation; gating on the trunk: phase 3 protective +12 runs, on the COM speed as well: +1, knockouts +2)
-      if (this.lowered === 1 && this.rvGate === 0 && hypot2(s.comVel[0]!, s.comVel[2]!) + Math.abs(s.comVel[1]!) < p.restVariantSpeed) this.rvGate = 1;
+      // On ground steeper than restMaxSlope the body rests as the template: the get-up's blend out of a variant on the 15 deg
+      // phase 5 slope swung a hand or foot at up to 5 m/s (limit 4.5; 3.7 from the template)
+      if (this.lowered === 1 && this.rvGate === 0 && hypot2(s.comVel[0]!, s.comVel[2]!) + Math.abs(s.comVel[1]!) < p.restVariantSpeed) {
+        const po = this.rig.pelvis * STRIDE;
+        this.rayO[0] = s.states[po]!; this.rayO[1] = s.states[po + 1]!; this.rayO[2] = s.states[po + 2]!;
+        this.rvGate = ctx.world.raycast(this.rayO, this.rayD, 2, this.hit) && this.hit.normal[1] < Math.cos(p.restMaxSlope * DEG) ? 2 : 1;
+      }
       if (S[6]! >= 0 && this.rvGate === 1 && (p.restPose === 'relaxed' || (p.restPose === 'supine' && S[6] === 1))) {
         if (this.relaxCls !== S[6]) this.relaxPick(ctx, S[6]!);
         else if (phase === PHASE_SETTLE) measurePose(this.rig, s.states, this.m0);
@@ -1254,7 +1262,7 @@ export class BodyFall {
       writeJointDofs(this.rig, out.pose, j, tmp, true);
       if (relaxed && r > 0) {
         // relaxed rest: the variant only part of the way: toward the measured (eased) pose by r·(1 - share)
-        const o = 4 * j, M = this.fz[j] ? this.mq : this.m0, u = r * (1 - this.aJ[j]!);
+        const o = 4 * j, M = this.m0, u = r * (1 - this.aJ[j]!);
         const d = out.pose[o]! * M[o]! + out.pose[o + 1]! * M[o + 1]! + out.pose[o + 2]! * M[o + 2]! + out.pose[o + 3]! * M[o + 3]!;
         const sg = d < 0 ? -1 : 1;
         let x = out.pose[o]! + (sg * M[o]! - out.pose[o]!) * u, y = out.pose[o + 1]! + (sg * M[o + 1]! - out.pose[o + 1]!) * u;
