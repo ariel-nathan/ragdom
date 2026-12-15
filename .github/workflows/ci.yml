@@ -1,0 +1,110 @@
+# Continuous integration for pushes and pull requests.
+#
+# NOTE: this workflow was written and checked by reading only; it has NOT been run on GitHub yet. Expect to fix
+# small things on its first run (cache, Node version, runner speed, test timeouts). The commands in it were run locally
+# on Windows with Node 26.13.0 (type check, vitest, sandbox build).
+# A fresh clone has no animation GLB, so the one re-bake test is skipped: CI is expected to report 908 passed,
+# 2 expected failures, 3 skipped (909 / 2 / 2 on a machine that has the GLB).
+#
+# The long behaviour judges (scripts/*-report.ts) are deliberately NOT part of pull request CI: they take minutes and
+# measure quality over many seeds. Run them by hand (see docs/DEVELOPMENT.md) or start the manual `judges` job below
+# (Actions tab, "CI", "Run workflow").
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      judge:
+        description: "Also run one judge after the checks (leave on 'none' to run the checks only)"
+        type: choice
+        default: none
+        options:
+          - none
+          - phase2-balance
+          - phase3-falls
+          - phase4-hit-reactions
+          - phase5-getup
+          - anim-takeover-procedural
+          - anim-takeover-clip
+          - freefall
+          - grab
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Pinned major. vite 8 needs >= 22.12, vitest 5 needs ^22.12 || ^24 || >= 26, @types/node is ^24.
+  # Everything in docs/DEVELOPMENT.md was measured on 26.13.0.
+  NODE_VERSION: "26"
+
+jobs:
+  check:
+    name: Type check, tests, sandbox build
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install (exact lockfile)
+        run: npm ci
+
+      - name: Type check
+        run: npm run typecheck
+
+      - name: Unit and integration tests (vitest)
+        run: npm test
+
+      - name: Build the playground and the example page
+        run: npm run build:sandbox
+
+  judges:
+    name: Judge (manual)
+    if: github.event_name == 'workflow_dispatch' && inputs.judge != 'none'
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - run: npm ci
+
+      - name: Run the selected judge
+        env:
+          JUDGE: ${{ inputs.judge }}
+        run: |
+          case "$JUDGE" in
+            phase2-balance)           npm run -s phase2:decide -- --balance B --name ci ;;
+            phase3-falls)             npm run -s phase3:report -- --name ci ;;
+            phase4-hit-reactions)     npm run -s phase4:report ;;
+            phase5-getup)             npm run -s phase5:report -- --name ci ;;
+            anim-takeover-procedural) npm run -s anim:report -- --source procedural --out reports/anim-proc ;;
+            anim-takeover-clip)       npm run -s anim:report -- --source clip --out reports/anim-clip ;;
+            freefall)                 npm run -s freefall:report -- --name ci ;;
+            grab)                     npm run -s grab:report -- --name ci ;;
+            *) echo "unknown judge: $JUDGE"; exit 2 ;;
+          esac
+
+      - name: Upload the reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: judge-reports
+          path: reports/
+          if-no-files-found: ignore
