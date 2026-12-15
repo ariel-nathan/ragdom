@@ -31,7 +31,8 @@
  * Variety: among the clips that fit the way the body lies about equally well, one is drawn at random (select.ts
  * varyOrder; seeded from options.seed, the character, the attempt count and where the body lies, so a run replays
  * exactly), avoiding the clip played last time; a 'fit' clip only for a strong uninjured character, a 'tired' one more
- * likely for a weakened one; never a clip on ground steeper than its maxSlope. options.forceClips / excludeClips (or setClipChoice) let the host pick or ban clips by name.
+ * likely for a weakened one; never a clip on ground steeper than its maxSlope, and no draw on ground steeper than 5 deg
+ * (the best match first, as on the judged slopes). options.forceClips / excludeClips (or setClipChoice) let the host pick or ban clips by name.
  *
  * Events (this.events, cleared every update): getUpStart {pose, clip, cost, rank (in cost order), choice ('forced' |
  * 'drawn' | 'next'), near (how many clips were in the draw), sweptBlocked}, getUp {stage}, getUpBlocked {clip, part,
@@ -283,7 +284,9 @@ export class AnimatedGetUp {
     // the draw's seed: options.seed, the character, the attempt and where the pelvis lies (mm)
     let seed = Math.imul((this.options.seed ?? 1) ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(c.id + 1, 0xc2b2ae35) ^ Math.imul(this.counts.started + this.counts.blocked + 1, 0x27d4eb2f);
     seed ^= Math.imul(Math.round(px * 1000), 0x165667b1) ^ Math.imul(Math.round(pz * 1000), 0x9e3779b1);
-    const order = varyOrder(ranked, { seed: seed >>> 0, last: this.lastClip, vigour, force: this.force, exclude: this.exclude });
+    // on a slope no draw: the best first, as judged (phase 5 slopes); the varied clips are for level ground (maxSlope)
+    const slope = Math.acos(Math.min(1, Math.max(-1, ny))) * 180 / Math.PI;
+    const order = varyOrder(ranked, { seed: seed >>> 0, last: this.lastClip, vigour, force: this.force, exclude: this.exclude, draw: slope <= DRAW_MAX_SLOPE });
     const near = ranked.length > 0 ? ranked.filter((r) => r.cost <= ranked[0]!.cost + VARY_MARGIN).length : 0;
     const pl = this.player.placement;
     pl.normal[0] = nx; pl.normal[1] = ny; pl.normal[2] = nz;
@@ -292,7 +295,6 @@ export class AnimatedGetUp {
     let chosen: GetUpCandidate | null = null, rank = -1, how = '';
     let block = { part: '', time: 0, clip: '' };
     // never: a clip stepping with (or rising on) a disabled leg, a clip on ground steeper than its maxSlope
-    const slope = Math.acos(Math.min(1, Math.max(-1, ny))) * 180 / Math.PI;
     const usable = order.filter(({ cand }) => !(disabledLeg >= 0 && (cand.source.stepLeg === null || cand.source.stepLeg === (disabledLeg === 0 ? 'l' : 'r')))
       && !(slope > (cand.source.maxSlope ?? 90)));
     const n = Math.min(p.maxCandidates, usable.length);
@@ -374,4 +376,6 @@ export class AnimatedGetUp {
 }
 
 const DOWN: [number, number, number] = [0, -1, 0];
+/** Steepest ground (deg) on which the clip is drawn (above it: cost order). */
+const DRAW_MAX_SLOPE = 5;
 const NO_EVENTS: readonly AnimEvent[] = [];

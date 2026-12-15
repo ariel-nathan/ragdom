@@ -15,7 +15,8 @@
  *    (either mirror image), × the demand weight ('tired' clips: TIRED_WEIGHT_WEAK for a weakened character, else
  *    TIRED_WEIGHT_FIT); the rest follow by the same draw, then the others by cost. The host can exclude clips by name and
  *    force them: a forced clip goes first when its cost is within FORCE_MARGIN of the best (it matches the way the body
- *    lies; a forced clip that does not is ignored, never played from a wrong start).
+ *    lies; a forced clip that does not is ignored, never played from a wrong start). The caller may turn the draw off
+ *    (AnimatedGetUp: on ground steeper than 5 deg, where the clips were judged in cost order).
  *  - Room (sweepClip): the aligned clip sampled every sweepDt s; every part swept (sphere cast) from its previous sample
  *    and from the pelvis to it, against the world's static and prop bodies; a hit on a surface steeper than walkable
  *    (normal y < groundCos) blocks the clip at that time, with that part. The ground itself never blocks.
@@ -96,6 +97,8 @@ export interface VarietyOptions {
   force?: readonly string[];
   /** Clip names never to play (same naming). */
   exclude?: readonly string[];
+  /** False: no draw, the cost order (force and exclude still apply). Default true. */
+  draw?: boolean;
 }
 
 /** An authored clip's name for a source (its mirror image's '~m' dropped). */
@@ -128,7 +131,7 @@ export function varyOrder(ranked: readonly GetUpCandidate[], opt: VarietyOptions
   for (const e of pool) {
     if (named(opt.force, e.cand.source.name) && e.cand.cost <= best + FORCE_MARGIN) { out.push({ ...e, how: 'forced' }); used.add(e.costRank); }
   }
-  const near = pool.filter((e) => !used.has(e.costRank) && e.cand.cost <= best + VARY_MARGIN);
+  const near = opt.draw === false ? [] : pool.filter((e) => !used.has(e.costRank) && e.cand.cost <= best + VARY_MARGIN);
   const w = near.map((e) => {
     let x = Math.exp(-(e.cand.cost - best) / VARY_TEMP);
     if (opt.last && baseClipName(e.cand.source.name) === baseClipName(opt.last)) x *= REPEAT_WEIGHT;
