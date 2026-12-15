@@ -38,7 +38,7 @@ import type { RigInfo } from '../../../rig/types.js';
 import { chestPointInto, spineSplitOf } from '../../../rig/variants.js';
 import { jointDofs, writeJointDofs } from '../../anatomy.js';
 import type { BehaviourContext, BehaviourStatus } from '../../types.js';
-import { BACKWARD, COLLAPSE, DESCEND_CROUCH, DESCEND_LIE, DESCEND_QUAD, DESCEND_REACH, DESCEND_SIT, DESCEND_SIT_SIDE_LEFT, DESCEND_SIT_SIDE_RIGHT, DESCEND_FOREARM_SIDE_LEFT, DESCEND_FOREARM_SIDE_RIGHT, DESCEND_FOREARM_LIE_LEFT, DESCEND_FOREARM_LIE_RIGHT, FORWARD, REST_PRONE, REST_SIDE_LEFT, REST_SIDE_RIGHT, REST_SUPINE, SIDE_LEFT, SIDE_RIGHT, SPIN, type FallPoseSpec } from './poses.js';
+import { BACKWARD, COLLAPSE, DESCEND_CROUCH, DESCEND_LIE, DESCEND_QUAD, DESCEND_REACH, DESCEND_SIT, DESCEND_SIT_SIDE_LEFT, DESCEND_SIT_SIDE_RIGHT, DESCEND_FOREARM_SIDE_LEFT, DESCEND_FOREARM_SIDE_RIGHT, DESCEND_FOREARM_LIE_LEFT, DESCEND_FOREARM_LIE_RIGHT, FORWARD, REST_PRONE, REST_SIDE_LEFT, REST_SIDE_RIGHT, REST_SUPINE, SIDE_LEFT, SIDE_RIGHT, SPIN, REST_VARIANTS, type FallPoseSpec } from './poses.js';
 import { describeRest } from './rest.js';
 import { ArmSolver, ARM_DOFS } from '../../ik/armSolver.js';
 import type { QueryHit } from '../../../backend/types.js';
@@ -65,9 +65,9 @@ export interface FallParams {
   descendFeedback: number; descendAnkleGain: number; descendHipGain: number; descendLateralGain: number; descendLead: number;
   descendTolerance: number; descendKneelTime: number; descendLoadN: number; descendHold: number; descendHandLead: number; descendWait: number; descendBeginTolerance: number; descendBeginSpeed: number; descendBeginTime: number; descendIntegral: number; descendHandShare: number; descendToeLead: number; descendHandTouchN: number; descendLeanTime: number; descendHandWeightN: number; descendRoute: 'kneel' | 'sit'; descendSitLetGoY: number; descendSitHandBack: number; descendLieTime: number; descendSitSideReach: number; descendSinkSpeed: number; descendSitSideBack: number; descendSitTouchY: number; descendForearm: number; descendForearmY: number; descendForearmTime: number; descendHeadSpeed: number; descendForearmShare: number; descendForearmYield: number; descendArmYield: number; descendArmYieldTone: number; descendArmYieldDamping: number; descendArmYieldSet: number; descendFootFriction: number; descendAssist: number; descendSide: 'none' | 'left' | 'right' | 'auto'; descendPreset: 'auto' | 'none'; descendSideSitStrength: number; descendSideShift: number; descendSideAbd: number; rollDoneSpeed: number; rollDoneTime: number;
   braceTone: number; headTone: number; trunkTone: number; legTone: number;
-  yieldTone: number; yieldDamping: number; trunkYieldTone: number; yieldTime: number;
+  yieldTone: number; yieldDamping: number; trunkYieldTone: number; yieldTime: number; rollArmTone: number; rollArmLower: boolean; rollArmTime: number;
   settleDelay: number; settleSpeed: number; settleTimeout: number; relaxTime: number;
-  restTone: number; restNeckTone: number; restDamping: number; restDwell: number; lowerTime: number; holdSpeed: number; holdBlend: number; restEase: number; restEaseTime: number; restEaseTone: number; restUnload: boolean; unloadLoad: number; unloadLockDeg: number; unloadTime: number; unloadYieldTone: number; unloadLift: number; unloadFoldDeg: number; unloadArmTone: number; unloadUnder: boolean; fallSubsteps: number;
+  restPose: 'relaxed' | 'supine' | 'template'; restTrunk: boolean; restVariantSpeed: number; restMaxSlope: number; restVariety: number; restKeep: number; restTone: number; restNeckTone: number; restDamping: number; restDwell: number; lowerTime: number; holdSpeed: number; holdBlend: number; restEase: number; restEaseTime: number; restEaseTone: number; restUnload: boolean; unloadLoad: number; unloadLockDeg: number; unloadTime: number; unloadYieldTone: number; unloadLift: number; unloadFoldDeg: number; unloadArmTone: number; unloadUnder: boolean; fallSubsteps: number;
   stallHeadN: number; stallTime: number;
   reach: number; reachDrop: number; reachLateral: number; reachLead: number; reachMinElbow: number; reachIterations: number;
   impactBraceTone: number; impactBraceTime: number; yieldRamp: number;
@@ -87,9 +87,21 @@ export interface FallDebug {
   /** Time of the first impact since the layer started (s; NaN before) and the rest class index (REST_CLASSES; -1 before settle). */
   impactAt: number;
   restClass: number;
+  /** restPose relaxed: the variant picked per group (armL, armR, legL, legR, spine, neck; -1 before the settle). */
+  readonly restPick: Int8Array;
 }
 
 const R_ARM = 0, R_LEG = 1, R_SPINE = 2, R_NECK = 3;
+/** restPose relaxed: variant groups (REST_VARIANTS keys) in order. */
+const RV_GROUPS = ['armL', 'armR', 'legL', 'legR', 'spine', 'neck'] as const;
+/** restPose relaxed: pick temperature (rad): a variant is drawn with probability ∝ exp(-d / RV_TEMP), d its summed joint angle
+ *  to the measured limb (Gumbel-max with a seeded draw): the nearest is the most likely, not the only one. */
+const RV_TEMP = 1.5;
+/** restPose relaxed: added to d (rad) when the opposite limb already took the same variant (the two sides differ more often). */
+const RV_SAME = 0.4;
+/** restPose relaxed: a hand or foot this far (m) or more above the ground as the variant is picked is held up: that limb goes
+ *  the whole way to its variant (no limb left propped in the air). */
+const RV_RAISED = 0.25;
 
 function buildTable(rig: RigInfo, spec: FallPoseSpec): Float64Array {
   const J = rig.jointCount;
@@ -237,6 +249,22 @@ export class BodyFall {
   private readonly ankleJ: Int32Array;
   private readonly shins: Int32Array;
   private readonly dcTarget = new Float64Array(6);
+  // ---- relaxed rest (restPose 'relaxed')
+  /** Variant dof tables and their poses per rest class, group (RV_GROUPS) and variant. */
+  private readonly rv: Float64Array[][][];
+  private readonly rvq: Float32Array[][][];
+  /** joint -> variant group (index into RV_GROUPS) */
+  private readonly grp: Int8Array;
+  /** The picked variants as one dof table, the measured pose (live during SETTLE), a scratch pose, the per-joint share of the
+   *  way to the variant, and the rest class the variants were picked for (-1 none). */
+  private readonly vt: Float64Array;
+  private readonly m0: Float32Array;
+  private readonly mq: Float32Array;
+  private readonly aJ: Float64Array;
+  private relaxCls = -1;
+  /** relaxed rest: 1 once the variants may be picked (trunk on the ground and the COM slow, restVariantSpeed), 2 never (the
+   *  ground under the pelvis steeper than restMaxSlope then) */
+  private rvGate = 0;
 
   constructor(private readonly params: FallParams, private readonly rig: RigInfo) {
     const J = rig.jointCount;
@@ -265,6 +293,26 @@ export class BodyFall {
     this.ankleJ = Int32Array.of(rig.jointNames.indexOf('ankle_l'), rig.jointNames.indexOf('ankle_r'));
     this.shins = Int32Array.of(rig.partNames.indexOf('shin_l'), rig.partNames.indexOf('shin_r'));
     this.rest = [REST_PRONE, REST_SUPINE, REST_SIDE_LEFT, REST_SIDE_RIGHT].map((s) => buildTable(rig, s));
+    this.rv = REST_VARIANTS.map((v) => RV_GROUPS.map((g) => v[g].map((s) => buildTable(rig, s))));
+    this.rvq = this.rv.map((cl) => cl.map((gs) => gs.map((t) => {
+      const q = new Float32Array(4 * J), v = new Float64Array(3);
+      for (let j = 0; j < J; j++) {
+        q[4 * j + 3] = 1;
+        if (jointDofs(rig, j).length === 0) continue;
+        v[0] = t[3 * j]!; v[1] = t[3 * j + 1]!; v[2] = t[3 * j + 2]!;
+        writeJointDofs(rig, q, j, v, true);
+      }
+      return q;
+    })));
+    this.grp = new Int8Array(J);
+    for (let j = 0; j < J; j++) {
+      const r = rig.jointRegion[j];
+      this.grp[j] = r === 'arm_l' ? 0 : r === 'arm_r' ? 1 : r === 'leg_l' ? 2 : r === 'leg_r' ? 3 : r === 'spine' ? 4 : 5;
+    }
+    this.vt = new Float64Array(3 * J);
+    this.m0 = new Float32Array(4 * J);
+    this.mq = new Float32Array(4 * J);
+    this.aJ = new Float64Array(J);
     this.region = new Int8Array(J);
     this.side = new Int8Array(J);
     this.isLimbArm = new Uint8Array(J);
@@ -306,7 +354,7 @@ export class BodyFall {
     this.spU = rig.partNames.indexOf('spine_upper');
     this.spX = rig.partNames.indexOf('spine_lumbar');
     this.spY = rig.partNames.indexOf('spine_thoracic');
-    this.debug = { phase: PHASE_PROTECT, weights: this.w, dominant: 4, magnitude: 0, timeToImpact: Infinity, impactAt: Number.NaN, restClass: -1 };
+    this.debug = { phase: PHASE_PROTECT, weights: this.w, dominant: 4, magnitude: 0, timeToImpact: Infinity, impactAt: Number.NaN, restClass: -1, restPick: new Int8Array(6).fill(-1) };
   }
 
   onStart(ctx: BehaviourContext): void {
@@ -327,6 +375,9 @@ export class BodyFall {
     this.dropK = 0;
     this.yieldF.fill(0); this.armYield = 0; this.yieldArm = -1;
     this.ko = 0;
+    this.relaxCls = -1;
+    this.rvGate = 0;
+    this.debug.restPick.fill(-1);
     this.easeSt = 0;
     this.unSt.fill(0);
     this.unPropOnly.fill(0);
@@ -461,6 +512,82 @@ export class BodyFall {
     // the chest's forward axis pointing down = face down; its left axis pointing down = lying on the left side
     if (Math.abs(cf) >= Math.abs(cl)) return cf < 0 ? 0 : 1;
     return cl < 0 ? 2 : 3;
+  }
+
+  /**
+   * Relaxed rest: pick, for lying class `cls`, one variant per group (RV_GROUPS; the trunk keeps the template unless restTrunk):
+   * a seeded draw weighted toward the variants nearest the measured limb (RV_TEMP, RV_SAME); its joints, restVariety of the way
+   * from the template, go into vt. m0 is the measured pose (updated every SETTLE step); each limb keeps a seeded share of it up
+   * to restKeep (none for a limb whose hand / foot is held RV_RAISED or more above the ground), and the variant share is scaled
+   * by consciousness (the consciousness pull toward the measured pose does the rest). Allocation-free.
+   */
+  private relaxPick(ctx: BehaviourContext, cls: number): void {
+    const rig = this.rig, J = this.J, p = this.params, st = ctx.sensors.states, rng = ctx.rng;
+    measurePose(rig, st, this.mq);
+    this.m0.set(this.mq);
+    const MQ = this.mq, c = Math.min(1, Math.max(0, p.consciousness));
+    let prev = -1;
+    for (let g = 0; g < 6; g++) {
+      if (g === 4 && !p.restTrunk) {
+        // the trunk as the template (a twisting or bending trunk on the ground is slow to come to rest)
+        const R = this.rest[cls]!;
+        for (let j = 0; j < J; j++) if (this.grp[j] === g) { this.vt[3 * j] = R[3 * j]!; this.vt[3 * j + 1] = R[3 * j + 1]!; this.vt[3 * j + 2] = R[3 * j + 2]!; this.aJ[j] = c; }
+        this.debug.restPick[g] = -1;
+        continue;
+      }
+      const tabs = this.rv[cls]![g]!, qs = this.rvq[cls]![g]!;
+      let best = 0, bs = 0;
+      for (let k = 0; k < tabs.length; k++) {
+        const Q = qs[k]!;
+        let dsum = 0;
+        for (let j = 0; j < J; j++) {
+          if (this.grp[j] !== g || this.dofCount[j] === 0) continue;
+          const o = 4 * j;
+          const dd = Math.abs(MQ[o]! * Q[o]! + MQ[o + 1]! * Q[o + 1]! + MQ[o + 2]! * Q[o + 2]! + MQ[o + 3]! * Q[o + 3]!);
+          dsum += 2 * Math.acos(Math.min(1, dd));
+        }
+        // Gumbel-max: argmin of d - T·G, G = -log(-log U)
+        const u = Math.min(1 - 1e-9, Math.max(1e-9, rng.next()));
+        const sc = dsum + (g === 1 || g === 3 ? (k === prev ? RV_SAME : 0) : 0) + RV_TEMP * Math.log(-Math.log(u));
+        if (k === 0 || sc < bs) { bs = sc; best = k; }
+      }
+      prev = best;
+      this.debug.restPick[g] = best;
+      // the variant restVariety of the way from the template (a seeded jitter of ±8 deg per DOF on top cost ~20 phase 3
+      // protective runs, time to rest: dropped)
+      const T = tabs[best]!, R = this.rest[cls]!, vb = p.restVariety;
+      for (let j = 0; j < J; j++) {
+        if (this.grp[j] !== g) continue;
+        for (let d = 0; d < 3; d++) {
+          const o = 3 * j + d;
+          this.vt[o] = R[o]! + vb * (T[o]! - R[o]!);
+        }
+      }
+      // limbs: the measured pose kept by a seeded share up to restKeep; the neck: the whole way
+      let a = g < 4 ? 1 - p.restKeep * rng.next() : 1;
+      let prop = 0;
+      if (g < 2) {
+        // an arm carrying the body (hand + forearm load >= unloadLoad: propped) rests as the template arm, as before (the rest
+        // unload lets it go gently). A variant pulled it out from under a body sitting propped on a slope, which then dropped
+        // onto its back (75 deg limit violation, 9 cm joint separation); holding it at its pose at the pick left the arm pushed
+        // up, and the get-up's blend out of it swung the hand at up to 4.7 m/s (phase 5 limit 4.5)
+        const f = ctx.sensors.partForce;
+        if (f && f[this.hands[g]!]! + f[this.forearms[g]!]! >= p.unloadLoad) prop = 1;
+      }
+      if (prop) {
+        for (let j = 0; j < J; j++) if (this.grp[j] === g) { this.vt[3 * j] = R[3 * j]!; this.vt[3 * j + 1] = R[3 * j + 1]!; this.vt[3 * j + 2] = R[3 * j + 2]!; }
+        this.debug.restPick[g] = -1;
+        a = 1;
+      } else if (g < 4) {
+        // the limb's end (hand / foot) held up off the ground: all the way to the variant
+        const e = (g < 2 ? this.hands[g]! : this.feet[g - 2]!) * STRIDE;
+        this.rayO[0] = st[e]!; this.rayO[1] = st[e + 1]! + 0.05; this.rayO[2] = st[e + 2]!;
+        if (ctx.world.raycast(this.rayO, this.rayD, 2, this.hit) && this.hit.distance - 0.05 >= RV_RAISED) a = 1;
+      }
+      a *= c;
+      for (let j = 0; j < J; j++) if (this.grp[j] === g) this.aJ[j] = a;
+    }
+    this.relaxCls = cls;
   }
 
   private release(): void {
@@ -602,6 +729,22 @@ export class BodyFall {
         if (rc === S[8]) S[7] = S[7]! + dt; else { S[8] = rc; S[7] = dt; }
         if (S[7]! >= 0.3) { S[6] = rc; this.debug.restClass = rc; S[7] = 0; }
       } else S[7] = 0;
+      // relaxed rest: (re)pick the per-limb variants for the lying class (once the trunk is on the ground and the COM slower than
+      // restVariantSpeed, and again when the class changes). A body still propped up (sitting on a slope or a step, on hands and
+      // knees) rests as the template until then: the rest unload lets it down (variants picked at the settle start moved the
+      // legs and arms under a body sitting propped on a slope, which then dropped onto its back: 75 deg limit violation, 9 cm
+      // joint separation; gating on the trunk: phase 3 protective +12 runs, on the COM speed as well: +1, knockouts +2)
+      // On ground steeper than restMaxSlope the body rests as the template: the get-up's blend out of a variant on the 15 deg
+      // phase 5 slope swung a hand or foot at up to 5 m/s (limit 4.5; 3.7 from the template)
+      if (this.lowered === 1 && this.rvGate === 0 && hypot2(s.comVel[0]!, s.comVel[2]!) + Math.abs(s.comVel[1]!) < p.restVariantSpeed) {
+        const po = this.rig.pelvis * STRIDE;
+        this.rayO[0] = s.states[po]!; this.rayO[1] = s.states[po + 1]!; this.rayO[2] = s.states[po + 2]!;
+        this.rvGate = ctx.world.raycast(this.rayO, this.rayD, 2, this.hit) && this.hit.normal[1] < Math.cos(p.restMaxSlope * DEG) ? 2 : 1;
+      }
+      if (S[6]! >= 0 && this.rvGate === 1 && (p.restPose === 'relaxed' || (p.restPose === 'supine' && S[6] === 1))) {
+        if (this.relaxCls !== S[6]) this.relaxPick(ctx, S[6]!);
+        else if (phase === PHASE_SETTLE) measurePose(this.rig, s.states, this.m0);
+      } else this.relaxCls = -1;
       // hold what you have: once the blend is done and the body is nearly still, the measured pose becomes the target
       // (no PD error left to make the limbs creep or chatter against the ground)
       if (phase === PHASE_SETTLE && S[3]! >= 1 && (S[11]! >= 1 || t - S[2]! > p.lowerTime + p.relaxTime)) {
@@ -1077,7 +1220,8 @@ export class BodyFall {
       const T = this.easeSt === 1 ? p.restEaseTime : p.holdBlend;
       const x = T > 0 ? (ctx.elapsed - this.easeT0) / T : 1, q = x <= 0 ? 0 : x >= 1 ? 1 : x; uE = q * q * q * (10 - 15 * q + 6 * q * q);
     }
-    const rest = phase >= PHASE_SETTLE ? this.rest[this.S[6]!]! : this.rest[0]!;
+    const relaxed = phase >= PHASE_SETTLE && this.relaxCls >= 0;
+    const rest = phase >= PHASE_SETTLE ? (relaxed ? this.vt : this.rest[this.S[6]!]!) : this.rest[0]!;
     const impact = phase >= PHASE_IMPACT;
     const descending = (p.start === 'descend' && !impact) || this.dc > 0;
     // descendSide on the open-loop descent: a hip ab/adduction lean toward that side (weight onto that leg)
@@ -1092,6 +1236,9 @@ export class BodyFall {
       if (p.descendRoute === 'sit' && this.sideSign() !== 0) { x = this.dcFa; q = x <= 0 ? 0 : x >= 1 ? 1 : x; uF = p.descendForearm * (q * q * q * (10 - 15 * q + 6 * q * q)); }
     }
     const headRot = this.S[9]!;
+    // a sideways fall (the class weights are frozen at the impact): its arms let go from the roll on (rollArmTone)
+    // (rollArmLower: only the lower arm, the one on the side fallen onto, lets go)
+    const sideFall = w[2]! + w[3]! > 0.5, lowerSide = w[2]! >= w[3]! ? 0 : 1;
     for (let j = 0; j < J; j++) {
       const n = this.dofCount[j]!;
       if (n === 0) continue;
@@ -1113,6 +1260,17 @@ export class BodyFall {
       // forward: the head is also turned to one side (face away from the ground)
       if (this.region[j] === R_NECK && n === 3) tmp[2] = tmp[2]! + (1 - r) * w[0]! * headRot * 20 * DEG;
       writeJointDofs(this.rig, out.pose, j, tmp, true);
+      if (relaxed && r > 0) {
+        // relaxed rest: the variant only part of the way: toward the measured (eased) pose by r·(1 - share)
+        const o = 4 * j, M = this.m0, u = r * (1 - this.aJ[j]!);
+        const d = out.pose[o]! * M[o]! + out.pose[o + 1]! * M[o + 1]! + out.pose[o + 2]! * M[o + 2]! + out.pose[o + 3]! * M[o + 3]!;
+        const sg = d < 0 ? -1 : 1;
+        let x = out.pose[o]! + (sg * M[o]! - out.pose[o]!) * u, y = out.pose[o + 1]! + (sg * M[o + 1]! - out.pose[o + 1]!) * u;
+        let z = out.pose[o + 2]! + (sg * M[o + 2]! - out.pose[o + 2]!) * u, w4 = out.pose[o + 3]! + (sg * M[o + 3]! - out.pose[o + 3]!) * u;
+        const l = Math.sqrt(x * x + y * y + z * z + w4 * w4) || 1;
+        x /= l; y /= l; z /= l; w4 /= l;
+        out.pose[o] = x; out.pose[o + 1] = y; out.pose[o + 2] = z; out.pose[o + 3] = w4;
+      }
       if (phase === PHASE_REST) {
         // rest hold: from the settle target to the measured pose over holdBlend (an instant switch unloads the PD error the
         // limbs were resting against and sets them moving again: ~0.15 m/s for 0.2 s, push100 v10 notes)
@@ -1198,6 +1356,12 @@ export class BodyFall {
           zeta = u <= 0 ? 1.2 : p.yieldDamping;
         } else if (impact && t - this.S[1]! > 0.4) { tone = p.yieldTone; zeta = p.yieldDamping; }
         else { tone = p.braceTone; zeta = 1.2; }
+        // the impact is taken: from the roll on the arms let go (rollArmTone, over rollArmTime): a brace still held after the
+        // landing levers the body over (a side fall rolled onto the back on its braced lower arm)
+        if (phase >= PHASE_ROLL && tone > p.rollArmTone && sideFall && (!p.rollArmLower || sd === lowerSide)) {
+          const x = phase === PHASE_ROLL ? (t - this.S[2]!) / Math.max(1e-3, p.rollArmTime) : 1, q = x <= 0 ? 0 : x >= 1 ? 1 : x;
+          tone += (p.rollArmTone - tone) * q;
+        }
       }
       else if (reg === R_NECK) { tone = p.headTone; zeta = 1.5; }
       else if (reg === R_SPINE) { tone = impact ? p.trunkYieldTone : p.trunkTone; zeta = impact ? p.yieldDamping : 1.2; }

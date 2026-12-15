@@ -1,4 +1,4 @@
-# Rest behaviour after a fall: knockout release, rest ease, rest unload
+# Rest behaviour after a fall: knockout release, rest ease, rest unload, relaxed rest pose
 
 Notes from the Phase 3 rest work on `bodyFall` (fall phases SETTLE and REST). Three options, all on by default. Each one was
 added off, measured, and then switched on in its own commit. The numbers below are full phase 3 runs (2080 runs, 10 seeds;
@@ -93,6 +93,69 @@ Seed 8 lies down on its own (no prop) and passes with or without the unload.
 **Tests.**
 - `falls.real.test.ts`, propped seated case: with the unload the body lies back, its arm load is under 20 N and it is at rest.
 - The same file: an arm at capability 0.4 is not unloaded, and a knocked-out body is not unloaded.
+
+## Rest pose diversity: restPose 'relaxed' (default) and rollArmTone
+
+**The complaint.** Most falls ended the same way. Pushed backward or from the side, the body came to rest on its back with
+the legs straight, the arms a little out and the head straight up.
+
+**Probe.** `scripts/dev/rest-div.ts` runs about 510 falls per body and records the rest class and a pose descriptor for each:
+phase 3 pushes 100/150/200 N·s in 8 directions, collapse, knockouts, slopes, trips, throws, directed wounds, and walking falls
+at 1 and 2 m/s. Seeds 1–10. Diversity is the mean pairwise RMS distance over 20 joint angles, in degrees. A rest is
+"canonical" when it is supine with hips and knees below 25° and elbows below 40°.
+
+**Before** (main at 95d5aaa, 19 parts):
+- 221 of 511 rests were canonical.
+- Supine diversity was 5.3°. Push 135° and 225° gave 30 identical supine rests each (0.2°).
+- Push 90° and 270° ended supine 41 times out of 60.
+
+**Two causes:**
+1. **The settle template.** SETTLE blends to one fixed pose per class (REST_*) at restTone 0.2. The joints are stiff (hip
+   1500 N·m/rad), so the body reaches that pose almost exactly, and REST then holds it.
+2. **The braced arm during the roll.** A side fall landed on its side, then the lower arm stayed braced at yieldTone (0.45)
+   through ROLL and levered the body over onto its back. Measured on push 90°/270° (60 runs):
+   - yieldTone 0.15: 0 of 60 ended supine (37 at 0.45);
+   - trunkYieldTone 0.2: 23 ended supine;
+   - an earlier settle: 0–1 ended supine, but phase 3 protective lost 29 runs (joint limits, head impulse).
+
+**The fix:**
+- `rollArmTone` 0.15 / `rollArmTime` 0.15 s / `rollArmLower`: in a side fall (side class weight above 0.5 at the impact)
+  the lower arm drops to 0.15 tone from the roll on. Push 90°/270° now end supine 20 of 60 times; the rest end on that side.
+  - Releasing both arms gave the same split but cost 11 phase 3 protective runs, from the body rocking on its side.
+  - Releasing only the lower arm cost nothing (553 against 554 at push scale 1).
+- `restPose` 'relaxed' picks the settle target per limb group (arms, legs, neck) from `REST_VARIANTS` in poses.ts.
+  - The draw is seeded and weighted toward the variants nearest the measured limb (temperature 1.5 rad). The second limb of a
+    pair is pushed away from the first limb's choice.
+  - Each limb keeps a seeded share of its live measured pose, up to restKeep 0.3.
+  - Variants are picked only once the trunk is on the ground and the COM is slower than restVariantSpeed (0.3 m/s). Until
+    then the template applies, so a propped body is let down by the rest unload as before.
+  - An arm carrying the body (propped) rests as the template arm. Holding it at its pose from the pick left it pushed up,
+    and the get-up's blend out of it swung the hand at 4.7 m/s (phase 5 limit 4.5).
+  - On ground steeper than restMaxSlope (10°) under the pelvis, no variants are used: the body rests as the template. On the
+    15° phase 5 slope the get-up's blend out of a variant swung a hand or foot at up to 5 m/s; from the template it is 3.7.
+  - Phase 5 blocked/side rests as the template. Its wall goes 8 cm beyond the resting body on the side the best clip rolls to.
+    With an arm or leg lying out on that side, the wall ends up beyond the clip's roll, so there is nothing to refuse.
+  - The trunk keeps the template (`restTrunk` off).
+  - An unconscious body is not posed: the variant share scales with consciousness.
+- `restPose: 'template'` restores the old rest. Set `rollArmTone` to 0.45 or above for the old arm brace as well.
+
+**After** (19 parts / 21 parts):
+- Canonical rests: 25 / 18 (were 221 / 206). Most of the remaining ones are on slopes, which keep the template.
+- Supine diversity: 24.9° / 25.5° (was 5.3° / 5.9°). Prone 27.6° / 27.1°. Side 14.5° and 16.5° / 13.7° and 13.4°.
+- Overall diversity: 31.7° / 31.6° (was 25.0° / 25.6°).
+- No run still moving at the end, no part below the ground, 0–1 crossed legs.
+
+**What did not work** (phase 3 protective, push scale 1, template with lower-arm release = 553):
+- Nearest-variant pick with a small random term: both knees up in nearly every supine rest. That variant was inherited from
+  the BACKWARD protect pose. The "knee up" variant was removed: it is held up by muscle alone and falls over at a knockout.
+- A seeded ±8° jitter on the template alone: 533 (r16) against 552 without it (r17). The time-to-rest count is tuned to the
+  exact template. Any change to the rest target costs runs whose rest lands at 3.7–3.9 s, against the 4 s limit.
+- Pose share kept frozen at the settle start (the measured pose as a target): worse (509–517). The frozen pose holds the limbs
+  where they were while the body was still moving.
+- Variants for the trunk (bend, twist): about 5 runs worse.
+- Picking the variants at the settle start: 527–533. Most of the loss was bodies still propped (slopes, steps) whose legs and
+  arms moved under them. One body dropped onto its back with a 75° limit violation and 9 cm joint separation.
+- relaxTime 0.3: higher head impulse. relaxTime 1.2, holdBlend 0.45 / 1.5, holdSpeed 0.4, restDamping 2.5: no gain or worse.
 
 ## Open: a body resting on arms folded or trapped under it
 

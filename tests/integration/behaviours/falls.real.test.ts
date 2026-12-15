@@ -186,7 +186,8 @@ describe('bodyFall entry points (real world)', () => {
     // their limits (strain probe)
     const base = PHASE3_SCENARIOS.find((s) => s.name === EASE_CASE.name) as AfterStepScenario;
     const atLimit = async (fall: string): Promise<{ joints: string[]; endSpeed: number; restPhase: boolean }> => {
-      process.env.P3_FALL = fall;
+      // the template rest (restPose 'template'): the case was found with it (the relaxed rest ends this fall elsewhere)
+      process.env.P3_FALL = JSON.stringify({ restPose: 'template', ...JSON.parse(fall) });
       let step = 0, endSpeed = 0, joints: string[] = [], restPhase = false;
       const N = Math.round(base.duration * 60);
       try {
@@ -218,7 +219,8 @@ describe('bodyFall entry points (real world)', () => {
     // straight carrying ~80-100 N each
     const base = PHASE3_SCENARIOS.find((s) => s.name === PROP_CASE.name) as AfterStepScenario;
     const run = async (fall: string): Promise<{ load: number; elbowMin: number; chestY: number; endSpeed: number; unloads: number }> => {
-      process.env.P3_FALL = fall;
+      // the template rest (restPose 'template'): the case was found with it (the relaxed rest does not end it propped)
+      process.env.P3_FALL = JSON.stringify({ restPose: 'template', ...JSON.parse(fall) });
       let step = 0, load = 0, elbowMin = 0, chestY = 0, endSpeed = 0, unloads = 0;
       const N = Math.round(base.duration * 60), q = new Float64Array(4);
       try {
@@ -254,7 +256,7 @@ describe('bodyFall entry points (real world)', () => {
     // the same propped seated case (PROP_CASE): both arms are unloaded at the defaults
     const base = PHASE3_SCENARIOS.find((s) => s.name === PROP_CASE.name) as AfterStepScenario;
     const arms = async (fall: string): Promise<string[]> => {
-      process.env.P3_FALL = fall;
+      process.env.P3_FALL = JSON.stringify({ restPose: 'template', ...JSON.parse(fall) });
       const out: string[] = [];
       try {
         const sc: AfterStepScenario = { ...base, onAfterStep(ctx: ScenarioContext) {
