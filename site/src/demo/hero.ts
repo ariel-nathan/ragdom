@@ -29,7 +29,7 @@ const WALK_SPEED = 1.3;    // m/s
 const WALK_RADIUS = 2.4;   // the walk circles the origin at about this radius
 
 const PART_WORDS: Record<string, string> = {
-  pelvis: 'pelvis', spine_lower: 'abdomen', spine_upper: 'chest', neck: 'neck', head: 'head', clavicle: 'shoulder',
+  pelvis: 'pelvis', spine_lumbar: 'lower back', spine_lower: 'abdomen', spine_thoracic: 'upper back', spine_upper: 'chest', neck: 'neck', head: 'head', clavicle: 'shoulder',
   upperarm: 'upper arm', forearm: 'forearm', hand: 'hand', thigh: 'thigh', shin: 'shin', foot: 'foot',
 };
 function partLabel(name: string): string {

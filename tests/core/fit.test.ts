@@ -3,7 +3,8 @@
  * behaviour bit for bit), partial landmarks, skeleton landmarks, spine4.
  */
 import { describe, expect, it } from 'vitest';
-import { HUMANOID, createHumanoid, createRigInfo } from '../../src/rig/index.js';
+import { HUMANOID, createRigInfo } from '../../src/rig/index.js';
+import { HUMANOID_BASE } from '../../src/rig/humanoidBase.js';
 import { fitHumanoid, humanoidLandmarks, inferLandmarks, restOverlaps, scaleHumanoid, type HumanoidLandmarks } from '../../src/rig/fit.js';
 import { landmarksFromSkeleton, type SkeletonBone } from '../../src/rig/fitSkeleton.js';
 import { spineSplitOf } from '../../src/rig/variants.js';
@@ -56,16 +57,15 @@ function checkSymmetric(d: RigDefinition): void {
 }
 
 describe('rig fitting', () => {
-  it('round trip: fitting the stock body to its own landmarks gives the stock definition bit for bit (19 and 21 parts)', () => {
+  it('round trip: fitting the stock body to its own landmarks gives the stock definition bit for bit (and its two-segment base)', () => {
     const fit = fitHumanoid(HUMANOID, humanoidLandmarks(HUMANOID));
     expect(fit.parts).toEqual(HUMANOID.parts);
     expect(fit.mass).toBe(HUMANOID.mass);
     expect(fit.stature).toBe(HUMANOID.stature);
+    expect(spineSplitOf(fit)?.dampingScale).toEqual(spineSplitOf(HUMANOID)?.dampingScale);
     expect(scaleHumanoid(HUMANOID).parts).toEqual(HUMANOID.parts);
-    const s4 = createHumanoid({ spineSegments: 4 });
-    const fit4 = fitHumanoid(s4, humanoidLandmarks(s4));
-    expect(fit4.parts).toEqual(s4.parts);
-    expect(spineSplitOf(fit4)?.dampingScale).toEqual(spineSplitOf(s4)?.dampingScale);
+    // a custom rig without the split (the base the stock body is split from) fits the same way
+    expect(fitHumanoid(HUMANOID_BASE, humanoidLandmarks(HUMANOID_BASE)).parts).toEqual(HUMANOID_BASE.parts);
   });
 
   it('every given landmark lands on its joint within 1 mm (full set, other proportions)', () => {
@@ -76,14 +76,14 @@ describe('rig fitting', () => {
     expect(createRigInfo(d).legLength).toBeCloseTo(OTHER.hip!, 9);
   });
 
-  it('spine4 bases fit the same landmarks (split from the fitted two-segment body)', () => {
-    const d = fitHumanoid(createHumanoid({ spineSegments: 4 }), OTHER);
+  it('split-spine bases fit the same landmarks (split from the fitted two-segment body)', () => {
+    const d = fitHumanoid(HUMANOID, OTHER);
     expect(d.parts.length).toBe(21);
     checkLandmarks(d, OTHER);
     const split = spineSplitOf(d)!;
     expect(split.pairs.length).toBe(2);
-    // the pairs' damping refers to the fitted two-segment body: the same multipliers as the stock variant's within a few %
-    for (const [k, v] of Object.entries(spineSplitOf(createHumanoid({ spineSegments: 4 }))!.dampingScale)) expect(Math.abs(split.dampingScale[k]! / v - 1)).toBeLessThan(0.05);
+    // the pairs' damping refers to the fitted two-segment body: the same multipliers as the stock body's within a few %
+    for (const [k, v] of Object.entries(spineSplitOf(HUMANOID)!.dampingScale)) expect(Math.abs(split.dampingScale[k]! / v - 1)).toBeLessThan(0.05);
     expect(restOverlaps(d)).toEqual([]);
   });
 

@@ -1,5 +1,5 @@
 // @ts-nocheck
-// limits (c2) hip_l flexion 135 alone: per-part contact force and the hip's sim->clamp angle. [RAGDOM_SPINE=4] npx tsx scripts/dev/s4-hip.ts [deg]
+// limits (c2) hip_l flexion 135 alone: per-part contact force and the hip's sim->clamp angle. npx tsx scripts/dev/s4-hip.ts [deg]
 import { createWorld } from '../../src/world/index.js';
 import { createPose, setJointAngles, clampJointToLimits, createHoldPose } from '../../src/behaviours/index.js';
 import { DEG, quatAngle, readStates, simDelta, spawnPinned } from '../../tests/integration/behaviours/helpers.js';

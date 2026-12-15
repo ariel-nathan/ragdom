@@ -4,7 +4,7 @@ export { buildRig, restPose, jointPriorities, headingQuat, type BuildOptions, ty
 export { shapeInertiaDiag, stabilisedInertia, chainInertiaAbout } from './inertia.js';
 export { createLimitFrames, limitViolation, limitViolationDelta, jointDelta, swingTwistFrames, type JointLimitFrame } from './limits.js';
 export { auditMirror, mirrorPartName, mirrorPoint, mirrorRotation, type MirrorIssue, type MirrorAuditOptions } from './mirrorAudit.js';
-export { createHumanoid, defaultHumanoid, spineSplitOf, trunkPartNames, legacyBodiesOf, legacyPartName, applyTrunkImpulse, type HumanoidOptions, type SpinePair, type SpineSplit } from './variants.js';
+export { spineSplitOf, trunkPartNames, legacyBodiesOf, legacyPartName, applyTrunkImpulse, type SpinePair, type SpineSplit } from './variants.js';
 export { splitSpine, legacyDefinitionOf, legacyRigInfoOf } from './variants.js';
 export { fitHumanoid, scaleHumanoid, humanoidLandmarks, inferLandmarks, restOverlaps, restClearance, type HumanoidLandmarks, type FullHumanoidLandmarks, type FitOptions, type ScaleOptions, type GirthGroup, type RestOverlap } from './fit.js';
 export { landmarksFromSkeleton, type SkeletonBone, type SkeletonLandmarkOptions } from './fitSkeleton.js';

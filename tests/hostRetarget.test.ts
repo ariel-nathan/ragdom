@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
-import { POSE_STRIDE, bodyBalanceB, createHumanoid, createWorld, HUMANOID } from '../src/index.js';
+import { POSE_STRIDE, bodyBalanceB, createWorld, HUMANOID } from '../src/index.js';
 import type { Character, RigInfo, World } from '../src/index.js';
 
 vi.setConfig({ testTimeout: 120000 });
@@ -56,10 +56,10 @@ function toyHost(rig: RigInfo, scale: number): { bones: HostBone[]; rootOffset: 
   return { bones, rootOffset, anchors };
 }
 
-async function standingAndPushed(def?: ReturnType<typeof createHumanoid>): Promise<{ world: World; c: Character; poses: Float32Array }> {
+async function standingAndPushed(): Promise<{ world: World; c: Character; poses: Float32Array }> {
   const world = await createWorld({ seed: 5 });
   world.addStatic({ shape: { kind: 'box', halfExtents: [20, 0.5, 20] }, position: [0, -0.5, 0] });
-  const c = world.spawnCharacter({ position: [1, 0, -2], heading: 0.7, ...(def ? { definition: def } : {}) });
+  const c = world.spawnCharacter({ position: [1, 0, -2], heading: 0.7 });
   c.behaviours.start(bodyBalanceB);
   for (let i = 0; i < 40; i++) world.step();
   c.applyImpulse('spine_upper', [45, 5, 25]);
@@ -69,11 +69,11 @@ async function standingAndPushed(def?: ReturnType<typeof createHumanoid>): Promi
   return { world, c, poses };
 }
 
-describe.each([['19 parts', undefined], ['21 parts', createHumanoid({ spineSegments: 4 })]])('docs/HOSTS.md retarget, %s', (_n, def) => {
+describe('docs/HOSTS.md retarget', () => {
   const { retarget, qmul, qrot } = loadRetarget();
 
   it('at ragdom proportions every driven bone lands on the simulated joint', async () => {
-    const { world, c, poses } = await standingAndPushed(def);
+    const { world, c, poses } = await standingAndPushed();
     const rig = c.rig;
     const host = toyHost(rig, 1);
     const out: Out[] = host.bones.map(() => ({ pos: [0, 0, 0], rot: [0, 0, 0, 1], motion: [0, 0, 0, 1] }));
@@ -111,7 +111,7 @@ describe.each([['19 parts', undefined], ['21 parts', createHumanoid({ spineSegme
   });
 
   it('at 1.2x proportions every segment keeps the host length, in any pose', async () => {
-    const { world, c, poses } = await standingAndPushed(def);
+    const { world, c, poses } = await standingAndPushed();
     const rig = c.rig;
     const host = toyHost(rig, 1.2);
     const out: Out[] = host.bones.map(() => ({ pos: [0, 0, 0], rot: [0, 0, 0, 1], motion: [0, 0, 0, 1] }));
@@ -125,7 +125,7 @@ describe.each([['19 parts', undefined], ['21 parts', createHumanoid({ spineSegme
   });
 
   it('blend and follow bones', async () => {
-    const { world, c, poses } = await standingAndPushed(def);
+    const { world, c, poses } = await standingAndPushed();
     const rig = c.rig;
     const host = toyHost(rig, 1);
     const sl = rig.partIndex('spine_lower'), su = rig.partIndex('spine_upper'), hand = rig.partIndex('hand_l');

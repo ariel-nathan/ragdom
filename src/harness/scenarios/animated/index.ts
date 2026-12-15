@@ -9,7 +9,6 @@ import type { Vec3 } from '../../../core/types.js';
 import { STATE_STRIDE } from '../../../core/types.js';
 import type { World } from '../../../world/types.js';
 import { createWorld } from '../../../world/index.js';
-import { createHumanoid } from '../../../rig/index.js';
 import { flatGround } from '../kit.js';
 import { ledgeGround, slopeGround, type Terrain } from '../terrain.js';
 import { spawnOnTerrain } from '../terrainSpawn.js';
@@ -145,7 +144,6 @@ export type AnimOutcome = 'recovered' | 'cleanFall' | 'failed' | 'none';
 export interface AnimRun {
   readonly scenario: string;
   readonly seed: number;
-  readonly spine: number;
   readonly kind: AnimSpec['kind'];
   // undisturbed
   readonly slipMean: number;
@@ -207,11 +205,10 @@ function quantile(a: number[], q: number): number {
 }
 
 /** source: the pose source of the animated mode ('procedural' = the built-in default, 'clip' = createClipGait). */
-export async function runAnim(spec: AnimSpec, seed: number, spine = 2, source: 'procedural' | 'clip' = 'procedural'): Promise<AnimRun> {
+export async function runAnim(spec: AnimSpec, seed: number, source: 'procedural' | 'clip' = 'procedural'): Promise<AnimRun> {
   const world = await createWorld({ seed });
   const terrain = buildTerrain(world, spec);
-  const definition = spine === 4 ? createHumanoid({ spineSegments: 4 }) : undefined;
-  const c = spawnOnTerrain(world, terrain, { z: spawnZ(spec), heading: 0, ...(definition ? { definition } : {}) });
+  const c = spawnOnTerrain(world, terrain, { z: spawnZ(spec), heading: 0 });
   c.behaviours.start(bodyBalanceB);
   const injury = spec.disturb?.type === 'shot' ? new InjuryDirector(c, {}) : null;
   const anim = new AnimatedLocomotion(world, c, source === 'clip' ? { source: createClipGait(c.rig) } : {});
@@ -427,7 +424,7 @@ export async function runAnim(spec: AnimSpec, seed: number, spine = 2, source: '
   anim.dispose();
   world.dispose();
   return {
-    scenario: spec.name, seed, spine, kind: spec.kind,
+    scenario: spec.name, seed, kind: spec.kind,
     slipMean: slips.length ? slips.reduce((a, b) => a + b, 0) / slips.length : Number.NaN, slipP95: quantile(slips, 0.95), slipMax,
     footPenMax: footPen, speed, speedErr: Math.abs(speed - want), turnRate, turnErr: spec.turn !== undefined && turnRate === turnRate ? Math.abs(turnRate - spec.turn) : Number.NaN,
     takeovers, takeoverReason: reason, takeoverPart: tPart, takeoverAt: tAt, switchPosJump: switchPos, switchComJump: switchNow, switchComStep: switchCom, velClamp,

@@ -138,7 +138,7 @@ export function createJointTorques(rig: RigInfo): JointTorques {
   const vec: [number, number, number] = [0, 0, 0];
   const arg = new Float64Array(6);
   const gScale = Float64Array.of(0.5);
-  // spine4 variant: the follower joint of each split spine pair (-1 elsewhere); null on today's rig
+  // split spine: the follower joint of each split spine pair (-1 elsewhere); null on a rig without the split
   const split = spineSplitOf(rig.def);
   let follower: Int32Array | null = null;
   if (split) {

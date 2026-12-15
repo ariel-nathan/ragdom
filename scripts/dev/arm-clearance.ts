@@ -1,12 +1,12 @@
 /**
  * Arm-to-body clearance of the rig (signed surface distance, m; negative = the collision shapes overlap).
- *   npx tsx scripts/dev/arm-clearance.ts [--spine 4] [--speeds 1.4,3]
- * Pairs: upper arm vs spine_upper / spine_lower / pelvis (and the spine4 bodies), forearm and hand vs pelvis / thigh,
+ *   npx tsx scripts/dev/arm-clearance.ts [--speeds 1.4,3]
+ * Pairs: upper arm vs spine_upper / spine_lower / pelvis (and spine_thoracic / spine_lumbar), forearm and hand vs pelvis / thigh,
  * on both sides. Rows: the rest pose (FK), then the clip gait (createClipGait, FK, steady state, one cycle) per speed:
  * minimum over the cycle.
  */
 import { parseArgs } from 'node:util';
-import { createHumanoid, createRigInfo } from '../../src/rig/index.js';
+import { HUMANOID, createRigInfo } from '../../src/rig/index.js';
 import type { RigInfo } from '../../src/rig/types.js';
 import { forwardKinematics } from '../../src/behaviours/kinematics.js';
 import { createClipGait } from '../../src/behaviours/library/locomotion/animated/index.js';
@@ -16,8 +16,8 @@ import { bodyBalanceB } from '../../src/behaviours/library/balance2/index.js';
 import { createWorld } from '../../src/world/index.js';
 import { STATE_STRIDE } from '../../src/core/types.js';
 
-const { values } = parseArgs({ options: { spine: { type: 'string', default: '2' }, speeds: { type: 'string', default: '1.4,3' }, sim: { type: 'boolean', default: false } }, strict: true });
-const rig = createRigInfo(createHumanoid({ spineSegments: values.spine === '4' ? 4 : 2 }));
+const { values } = parseArgs({ options: { speeds: { type: 'string', default: '1.4,3' }, sim: { type: 'boolean', default: false } }, strict: true });
+const rig = createRigInfo(HUMANOID);
 
 type V = [number, number, number];
 const qrot = (q: ArrayLike<number>, o: number, v: V): V => {

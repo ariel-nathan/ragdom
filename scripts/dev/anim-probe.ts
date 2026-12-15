@@ -1,18 +1,16 @@
-/** Dev probe: animated locomotion walk + push. Usage: npx tsx scripts/dev/anim-probe.ts [speed] [pushJ] [spine] */
+/** Dev probe: animated locomotion walk + push. Usage: npx tsx scripts/dev/anim-probe.ts [speed] [pushJ] */
 import { createWorld } from '../../src/world/index.js';
 import { flatGround } from '../../src/harness/scenarios/kit.js';
 import { slopeGround } from '../../src/harness/scenarios/terrain.js';
 import { STATE_STRIDE } from '../../src/core/types.js';
 import { AnimatedLocomotion } from '../../src/behaviours/library/locomotion/animated/animatedLocomotion.js';
 import { bodyBalanceB } from '../../src/behaviours/library/balance2/index.js';
-import { createHumanoid } from '../../src/rig/index.js';
 
 const speed = Number(process.argv[2] ?? 1.4);
 const pushJ = Number(process.argv[3] ?? 0);
-const spine = Number(process.argv[4] ?? 2);
 const world = await createWorld({ seed: 1 });
 if (process.env.SLOPE) slopeGround(world, Number(process.env.SLOPE)); else flatGround(world);
-const c = world.spawnCharacter(spine === 4 ? { definition: createHumanoid({ spineSegments: 4 }) } : {});
+const c = world.spawnCharacter();
 c.behaviours.start(bodyBalanceB);
 for (let k = 0; k < 60; k++) world.step();
 const anim = new AnimatedLocomotion(world, c);

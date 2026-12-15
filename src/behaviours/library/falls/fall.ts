@@ -141,7 +141,7 @@ export class BodyFall {
   private readonly S = new Float64Array(14);
   private readonly spL: number;
   private readonly spU: number;
-  /** spine4 variant only: the two extra trunk bodies (-1 on today's rig). */
+  /** split spine only: the two extra trunk bodies (-1 on a rig without the split). */
   private readonly spX: number;
   private readonly spY: number;
   /** Measured pose captured at the REST hold (4 floats per joint). */
@@ -178,7 +178,7 @@ export class BodyFall {
   private readonly startPose: Float32Array;
   private readonly feet: Int32Array;
   private readonly chest: number;
-  /** Today's chest point (position 0-2, velocity 3-5; rig/variants chestPointInto), refreshed where it is read. */
+  /** The two-segment chest point (position 0-2, velocity 3-5; rig/variants chestPointInto), refreshed where it is read. */
   private readonly cp = new Float64Array(6);
   // ---- reach to contact (per arm: 0 left, 1 right)
   private readonly solvers: ArmSolver[];
@@ -1594,7 +1594,7 @@ export function measureJoint(rig: RigInfo, st: ArrayLike<number>, j: number, out
   const R = rig.partRestRotation;
   let c = rig.jointChild[j]!;
   const pp = rig.partParent[c]!;
-  // spine4 variant: a split pair is measured as today's joint (the convention of ControlFrame.pose there, see muscles
+  // split spine: a split pair is measured as the base's joint (the convention of ControlFrame.pose there, see muscles
   // splitSpine): the leader over the pair (its parent to the follower's child), the follower as identity
   const sm = splitMeasure(rig);
   if (sm !== null) {

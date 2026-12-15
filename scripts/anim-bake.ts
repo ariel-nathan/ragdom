@@ -33,7 +33,9 @@ import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readGltf, sampleChannel, type GltfDoc } from './anim-glb.js';
-import { HUMANOID } from '../src/rig/humanoid.js';
+// the clips are stored in the two-segment trunk convention (lumbar, thoracic; the split spine's leaders read them), so the
+// bake runs on the two-segment base the stock body is split from
+import { HUMANOID_BASE } from '../src/rig/humanoidBase.js';
 import { createRigInfo } from '../src/rig/rigInfo.js';
 import type { RigInfo } from '../src/rig/types.js';
 import { createLegIk } from '../src/behaviours/ik/leg.js';
@@ -132,7 +134,7 @@ export interface BakeReport {
 
 /** Bake the pack (deterministic: same input bytes -> same output). */
 export function bakeUal1(rmPath: string, inplacePath?: string): { pack: ClipPackData; report: BakeReport } {
-  const rig = createRigInfo(HUMANOID);
+  const rig = createRigInfo(HUMANOID_BASE);
   const src = new SourceSkeleton(readGltf(rmPath));
   const inplace = inplacePath && existsSync(inplacePath) ? new SourceSkeleton(readGltf(inplacePath)) : null;
   const rest = src.pose(null, 0);

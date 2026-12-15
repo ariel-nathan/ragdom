@@ -214,10 +214,10 @@ const LP = new Float64Array(3);
 
 /**
  * projectToSurface for a point given on one of TODAY's parts by name (`legacyPart`, `local` in its rest axes relative to
- * its centre). Today's rig, or any part that is not split: projectToSurface on that part, returns its index. On a
- * spine4-variant rig, for 'spine_lower' / 'spine_upper': the point is projected onto today's box (the union of the two
+ * its centre). A rig without the split, or any part that is not split: projectToSurface on that part, returns its index. On a
+ * split-spine rig, for 'spine_lower' / 'spine_upper': the point is projected onto the two-segment box (the union of the two
  * halves) and handed to the half that holds it, `sp` relative to that half's centre; returns the half's index. The
- * point (at rest) is then the same as on today's rig. Allocation-free after the first call.
+ * point (at rest) is then the same as on a rig without the split. Allocation-free after the first call.
  */
 export function projectLegacy(rig: RigInfo, legacyPart: string, local: ArrayLike<number>, sp: Float64Array, n: Float64Array): number {
   const split = spineSplitOf(rig.def);
@@ -246,9 +246,9 @@ export function projectLegacy(rig: RigInfo, legacyPart: string, local: ArrayLike
 }
 
 /**
- * The named site on this rig. Today's rig: BODY_SITES[name] itself. On a spine4-variant rig a site on one of today's
+ * The named site on this rig. A rig without the split: BODY_SITES[name] itself. On a split-spine rig a site on one of the base's
  * trunk bodies (spine_lower / spine_upper) is moved to the half of that body holding the same rest surface point
- * (today's box surface, see projectLegacy), with the offset pointing from the new body's centre at that point.
+ * (the two-segment box surface, see projectLegacy), with the offset pointing from the new body's centre at that point.
  * Undefined for unknown names.
  */
 export function siteFor(rig: RigInfo, name: string): BodySite | undefined {

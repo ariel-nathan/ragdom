@@ -1,5 +1,5 @@
 // @ts-nocheck
-// One reach-table case (or a few) with dist / contact / limit violation. [RAGDOM_SPINE=4] npx tsx scripts/dev/s4-reach1.ts <site,...> <posture,...> [hand]
+// One reach-table case (or a few) with dist / contact / limit violation. npx tsx scripts/dev/s4-reach1.ts <site,...> <posture,...> [hand]
 import { runReachTable } from '../../tests/integration/behaviours/reachTable.js';
 const sites = process.argv[2].split(','), postures = process.argv[3].split(','), hand = process.argv[4];
 const rows = await runReachTable({ sites, postures, ...(hand ? { hands: () => [hand] } : {}) });

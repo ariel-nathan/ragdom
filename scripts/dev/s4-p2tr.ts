@@ -1,7 +1,7 @@
 // @ts-nocheck
 // Phase 2 frame trace (balance B): pelvis / chest lean, today's lumbar / thoracic bend (spine_lower vs pelvis, spine_upper vs
 // spine_lower: same named bodies on both rigs; 21: per joint in []), COM height / velocity, foot loads, events.
-// Usage: [RAGDOM_SPINE=4] BALANCE_IMPL=B npx tsx scripts/dev/s4-p2tr.ts <scenario> [seed] [t0] [t1] [every]
+// Usage: BALANCE_IMPL=B npx tsx scripts/dev/s4-p2tr.ts <scenario> [seed] [t0] [t1] [every]
 import { runScenario } from '../../src/harness/runner.js';
 import { PHASE2_SCENARIOS } from '../../src/harness/scenarios/phase2/index.js';
 import { createWorld } from '../../src/world/index.js';

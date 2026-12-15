@@ -6,7 +6,7 @@
 import * as THREE from 'three';
 import { RagdomSkin, RagdomSkinSource } from '../../../src/three/skin';
 import type { RagdomCharacter } from '../../../src/three/character';
-import { defaultHumanoid } from '../../../src/rig/variants';
+import { HUMANOID } from '../../../src/rig/humanoid';
 import type { ClipMeta } from '../clipcodec';
 import { PART } from '../player2d';
 import type { ClipPlayer, Draw3D } from '../player2d';
@@ -24,7 +24,7 @@ export function createReplay(): Draw3D {
   const camera = new THREE.PerspectiveCamera(FOV, 1, 0.1, 80);
 
   // the mannequin, posed from clip frames instead of a simulated character
-  const def = defaultHumanoid();
+  const def = HUMANOID;
   const P = def.parts.length;
   const body = { rig: { def, partCount: P }, addView() {}, removeView() {} } as unknown as RagdomCharacter;
   const skin = new RagdomSkin(body, RagdomSkinSource.mannequin(def), { parent: look.scene }, true);

@@ -1,10 +1,10 @@
 // Dev: which way the anatomical DOFs move parts (for authoring): FK of single-joint poses, part offsets from rest.
 import { createRigInfo } from '../../src/rig/rigInfo.js';
-import { defaultHumanoid } from '../../src/rig/variants.js';
+import { HUMANOID } from '../../src/rig/humanoid.js';
 import { forwardKinematics } from '../../src/behaviours/kinematics.js';
 import { writeJointDofs } from '../../src/behaviours/anatomy.js';
 import { CLAMP_OUT } from '../../src/behaviours/poseKernels.js';
-const rig = createRigInfo(defaultHumanoid());
+const rig = createRigInfo(HUMANOID);
 const D = Math.PI / 180;
 const test = (joint: string, v: number[], part: string): void => {
   const pose = new Float32Array(4 * rig.jointCount); for (let j = 0; j < rig.jointCount; j++) pose[4 * j + 3] = 1;

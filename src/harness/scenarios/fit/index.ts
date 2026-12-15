@@ -3,7 +3,7 @@
  * scales and non-uniform builds, src/rig/fit.ts). Every test reads its sizes from the body it runs on:
  *
  *   stand       10 s under bodyBalanceB: no balanceLost, pelvis never below 0.8 x its rest height.
- *   push/J/dir  J = 40 or 60 N·s x (M / M_stock) on the chest (today's upper spine) at 1 s, 4 directions (0 forward, 90
+ *   push/J/dir  J = 40 or 60 N·s x (M / M_stock) on the chest (the base's upper spine) at 1 s, 4 directions (0 forward, 90
  *               toward the left, 180, 270), 6 s: recovered = no balanceLost and pelvis >= 0.8 x rest height at the end.
  *               Scaling by mass keeps the velocity change Δv = J / M of the stock test (not the Froude-similar push, which
  *               would also scale Δv by sqrt(L / L_stock): taller bodies get the easier test, shorter ones the harder).

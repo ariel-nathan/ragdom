@@ -1,7 +1,8 @@
 /**
- * The standard humanoid as a RigDefinition (19 parts, 18 joints). Port of the
- * Phase 0 spike table (src/spike/humanoid.ts), plus a
- * `region` per part and the rig `roles`.
+ * The table of the stock humanoid, two trunk segments (19 parts, 18 joints): the base the stock 21-part body
+ * (humanoid.ts, HUMANOID) is split from. Port of the Phase 0 spike table (src/spike/humanoid.ts), plus a
+ * `region` per part and the rig `roles`. The lumbar / thoracic rows below are the ranges and gains of each PAIR of
+ * joints of the stock body (variants.ts splits them in halves).
  *
  * Conventions: Y up, metres, kg; the character faces +Z and its LEFT side is +X.
  * Rest pose: standing, arms hanging (3 deg out from the vertical, ARM_ABDUCTION_DEG), palms facing the thighs, feet flat and
@@ -322,9 +323,14 @@ function buildParts(): PartDef[] {
   return out;
 }
 
-/** The standard humanoid (part order matches the spike: left part then its mirror). */
-export const HUMANOID: RigDefinition = {
-  name: 'humanoid',
+/**
+ * The two-segment base of the stock humanoid (19 parts; part order matches the spike: left part then its mirror).
+ * Internal: the stock body HUMANOID (humanoid.ts) is this table with each trunk body split in two (variants.ts
+ * splitSpine), and fitting (fit.ts) fits a split rig as its two-segment base, then splits it again. Not a stock body of
+ * its own and not exported from the package.
+ */
+export const HUMANOID_BASE: RigDefinition = {
+  name: 'humanoid-base',
   stature: STATURE,
   mass: BODY_MASS,
   parts: buildParts(),

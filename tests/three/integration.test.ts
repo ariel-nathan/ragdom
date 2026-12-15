@@ -5,7 +5,7 @@
 import * as THREE from 'three';
 import { describe, expect, it, vi } from 'vitest';
 import { FIXED_DT } from '../../src/core/types.js';
-import { createHumanoid } from '../../src/rig/variants.js';
+import { HUMANOID_BASE } from '../../src/rig/humanoidBase.js';
 import {
   CharacterPicker, RagdomDebugView, RagdomSim, RagdomSkin, RagdomSkinSource, addGround, enableGetUp, enableWalking, shoot,
 } from '../../src/three/index.js';
@@ -31,13 +31,13 @@ function boneTransform(skin: RagdomSkin, b: number): { pos: number[]; rot: Q } {
   return { pos: [p.x, p.y, p.z], rot: [q.x, q.y, q.z, q.w] };
 }
 
-describe.each([['19 parts', undefined], ['21 parts', 4 as const]])('skin follows the bodies, %s', (_name, spine) => {
+describe('skin follows the bodies', () => {
   it('every part bone equals the physics body motion times its fitted rest offset, after the character was pushed around', async () => {
     const sim = await makeSim();
-    const hero = sim.spawn({ position: [0, 0, 0], ...(spine ? { spineSegments: spine } : {}) });
+    const hero = sim.spawn({ position: [0, 0, 0] });
     const skin = RagdomSkin.create(hero);
     const debug = new RagdomDebugView(hero);
-    expect(hero.partCount).toBe(spine ? 21 : 19);
+    expect(hero.partCount).toBe(21);
     for (let i = 0; i < 45; i++) sim.update(FIXED_DT);
     shoot(new CharacterPicker(sim).pickRay([0.05, 1.3, 3], [0, 0, -1])!, { kind: 'blunt', impulse: 60 });
     for (let i = 0; i < 25; i++) sim.update(FIXED_DT);
@@ -95,8 +95,8 @@ describe('a loaded model through the binding', () => {
     const skin2 = source.instantiate(other);
     expect(skin2.meshes[0]!.geometry).toBe(skin.meshes[0]!.geometry);
     // another rig object is refused with a helpful message
-    const s4 = sim.spawn({ spineSegments: 4 });
-    expect(() => source.instantiate(s4)).toThrow(/built for rig/);
+    const custom = sim.spawn({ definition: HUMANOID_BASE });
+    expect(() => source.instantiate(custom)).toThrow(/built for rig/);
     skin.dispose(); skin2.dispose();
     source.dispose();
     sim.dispose();
@@ -154,7 +154,7 @@ describe('interpolation', () => {
 async function runScene(seed: number, frames: readonly number[]): Promise<{ hash: number; steps: number; bones: number; events: string[] }> {
   const sim = await makeSim(seed);
   const a = sim.spawn({ position: [0, 0, 0] });
-  const b = sim.spawn({ position: [1.4, 0, 0.3], spineSegments: 4 });
+  const b = sim.spawn({ position: [1.4, 0, 0.3] });
   const sa = RagdomSkin.create(a), sb = RagdomSkin.create(b);
   const events: string[] = [];
   for (const type of ['wound', 'balanceLost', 'fallStart', 'stage'] as RagdomEventType[]) sim.on(type, (e) => events.push(`${e.character.id}:${type}@${e.time.toFixed(4)}`));
@@ -312,7 +312,7 @@ describe('lifecycle', () => {
 
   it('a custom rig definition and options reach the world; injury can be switched off', async () => {
     const sim = await makeSim();
-    const def = createHumanoid({ spineSegments: 4 });
+    const def = HUMANOID_BASE;
     const c = sim.spawn({ definition: def, injury: false, balance: false, position: [0, 0, 0], heading: Math.PI / 2 });
     expect(c.rig.def).toBe(def);
     expect(c.director).toBeUndefined();

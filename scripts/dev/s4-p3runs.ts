@@ -1,6 +1,6 @@
 // @ts-nocheck
 // Pass / failed checks / head impulse for phase 3 scenarios over seeds (quick family probe).
-// Usage: [RAGDOM_SPINE=4] npx tsx scripts/dev/s4-p3runs.ts <scenario regex> [nSeeds=10]
+// Usage: npx tsx scripts/dev/s4-p3runs.ts <scenario regex> [nSeeds=10]
 import { runScenario } from '../../src/harness/runner.js';
 import { analyseFall, phase3HeightAt, PHASE3_SCENARIOS } from '../../src/harness/scenarios/phase3/index.js';
 import { createWorld } from '../../src/world/index.js';

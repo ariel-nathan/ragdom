@@ -153,7 +153,7 @@ export function buildRig(backend: PhysicsBackend, rig: RigInfo, opts: BuildOptio
       madeJ++;
       backend.setPairCollision(bodies[parent]!, bodies[c]!, false);
     }
-    // spine4 variant only: column bodies that are one body / a jointed pair today do not collide
+    // split spine only: column bodies that are one body / a jointed pair in the base do not collide
     const split = spineSplitOf(def);
     if (split) for (const [a, b] of split.noCollide) backend.setPairCollision(bodies[rig.partIndex(a)]!, bodies[rig.partIndex(b)]!, false);
   } catch (e) {

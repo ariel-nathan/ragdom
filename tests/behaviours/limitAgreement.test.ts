@@ -12,8 +12,8 @@
  */
 import { describe, expect, it } from 'vitest';
 import { clampJointToLimits, createRng } from '../../src/behaviours/index.js';
-import { createLimitFrames, limitViolationDelta } from '../../src/rig/limits.js';
-import { buildRig } from './fixtures.js';
+import { createLimitFrames } from '../../src/rig/limits.js';
+import { buildRig, poseLimitViolation } from './fixtures.js';
 
 const rig = buildRig();
 const frames = createLimitFrames(rig);
@@ -62,10 +62,10 @@ describe('clampJointToLimits agrees with rig/limits.ts limitViolation', () => {
           randomUnitQuat(rng, k % 2 === 0 ? Math.PI * 0.999 : 1.2, pose, o);
         }
         before.set(pose.subarray(o, o + 4), o);
-        const v0 = limitViolationDelta(f, Array.from(before.subarray(o, o + 4)));
+        const v0 = poseLimitViolation(rig, frames, j, Array.from(before.subarray(o, o + 4)));
         const corr = clampJointToLimits(rig, pose, j);
         const q = Array.from(pose.subarray(o, o + 4));
-        const v1 = limitViolationDelta(f, q);
+        const v1 = poseLimitViolation(rig, frames, j, q);
         worst = Math.max(worst, v1);
         if (v0 === 0) {
           inside++;
@@ -80,7 +80,7 @@ describe('clampJointToLimits agrees with rig/limits.ts limitViolation', () => {
           if (moved > 1e-3) {
             const t = 1 - Math.min(0.2 * DEG, moved / 2) / moved;
             const ext = slerpBeyond(before, pose, o, t);
-            if (limitViolationDelta(f, ext) <= 0) notOnBoundary++;
+            if (poseLimitViolation(rig, frames, j, ext) <= 0) notOnBoundary++;
           }
         }
       }

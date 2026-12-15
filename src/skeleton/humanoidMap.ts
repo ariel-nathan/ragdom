@@ -6,8 +6,8 @@
  * Unreal / MPFB "game_engine" (pelvis, spine_01..05, neck_01, head, clavicle_l, upperarm_l, lowerarm_l, hand_l,
  * thigh_l, calf_l, foot_l, ball_l), and the rig's own part names (the procedural mannequin).
  *
- * The physics rig has two spine parts (spine_lower, spine_upper; the spine4 variant four: spine_lumbar, spine_lower,
- * spine_thoracic, spine_upper). A mesh spine chain of n bones maps its first bone to the lowest, its last to the top
+ * The stock rig has four trunk parts (spine_lumbar, spine_lower, spine_thoracic, spine_upper; a two-segment custom rig
+ * has spine_lower, spine_upper). A mesh spine chain of n bones maps its first bone to the lowest, its last to the top
  * one and the ones between to a blend of the two trunk bodies around their place along the chain. Everything without a match
  * (fingers, toes, twist bones, end bones, eyes, jaw) follows its parent.
  */
@@ -78,8 +78,8 @@ export function autoDrives(names: readonly string[], parents: ArrayLike<number>,
     const part = TABLE.get(n);
     if (part && parts.has(part) && !used.has(part)) { out.set(raw, { kind: 'part', part }); used.add(part); }
   }
-  // Spine chain, ordered by depth (parents first), spread evenly over the rig's trunk bodies bottom to top (today's two;
-  // the spine4 variant's four): bone k sits at s = k/(n-1)·(m-1) along the m bodies, on one body when s is whole, else a
+  // Spine chain, ordered by depth (parents first), spread evenly over the rig's trunk bodies bottom to top (two on a two-segment rig;
+  // the split spine's four): bone k sits at s = k/(n-1)·(m-1) along the m bodies, on one body when s is whole, else a
   // blend of the two around it.
   const trunk = ['spine_lumbar', 'spine_lower', 'spine_thoracic', 'spine_upper'].filter((t) => parts.has(t));
   if (trunk.length >= 2 && !trunk.some((t) => used.has(t)) && spine.length > 0) {

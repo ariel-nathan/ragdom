@@ -256,7 +256,7 @@ export function clampPoseToLimits(rig: RigInfo, pose: PoseArray): number {
   checkPose(c, pose);
   let worst = 0;
   // split-spine rig: a follower's rotation is folded into its leader (leader := D_l · D_f, follower := identity, the pose
-  // convention; the muscles drive the pair the same either way), then the leader is clamped as today's joint
+  // convention; the muscles drive the pair the same either way), then the leader is clamped as the base's joint
   for (let j = 0; j < c.J; j++) if (c.splitFollower[j]! >= 0) foldFollower(pose, j, c.splitFollower[j]!);
   for (let j = 0; j < c.J; j++) {
     const e = clampJointInternal(c, pose, j);

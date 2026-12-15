@@ -1,6 +1,6 @@
 // @ts-nocheck
 // Frame trace of one phase 3 or free-fall run: events, layer list, heights, per-body up-axis lean (x = toward the left), spine tones.
-// Usage: [RAGDOM_SPINE=4] npx tsx scripts/dev/body-trace.ts <scenario> [seed] [t0] [t1] [every]
+// Usage: npx tsx scripts/dev/body-trace.ts <scenario> [seed] [t0] [t1] [every]
 import { runScenario } from '../../src/harness/runner.js';
 import { PHASE3_SCENARIOS, analyseFall, phase3HeightAt } from '../../src/harness/scenarios/phase3/index.js';
 import { FREEFALL_SCENARIOS } from '../../src/harness/scenarios/freefall/index.js';

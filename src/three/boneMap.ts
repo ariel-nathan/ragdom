@@ -1,8 +1,8 @@
 /**
  * Bone maps: which bone of a visual skeleton follows which physics part. Engine-agnostic (bone names only).
  *
- * The physics rig has 19 parts (pelvis, spine_lower, spine_upper, neck, head, and left/right clavicle, upperarm, forearm,
- * hand, thigh, shin, foot) or, with the four-segment spine, 21 (spine_lumbar, spine_lower, spine_thoracic, spine_upper).
+ * The stock physics rig has 21 parts (pelvis, spine_lumbar, spine_lower, spine_thoracic, spine_upper, neck, head, and
+ * left/right clavicle, upperarm, forearm, hand, thigh, shin, foot); a custom rig may have other trunk parts.
  * A visual skeleton usually has more bones (fingers, toes, twist bones, a longer spine chain) and different names.
  * A map says, per bone, how it is driven (src/skeleton BoneDrive): rigidly by one part, as a blend of two parts (a middle
  * spine bone), or by following its parent (everything unmapped).
