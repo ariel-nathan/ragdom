@@ -103,7 +103,9 @@ export async function runMoveHit(spec: MoveHitSpec): Promise<MoveHitRun> {
   const terrain = flatTerrain(world);
   const c = spawnOnTerrain(world, terrain, { heading: 0 });
   c.behaviours.start(bodyBalanceB);
-  const injury = new InjuryDirector(c, {});
+  // bleed: no hand on the wound (a hand pressing slows the bleed 60 %: the walk outlasts the run; the hold is judged
+  // on the graded hits), so the run shows the whole bleed-out
+  const injury = new InjuryDirector(c, spec.grade === 'bleed' ? { reach: false } : {});
   const anim = new AnimatedLocomotion(world, c, { ...(spec.source === 'clip' ? { source: createClipGait(c.rig) } : {}), seed, ...(spec.params ? { params: spec.params } : {}) });
   injury.setLocomotion(anim);
   const rig = c.rig, P = rig.partCount;

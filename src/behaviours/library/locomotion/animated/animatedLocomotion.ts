@@ -143,6 +143,8 @@ const ANIM_LAYER_ID = 'animPose';
 const FALL_LAYERS: readonly string[] = ['bodyFall', 'limp'];
 /** Kinematic bodies of every animated character (contacts with them are treated as static). */
 const kinematicBodies = new Set<number>();
+/** A gait without a flight phase for this long (s) is a walk: the limp's uneven clock applies (see advance). */
+const LIMP_WALK_TIME = 0.5;
 const PS = 7;
 const SPECULATIVE = 0.001;
 
@@ -217,6 +219,8 @@ export class AnimatedLocomotion {
   /** Per arm (left, right): following armReach's joint pose (1), and the follow weight (0..1, eased over armReturn). */
   readonly armFollow = new Uint8Array(2);
   private readonly armFollowW = new Float64Array(2);
+  /** Time since the gait last had no foot planted (s). */
+  private sinceFlight = 0;
   /** armReach layers whose press this object set to 0 while walking, and their press. */
   private readonly pressSaved = new Map<LayerHandle, number>();
   /** 'auto' reach layers: layer id → the hand that reached (1 left, 2 right). */
@@ -423,7 +427,13 @@ export class AnimatedLocomotion {
     const rc = this.react, animated = this._mode === 'animated';
     const fl = Math.max(this.favour[0]!, Math.min(0.6, 1.5 * (1 - this.legCap[0]!))), fr = Math.max(this.favour[1]!, Math.min(0.6, 1.5 * (1 - this.legCap[1]!)));
     rc.setFavour(animated ? fl : 0, animated ? fr : 0);
-    rc.step(dt, s.phase, this.solver.planted[0] === 1, this.solver.planted[1] === 1, animated && speed > 0.3, animated ? this.strength : 1, this.stopStrength);
+    // the limp walks: it fades in once the gait is a walk (no flight phase for limpWalkTime s: a run slowing down through
+    // the run-to-walk switch is the source's own transition; an uneven clock on top of it, in flight, moved the pelvis by
+    // up to 2.4 m/s in one step, measured) at the speed cap, and out when the walk stops
+    const vNow = Math.hypot(s.rootVelocity[0]!, s.rootVelocity[2]!);
+    this.sinceFlight = this.solver.planted[0] === 0 && this.solver.planted[1] === 0 ? 0 : this.sinceFlight + dt;
+    const walking = speed > 0.3 && vNow < this.speedCap + 0.1 && this.sinceFlight >= LIMP_WALK_TIME;
+    rc.step(dt, s.phase, this.solver.planted[0] === 1, this.solver.planted[1] === 1, animated && walking, animated ? this.strength : 1, this.stopStrength);
     const cap = Math.min(p.maxSpeed * Math.sqrt(Math.max(0, (this.strength - this.stopStrength) / (1 - this.stopStrength))), rc.limpCap(p.maxSpeed));
     if (speed > cap) speed = cap;
     this.speedCap = cap;
@@ -506,7 +516,7 @@ export class AnimatedLocomotion {
     for (let i = 0; i < ls.length; i++) {
       const l = ls[i]!;
       if (l.behaviour !== 'armReach' || l.status === 'stopped') continue;
-      const pr = (l as unknown as { params?: { hand?: string; press?: number } }).params;
+      const pr = (l as unknown as { params?: { hand?: string; press?: number; target?: string; part?: string } }).params;
       // the arm follows armReach's pose kinematically: no contact stops the hand at the skin, so it aims at the surface
       // (press 0) instead of press × 3 cm inside it; the press is given back when the body is physical again
       if (pr && typeof pr.press === 'number' && pr.press !== 0 && l.setParams) {
@@ -523,6 +533,11 @@ export class AnimatedLocomotion {
         m = r;
       }
       want |= m;
+      // a target on an arm: armReach presents that arm to the hand (its joints are in armReach's pose too); it follows as
+      // well (left on the animation's swing it moved through the holding hand, 5.7 cm deep at 2 m/s, measured)
+      const tp = pr?.target === 'part' && typeof pr.part === 'string' ? c.rig.partIndex(pr.part) : -1;
+      const treg = tp >= 0 ? c.rig.partRegion[tp] : undefined;
+      if (treg === 'arm_l') want |= 1; else if (treg === 'arm_r') want |= 2;
     }
     if (want === 0 && this.reachHand.size > 0) this.reachHand.clear();
     if (want === 0 && this.pressSaved.size > 0) this.pressSaved.clear();

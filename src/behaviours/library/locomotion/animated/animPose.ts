@@ -475,6 +475,10 @@ export class AnimPoseSolver {
       pp[0] = b[0]! + (pp[0]! - b[0]!) * u; pp[1] = b[1]! + (pp[1]! - b[1]!) * u; pp[2] = b[2]! + (pp[2]! - b[2]!) * u;
       slerpInto(pq, 0, b, 3, pq, 0, u);
     }
+    // the host's extra drop first (a buckling knee): the reach below measures the legs from the lowered pelvis (added on
+    // top of a reach drop computed without it, both lowered the pelvis for the same over-extension, and the reach drop's
+    // fast filter swung back when that foot lifted: a 0.55 m/s step in the pelvis velocity, measured)
+    pp[1] = pp[1]! - this.extraDrop;
     // reach: lower the pelvis where a planted leg would over-extend
     let drop = 0;
     for (let k = 0; k < 2; k++) {
@@ -494,7 +498,7 @@ export class AnimPoseSolver {
     const wd = 25, ad = wd * wd * (drop - this.drop[0]!) - 2 * wd * this.drop[1]!;
     this.drop[1] = this.drop[1]! + ad * dt;
     this.drop[0] = Math.max(0, this.drop[0]! + this.drop[1]! * dt);
-    pp[1] = pp[1]! - this.drop[0]! - this.extraDrop;
+    pp[1] = pp[1]! - this.drop[0]!;
     // a planted foot the leg cannot reach any more (the clip's stance outlasts the leg) is released: it lifts early
     for (let k = 0; k < 2; k++) {
       if (this.planted[k] === 0) continue;

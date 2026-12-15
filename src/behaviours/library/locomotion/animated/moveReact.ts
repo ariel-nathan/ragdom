@@ -35,8 +35,9 @@ export interface MoveReactParams {
   dipTime: number;
   /** Extra speed dip of a head hit (the walk slows). */
   dipHead: number;
-  /** Largest absolute slow-down of the dip (m/s): a run slowed by more drops through the source's run-to-walk switch
-   *  and back (measured: its feet slip, 0.17-0.25 m/s mean vs 0.07 running on). */
+  /** Largest absolute slow-down of the dip (m/s). Measured at 3 m/s: 0.6 m/s dropped the clip run toward its run-to-walk
+   *  switch (feet slipping 0.17-0.25 m/s vs 0.07 running on) and moved the pelvis by 0.65 (procedural) / 1.8 m/s (clip)
+   *  in one step in flight, beyond any change of the same run slowed without a hit; 0.3 m/s gave none. */
   dipMaxAbs: number;
   /** Trunk bend toward the push (rad per N·s, cap rad, peak time s). */
   bendGain: number;
@@ -49,7 +50,10 @@ export interface MoveReactParams {
   headGain: number;
   headMax: number;
   headTime: number;
-  /** Leg buckle: pelvis drop (m) = buckleBase + buckleGrade × grade over the hit leg's next stance, peak time s. */
+  /** Leg buckle: pelvis drop (m) = buckleBase + buckleGrade × grade over the hit leg's next stance, peak time s. The peak
+   *  time keeps the drop's acceleration near g (a knee giving way, the body falling onto it): the largest acceleration of
+   *  the 3-stage cascade (τ = peak / 2) is ~3.5·d/τ², 11 m/s² for the largest drop (0.07 m) at 0.3 s; at 0.13 s it was
+   *  ~58 m/s², measured as a 0.49 m/s pelvis velocity change in one 1/60 s step. */
   buckleBase: number;
   buckleGrade: number;
   buckleTime: number;
@@ -80,7 +84,7 @@ export const MOVE_REACT_PARAMS: Readonly<MoveReactParams> = Object.freeze({
   dipGrade: 0.2,
   dipTime: 0.35,
   dipHead: 0.3,
-  dipMaxAbs: 0.6,
+  dipMaxAbs: 0.3,
   bendGain: 0.012,
   bendMax: 0.4,
   bendTime: 0.12,

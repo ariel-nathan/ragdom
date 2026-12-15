@@ -15,7 +15,7 @@
  *    ratio of an unwounded walk at the speed walked after the hit, ≤ LIMP_RATIO;
  *  - every run: no part penetration > 5 cm, no NaN, no joint-limit violation > 10° (the anim report's unclean
  *    criteria); supporting-foot slip in the 3 s after the hit ≤ max(0.05 m/s, 1.25 × the worst of the controls: the same
- *    walk without a hit, all seeds, or for a leg wound's slow-down the same walk slowed to 1 m/s); per-step pelvis
+ *    walk without a hit, all seeds, and for a leg wound's slow-down also the same walk slowed to 1 m/s); per-step pelvis
  *    velocity change while reacting ≤ the controls' (or the run's own plain walking's) largest + g·dt (no speed jump);
  *  - determinism: the seed-1 runs again (hash of the pelvis states).
  * Writes reports/<name>/report.md and summary.json.
@@ -93,12 +93,12 @@ if (!isMainThread) {
   const clean = (r: MoveHitRun): boolean => r.maxPenetration <= 0.05 && !r.hasNaN && r.maxLimitDeg <= 10;
   // the controls of a run: the same walk (source, speed) without a hit, all seeds (the source's own slip and per-step
   // changes depend on the gait phase, and the hit lands at a seeded phase); for a run slowed by a leg wound's speed cap
-  // (to about 1 m/s) the same walk slowed to 1 m/s at the hit time without a wound (the source's own deceleration and
-  // run-to-walk switch): whichever of the two ends nearer the speed walked after the hit
+  // (to about 1 m/s) also the same walk slowed to 1 m/s at the hit time without a wound (the source's own deceleration
+  // and run-to-walk switch): the window after the hit holds both, the run at its speed and the slowed walk
   const controls = (r: MoveHitRun): MoveHitRun[] => {
     const vAfter = Math.min(r.speed, r.capAfter);
     const slowed = r.speed > 1.3 && Math.abs(vAfter - 1.0) < Math.abs(vAfter - r.speed);
-    return runs.filter((q) => q.grade === 'none' && q.source === r.source && q.speed === r.speed && (slowed ? q.slowTo === 1.0 : !(q.slowTo === q.slowTo)));
+    return runs.filter((q) => q.grade === 'none' && q.source === r.source && q.speed === r.speed && (slowed || !(q.slowTo === q.slowTo)));
   };
   const cmax = (r: MoveHitRun, k: 'slipPost' | 'jumpPost'): number => Math.max(0, ...controls(r).map((q) => q[k]).filter((x) => x === x));
   // slip: within max(0.05 m/s (the clip test's walking limit), 1.25 × the controls' worst); per-step pelvis velocity change:
@@ -203,7 +203,7 @@ if (!isMainThread) {
   let detOk = 0;
   const detBad: string[] = [];
   for (const a of again) {
-    const b = runs.find((r) => r.source === a.source && r.speed === a.speed && r.zone === a.zone && r.grade === a.grade && r.seed === a.seed && !r.physical);
+    const b = runs.find((r) => r.source === a.source && r.speed === a.speed && r.zone === a.zone && r.grade === a.grade && r.seed === a.seed && !r.physical && (r.slowTo === a.slowTo || (r.slowTo !== r.slowTo && a.slowTo !== a.slowTo)));
     if (b && b.hash === a.hash) detOk++; else detBad.push(`${a.source}/${a.speed}/${a.zone}/${a.grade}`);
   }
   if (again.length) out(`\nDeterminism: ${detOk}/${again.length} reruns reproduce their hash${detBad.length ? ` (differ: ${detBad.join(', ')})` : ''}.`);
