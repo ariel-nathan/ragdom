@@ -136,8 +136,8 @@ import { addJointDofs, hingeD, normalize32, rateLimitJoint, shoulderD, trackDof,
  *  of an imported number is a getter call whose double result is boxed (16 B) on hot paths. */
 const DEG = Math.PI / 180;
 
-/** Today's 19 parts, then the spine4 variant's two extra trunk bodies (src/rig/variants.ts; a wound on them is held by part). */
-const PART_NAMES = [...HUMANOID.parts.map((p) => p.name), 'spine_lumbar', 'spine_thoracic'];
+/** The stock body's 21 parts (a wound on any of them is held by part). */
+const PART_NAMES = HUMANOID.parts.map((p) => p.name);
 const HAND_RADIUS = 0.035;
 /** Torso keep-out in chest rest space (character at rest at the origin): box half-width, depth, height range; head sphere.
  *  The numbers are the stock body's; each rig moves them by how far its own feature lies from the stock one (keepOutOf;
@@ -584,7 +584,7 @@ export const armReach = defineBehaviour({
     // as two equal halves, which turns the bodies above like a single joint at the MIDPOINT of the two anchors (exact to
     // first order in the angle), not at the leader's anchor: the pivot is moved there, or the shoulder travels ~27 % (thoracic
     // only) less than planned and the reach falls short. With both pivots the bend about the lumbar point is shared with
-    // the thoracic one; gain2 (1.15 on today's rig) keeps the shoulder travel per planned radian of today's two joints.
+    // the thoracic one; gain2 (1.15 on a two-joint spine) keeps the shoulder travel per planned radian of the two leader joints.
     const pivotAt = Float64Array.from(cache.anchor);
     let gain2 = 1.15;
     {
@@ -880,6 +880,7 @@ export const armReach = defineBehaviour({
     let armParent = -1; // a target on an arm: the part it hangs from (contactRest's clearance)
     const SDP = new Float64Array(4);
     const drifting = new Uint8Array(2), DG0 = new Float64Array(2); // a held hand drifting off its point (HOLD_DRIFT); its command gap then
+    const stuck = new Uint8Array(2), stuckT = new Float64Array(2); // ... and the arm not following the pull back; for how long
     const blocked = new Uint8Array(2), HRS = new Float64Array(6); // a hand reported unreachable, stopped by the body; its last place (chest rest)
     const BKS = new Float64Array(4); // per hand: best distance while it may be blocked, time without progress
     /** Spine joints between the chest and the target part (trunk assistance). */
@@ -1918,7 +1919,7 @@ export const armReach = defineBehaviour({
             corr[3 * h] = 0; corr[3 * h + 1] = 0; corr[3 * h + 2] = 0;
             if (!slipPlan[h]) { reached[h] = 0; if (replans === 0) unreachableSent[h] = 0; nearTime[h] = 0; if (replans === 0) arriveT[h] = -1; }
             if (!slipPlan[h]) gotThere[h] = 0;
-            drifting[h] = 0;
+            drifting[h] = 0; stuck[h] = 0; stuckT[h] = 0;
             if (!unreachableSent[h]) { blocked[h] = 0; BKS[2 * h] = 1e9; BKS[2 * h + 1] = 0; } // (a re-plan keeps it: laid out again, the arm pushed on into the shin)
             CPR[h] = 1; slideRel[h] = 0; sliding[h] = 0;
             badTime[h] = 0; bestDist[h] = 1e9; offTime[h] = 0; offBest[h] = 1e9; LAG[h] = 0; LAG[2 + h] = 0; slipPlan[h] = 0; SLIP[h] = 0;
@@ -2180,7 +2181,8 @@ export const armReach = defineBehaviour({
             // (the pull back stops adding once the arm does not follow it, its command DRIFT_GAP further past the hand than
             // when the drift began: a palm on a knee wound up 3.5 cm that way and slipped off; on the side of the head,
             // lying on the back, the hand pushed the head round under it and slid further off)
-            const db = drifting[h] ? (gap > DG0[h]! + DRIFT_GAP ? 0 : DRIFT_GAIN) : em > CORR_DEADBAND ? 1 - CORR_DEADBAND / em : 0;
+            stuck[h] = drifting[h] && gap > DG0[h]! + DRIFT_GAP ? 1 : 0;
+            const db = drifting[h] ? (stuck[h] ? 0 : DRIFT_GAIN) : em > CORR_DEADBAND ? 1 - CORR_DEADBAND / em : 0;
             const k = params.correction * dt * db;
             let cx = corr[3 * h]! + k * ex, cy = corr[3 * h + 1]! + k * ey, cz = corr[3 * h + 2]! + k * ez;
             const cl2 = Math.sqrt(cx * cx + cy * cy + cz * cz);
@@ -2295,6 +2297,17 @@ export const armReach = defineBehaviour({
               }
             } else { offTime[h] = 0; offBest[h] = dist; }
           }
+          // a hand that got there, drifted off and cannot be pulled back (the arm does not follow the pull: a palm on the far
+          // knee, lying on the back, held 2.6-2.9 cm off for the last 1.3 s without a word) reports it after BLOCK_TIME
+          if (reached[h] && gotThere[h] && stuck[h] && dist > offLim && !unreachableSent[h] && RT[0]! === 0 && dropT[h]! === 0) {
+            stuckT[h] = stuckT[h]! + dt;
+            if (stuckT[h]! >= BLOCK_TIME - 1e-9) {
+              unreachableSent[h] = 1;
+              const e = evUnreach[h]!;
+              e.residual = dist; e.outOfReach = false;
+              ctx.emit('unreachable', e);
+            }
+          } else stuckT[h] = 0;
           // (at the deadline a hand near the other arm but not on it is judged by the plain tolerance: hovering 5 cm
           // off the back of the shoulder it is not there yet)
           if (!reached[h] && !unreachableSent[h] && RT[0]! === 0 && dropT[h]! === 0 && dist > (ownArm !== 0 && !onLimb ? params.tolerance : tolH) && ctx.elapsed - SC[6]! >= deadline + Math.min(STEPT[0]!, STEP_EXTRA) - 1e-9) {

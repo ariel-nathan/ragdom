@@ -21,6 +21,7 @@ import { getJointAngles } from '../../src/behaviours/anatomy.js';
 import { conjInto, mulInto } from '../../src/behaviours/quat.js';
 import { createLimitFrames, limitViolation } from '../../src/rig/limits.js';
 import { rigCache } from '../../src/behaviours/rigCache.js';
+import { HUMANOID } from '../../src/rig/humanoid.js';
 import { BALANCED, spawnPosture, type Posture } from '../../tests/integration/behaviours/reachTable.js';
 
 const { values } = parseArgs({ options: {
@@ -38,9 +39,18 @@ for (const s of values.sites ? values.sites.split(',') : ['neck_back', 'upper_ba
   const b = BODY_SITES[s]!;
   targets.push({ name: s, part: b.part, offset: [...b.offset], fingers: b.contact === 'fingers' });
 }
-// the back faces of the trunk boxes (rest: spine_upper z -0.10, y 1.25..1.47; spine_lower z -0.09, y 1.07..1.25; pelvis z -0.10)
-for (const y of [0.08, 0.03, -0.03, -0.08]) for (const x of [0.1, 0.05, 0, -0.05, -0.1]) targets.push({ name: `U y${(1.36 + y).toFixed(2)} x${x >= 0 ? '+' : ''}${x.toFixed(2)}`, part: 'spine_upper', offset: [x, y, -0.1] });
-for (const y of [0.06, 0, -0.06]) for (const x of [0.1, 0, -0.1]) targets.push({ name: `L y${(1.16 + y).toFixed(2)} x${x >= 0 ? '+' : ''}${x.toFixed(2)}`, part: 'spine_lower', offset: [x, y, -0.09] });
+// the back faces of the trunk boxes at rest heights y (the shoulder joints at 1.45, the lumbar joint at 1.07): on whichever
+// trunk segment holds that height
+const backAt = (name: string, x: number, y: number): Target => {
+  for (const p of HUMANOID.parts) {
+    if ((p.region !== 'spine' && p.region !== 'pelvis') || p.shape.kind !== 'box') continue;
+    const c = p.position[1], h = p.shape.halfExtents[1];
+    if (y >= c - h && y <= c + h) return { name, part: p.name, offset: [x, y - c, -p.shape.halfExtents[2]] };
+  }
+  throw new Error(`no trunk segment at y ${y}`);
+};
+for (const y of [1.44, 1.39, 1.33, 1.28]) for (const x of [0.1, 0.05, 0, -0.05, -0.1]) targets.push(backAt(`U y${y.toFixed(2)} x${x >= 0 ? '+' : ''}${x.toFixed(2)}`, x, y));
+for (const y of [1.22, 1.16, 1.10]) for (const x of [0.1, 0, -0.1]) targets.push(backAt(`L y${y.toFixed(2)} x${x >= 0 ? '+' : ''}${x.toFixed(2)}`, x, y));
 const sel = values.filter ? targets.filter((t) => values.filter!.split(',').some((f) => t.name.includes(f))) : targets;
 const hands = values.hands!.split(',') as ('left' | 'right' | 'auto')[];
 
@@ -72,7 +82,8 @@ for (let b0 = 0; b0 < cases.length; b0 += batch) {
     return { ch, ...c, events: [], pen: 0, penPart: '', handSink: 0, limitDeg: 0, limitJoint: '', used: c.hand === 'auto' ? 'left' : c.hand };
   });
   const rig = runs[0]!.ch.rig, cache = rigCache(rig), frames = createLimitFrames(rig);
-  const trunk = ['pelvis', 'spine_lower', 'spine_upper', 'neck', 'head'].map((n) => rig.partIndex(n));
+  const trunk: number[] = [];
+  for (let p = 0; p < rig.partCount; p++) if (['pelvis', 'spine', 'neck', 'head'].includes(rig.partRegion[p]!)) trunk.push(p);
   const settle = runs.some((r) => r.posture === BALANCED) ? 90 : 0;
   for (const r of runs) if (r.posture !== BALANCED) start(r);
   const steps = Math.round(seconds / STEP);

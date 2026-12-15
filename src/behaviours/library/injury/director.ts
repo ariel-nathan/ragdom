@@ -431,8 +431,8 @@ export class InjuryDirector {
       worldDirToPartRest(rig, st, part, d, V);
       V[0] = -V[0]!; V[1] = -V[1]!; V[2] = -V[2]!;
     }
-    // spine4 variant: a hit named on today's spine_lower / spine_upper by direction lands where it lands on today's body,
-    // on whichever half holds that point (bodySurface projectLegacy); everything else (and today's rig) as named
+    // a hit named on spine_lower / spine_upper by direction lands where it lands on the two-segment base body, on
+    // whichever of the four trunk segments holds that point (bodySurface projectLegacy); everything else as named
     if (!hit.point && typeof hit.part === 'string' && legacyBodiesOf(rig.def, hit.part).length === 2) part = projectLegacy(rig, hit.part, V, local, normal);
     else projectToSurface(rig, part, V, local, normal);
     const world = new Float64Array(3);

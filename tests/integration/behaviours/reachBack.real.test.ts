@@ -16,6 +16,7 @@ import { BODY_SITES, projectToSurface, surfaceDistance } from '../../../src/beha
 import { handContactPoint } from '../../../src/behaviours/ik/arm.js';
 import { createLimitFrames, limitViolation } from '../../../src/rig/limits.js';
 import { spawnPosture, type Posture } from './reachTable.js';
+import { HUMANOID } from '../../../src/rig/humanoid.js';
 import { report } from './helpers.js';
 import { bodyBalanceB } from '../../../src/behaviours/library/balance2/index.js';
 import { InjuryDirector } from '../../../src/behaviours/library/injury/index.js';
@@ -26,14 +27,21 @@ const STEP = 1 / 60, HAND_R = 0.035, SECONDS = 4;
 type Side = 'left' | 'right';
 interface Target { name: string; part: string; offset: [number, number, number] }
 const site = (s: string): Target => ({ name: s, part: BODY_SITES[s]!.part, offset: [...BODY_SITES[s]!.offset] as [number, number, number] });
-// spine_upper back face: rest y 1.25..1.47 (centre 1.36), z -0.10; spine_lower: y 1.07..1.25 (centre 1.16), z -0.09
-const up = (name: string, x: number, y: number): Target => ({ name, part: 'spine_upper', offset: [x, y, -0.1] });
-const low = (name: string, x: number, y: number): Target => ({ name, part: 'spine_lower', offset: [x, y, -0.09] });
+/** A point on the back face of the trunk at rest height y (m; the shoulder joints are at 1.45, the lumbar joint at 1.07):
+ *  on whichever trunk segment holds that height. */
+const back = (name: string, x: number, y: number): Target => {
+  for (const p of HUMANOID.parts) {
+    if ((p.region !== 'spine' && p.region !== 'pelvis') || p.shape.kind !== 'box') continue;
+    const c = p.position[1], h = p.shape.halfExtents[1];
+    if (y >= c - h && y <= c + h) return { name, part: p.name, offset: [x, y - c, -p.shape.halfExtents[2]] };
+  }
+  throw new Error(`no trunk segment at y ${y}`);
+};
 
 /** Between the shoulder blades and up the mid-thoracic spine: no palm gets there. */
-const OUT: Target[] = [site('upper_back'), up('T4 midline', 0, 0.03), up('T6 midline', 0, -0.03), up('T5 shoulder blade', 0.05, 0)];
+const OUT: Target[] = [site('upper_back'), back('T4 midline', 0, 1.39), back('T6 midline', 0, 1.33), back('T5 shoulder blade', 0.05, 1.36)];
 /** Lower back, kidneys, buttocks from below; the nape over the top. */
-const IN: Target[] = [site('lower_back'), site('kidney_l'), site('kidney_r'), site('buttock_l'), site('neck_back'), low('L2 midline', 0, -0.06)];
+const IN: Target[] = [site('lower_back'), site('kidney_l'), site('kidney_r'), site('buttock_l'), site('neck_back'), back('L2 midline', 0, 1.10)];
 
 interface Run {
   ch: Character; posture: Posture; t: Target; hand: Side;
@@ -50,7 +58,8 @@ async function runAll(postures: readonly Posture[], targets: readonly Target[]):
     const world = await createWorld({ seed: 21 });
     const runs: Run[] = cases.slice(b0, b0 + BATCH).map((c, i) => ({ ch: spawnPosture(world, c.posture, 3 * i), ...c, events: [], pen: 0, penAt: '', limit: 0, limitAt: '', dist: 0 }));
     const rig = runs[0]!.ch.rig, frames = createLimitFrames(rig);
-    const trunk = ['pelvis', 'spine_lower', 'spine_upper', 'neck', 'head'].map((n) => rig.partIndex(n));
+    const trunk: number[] = [];
+    for (let p = 0; p < rig.partCount; p++) if (['pelvis', 'spine', 'neck', 'head'].includes(rig.partRegion[p]!)) trunk.push(p);
     for (const r of runs) {
       r.ch.behaviours.start(armReach, { target: 'part', part: r.t.part, x: r.t.offset[0], y: r.t.offset[1], z: r.t.offset[2], hand: r.hand } as never, { fadeIn: 0.1, priority: PRIORITY.upperBodyHigh });
     }
