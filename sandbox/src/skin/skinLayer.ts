@@ -297,7 +297,7 @@ export class SkinLayer implements ViewLayer {
    * from the shape's axis (a capsule's local Y segment, a box's long axis, a sphere's centre) outward through the point, to where
    * it leaves the skin nearest the point. Writes the world point to `out`; false when no skin is drawn for that body
    * (shapes style) or the frame is missing, `out` untouched. The result is kept per `key` in the body's frame and
-   * found again only when the body-local point moves (> 1 mm) or the style changes: one raycast per wound, not per frame.
+   * found again only when the style or body list changes: one raycast per key, not per frame.
    */
   skinPoint(key: string, body: number, p: ArrayLike<number>, out: Float64Array): boolean {
     const f = this.lastFrame;
@@ -307,7 +307,11 @@ export class SkinLayer implements ViewLayer {
     const q = this.tq.set(f[o + 3]!, f[o + 4]!, f[o + 5]!, f[o + 6]!);
     const l = this.tl.set(p[0]! - f[o]!, p[1]! - f[o + 1]!, p[2]! - f[o + 2]!).applyQuaternion(q.clone().invert());
     let hit = this.surface.get(key);
-    if (!hit || hit.phys.distanceToSquared(l) > 1e-6) {
+    // One cast per key, ever (until a rebuild clears the cache). A wound's point is fixed in its body, so `l` only seems to
+    // move: `p` is from the current physics step and `f` from the last drawn frame, and on a fast body (a fall) they differ
+    // by centimetres. Re-casting on that difference cost ~10 ms per wound per frame (measured: 80–130 ms frames with ten
+    // wounds on a falling body).
+    if (!hit) {
       hit = { phys: l.clone(), skin: this.castToSkin(c, body, l, q, f, o) };
       this.surface.set(key, hit);
     }
