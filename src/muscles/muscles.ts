@@ -110,11 +110,11 @@ export function createMuscleSystem(
   // limpSwing.real hang within their times; at 1× the knocked-out body of falls.real (koRelease, seed 3) still slid at 6 s.
   // The damping torque is capped at PAIR_DAMPING_MAX_TORQUE: it is there for the slow rocking of a body at rest (0.1-0.3 rad/s,
   // under 3 N·m), and uncapped it also stiffened the trunk through a fall (several rad/s): in the phase-3 limp mode the head
-  // impulse limit then failed in 445 of 480 runs (pair damping off: 347; the 19-part body: 411). Capped at 4 N·m: 404, with
-  // 26 runs failing the time to rest (off: 39; 19-part body: 46) and the tests above still passing (caps of 2-3 N·m let the
-  // koRelease body slide past 6 s).
+  // impulse limit then failed in 445 of 480 runs (pair damping off: 347; the 19-part body: 411). Capped at 6 N·m: 416, with
+  // 29 runs failing the time to rest (off: 39; 19-part body: 46), the tests above still passing (caps of 2-3 N·m let the
+  // koRelease body slide past 6 s) and the phase-3 knockouts at rest as uncapped (84/100; 4 N·m: 80).
   const PAIR_DAMPING_SHARE = 0.5;
-  const PAIR_DAMPING_MAX_TORQUE = 4;
+  const PAIR_DAMPING_MAX_TORQUE = 6;
   const pairDamp = Float64Array.from(pairL, (l) => chainDampingCoefficient(rig, l, PAIR_DAMPING_SHARE * dampRatio));
   for (let i = 0; i < npair; i++) pairTop[i] = rig.jointChild[pairF[i]!]!;
   const pairShift = new Float64Array(npair * 3); // last leader target shift sent (rotation vector, held while it moves less than 1e-3 rad)
