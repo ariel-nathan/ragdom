@@ -10,7 +10,7 @@ model from the bodies and adds hit picking, colliders from meshes and a debug vi
 
 > **Status: pre-1.0, source-first.** The API will change without notice between commits. There is no stable release
 > yet, and the package entry points currently point at the TypeScript sources (see [Install](#install)). "sinew" is
-> the working name; the package is still called `active-ragdoll` in `package.json`.
+> the project's name; the npm package is named `ragdom` (not published yet).
 
 ## What it does today
 
@@ -60,14 +60,14 @@ git clone <this repository> sinew && cd sinew
 npm ci                     # installs from the lockfile
 ```
 
-In your own project, depend on the checkout and import from `sinew/three` (once the package is named `sinew`; until
-then the name is whatever `package.json` says) or straight from `src/three/index`.
+In your own project, depend on the checkout and import from `ragdom/three` (the package name in `package.json`) or
+straight from `src/three/index`.
 
 ## Quick start (Three.js)
 
 ```ts
 import * as THREE from 'three';
-import { SinewSim, SinewSkin, addGround, CharacterPicker, shoot, enableWalking } from 'sinew/three';
+import { SinewSim, SinewSkin, addGround, CharacterPicker, shoot, enableWalking } from 'ragdom/three';
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.1, 100);

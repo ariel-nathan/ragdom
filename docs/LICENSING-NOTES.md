@@ -36,5 +36,5 @@ redistributed).
 3. **The baked animation clips** are derived from a CC0 pack (see `THIRD_PARTY_NOTICES.md`). CC0 imposes nothing on an
    MIT or Apache-2.0 repository. The one open item is confirming, from the original download, that the pack tier you
    used is the CC0 one. That is recorded as "needs owner confirmation" there.
-4. **Trademarks.** The licence grants no trademark rights. "sinew" is the working name and the package is still named
-   `active-ragdoll` in `package.json`; check that the final name is free to use before you publish to npm.
+4. **Trademarks.** The licence grants no trademark rights. "sinew" is the project's name and the npm package is named
+   `ragdom` in `package.json`; no trademark search was done for either name, so check before you publish to npm.

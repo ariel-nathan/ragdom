@@ -39,8 +39,8 @@ design notes.
 
 ### How it is consumed
 
-- **Bundlers (Vite, webpack 5, esbuild, Rollup):** `import { createWorld } from 'sinew-ragdoll'` and
-  `import { SinewSim } from 'sinew-ragdoll/three'`. Vite and esbuild (browser platform) are checked by `verify:pack`;
+- **Bundlers (Vite, webpack 5, esbuild, Rollup):** `import { createWorld } from 'ragdom'` and
+  `import { SinewSim } from 'ragdom/three'`. Vite and esbuild (browser platform) are checked by `verify:pack`;
   webpack is not (not installed here).
 - **Node (tests, SSR):** importing has no side effects (no globals, no WebAssembly instantiated until `createWorld` or
   `SinewSim.create` is awaited), so it is safe to import on a server. `verify:pack` runs the Node smoke test.
@@ -70,14 +70,12 @@ temp directory and are deleted unless `--keep`).
 
 You do these yourself; nothing in the repository does them for you.
 
-1. **Choose and claim the name.** `sinew` is taken on npm by another project (it cannot be used). The recommended
-   unscoped name is `sinew-ragdoll` (free when this was checked, see below). Alternatives that were free:
-   `sinew-physics`, `sinew-js`, `sinewjs`, `active-ragdoll`. Scoped names (`@your-scope/sinew`) need a scope you own: your
-   npm username or an organisation you create on npmjs.com; whether `@ariel-nathan` exists or is yours was not checked.
-   Re-check right before publishing: `npm view <name>` should say 404.
-   - **The one place to change the name:** the `name` field of `package.json`, plus `name` in `package-lock.json` (two
+1. **Claim the name.** The package is named `ragdom` (ragdoll + DOM), chosen by the owner; `sinew`, the project's
+   name, is taken on npm by another project. `ragdom` and `rag-dom` were free when checked (see below).
+   Re-check right before publishing: `npm view ragdom` should say 404.
+   - **If the name ever changes, the one place to change it:** the `name` field of `package.json`, plus `name` in `package-lock.json` (two
      places in that file; or run `npm install --package-lock-only`). Also update the import examples in `README.md` and
-     `docs/` (`sinew/three` becomes `<name>/three`) and the CDN paths above.
+     `docs/` (`ragdom/three` becomes `<name>/three`) and the CDN paths above.
 2. **Create the npm account** (with two-factor authentication) and, for a scope, the organisation.
 3. **First publish by hand.** A trusted publisher is configured on the package's settings page on npmjs.com, which needs
    the package to exist, so version `0.1.0` is published once by you from a clean checkout of the tag
@@ -129,7 +127,8 @@ when you move to trusted publishing.
 | name | result |
 |---|---|
 | `sinew` | taken (another project, version 1.0.2) |
-| `sinew-ragdoll` (recommended), `sinew-physics`, `sinew-js`, `sinewjs`, `sinew.js`, `sinew-sim`, `ragdoll-sinew`, `active-ragdoll` | not found (404) |
+| `ragdom` (chosen), `rag-dom`, `ragdomjs` | not found (404) |
+| `sinew-ragdoll`, `sinew-physics`, `sinew-js`, `sinewjs`, `sinew.js`, `sinew-sim`, `ragdoll-sinew`, `active-ragdoll` | not found (404) |
 | `@sinew/core`, `@sinew/sinew`, `@sinew/ragdoll`, `@arielnathan/sinew`, `@ariel-nathan/sinew` | package not found (404); says nothing about whether the scope is available to you |
 
 npm also rejects names that differ from an existing one only by punctuation or look too similar, which a 404 from

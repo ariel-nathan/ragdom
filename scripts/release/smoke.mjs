@@ -5,7 +5,7 @@
  *
  * Imports the entries, checks that importing them has no side effects (no globals added, no WebAssembly instantiated),
  * creates a world, steps a standing character 120 times, and prints a hash of every body pose as one JSON line.
- * Specifiers are bare package specifiers (`sinew-ragdoll`) or relative file paths (`./src/index.ts`, with tsx).
+ * Specifiers are bare package specifiers (`ragdom`) or relative file paths (`./src/index.ts`, with tsx).
  */
 import { pathToFileURL } from 'node:url';
 

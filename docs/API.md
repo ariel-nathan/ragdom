@@ -1,7 +1,7 @@
 # API
 
 Public API of the core and of the Three.js binding, as it exists in the code at this commit. Names in `code` are
-exported from `src/index.ts` (core) or `src/three/index.ts` (binding, `sinew/three`). Conventions (units, axes) are in
+exported from `src/index.ts` (core) or `src/three/index.ts` (binding, `ragdom/three`). Conventions (units, axes) are in
 [INTEGRATION.md](INTEGRATION.md). Behaviour-level details live in the notes next to each feature (`docs/*-NOTES.md`,
 `src/behaviours/library/injury/INJURY.md`); this file does not repeat them.
 
@@ -83,7 +83,7 @@ exactly, the body does not); `staggerImpulse(character, { direction, strength? }
 turns part poses into bone world matrices (`update(frame, bodyOfPart)` fills `boneWorld` and `skin`). The binding's
 `SinewSkin` is the Three.js side of it.
 
-## Three.js binding (`sinew/three`)
+## Three.js binding (`ragdom/three`)
 
 `three` is a peer dependency (0.187 tested). Modules without a Three.js import: sim, character, events, interpolate,
 boneMap, walking. Everything is exported by name, so unused parts are tree-shaken (walking and get-up pull in the clip

@@ -1,7 +1,7 @@
 /**
- * Three.js binding of sinew (`sinew/three`). `three` is a peer dependency; everything else comes with the core.
+ * Three.js binding of sinew (`ragdom/three`). `three` is a peer dependency; everything else comes with the core.
  *
- *   import { SinewSim, SinewSkin, addGround, CharacterPicker, shoot } from 'sinew/three';
+ *   import { SinewSim, SinewSkin, addGround, CharacterPicker, shoot } from 'ragdom/three';
  *
  * Engine-agnostic parts (no Three.js import): SinewSim, SinewCharacter, events, interpolation, bone maps, walking.
  * Three.js parts: skins, debug view, input helpers, static world helpers.
