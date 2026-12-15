@@ -20,7 +20,8 @@
     "phase4:report": "tsx scripts/phase4-report.ts",
     "locomotion:report": "tsx scripts/locomotion-report.ts",
     "walking:report": "tsx scripts/walking-report.ts",
-    "anim:report": "tsx scripts/anim-report.ts"
+    "anim:report": "tsx scripts/anim-report.ts",
+    "grab:report": "tsx scripts/grab-report.ts"
   },
   "dependencies": {
     "jolt-physics": "1.1.2"
