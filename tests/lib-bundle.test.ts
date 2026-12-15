@@ -97,7 +97,7 @@ describe('prebuilt bundles', () => {
 
   it('source scene: sane numbers (the reference of the comparisons below)', () => {
     expect(sourceScene.steps).toBe(120);
-    expect(sourceScene.parts).toBe(19);
+    expect(sourceScene.parts).toBe(21);
     expect(sourceScene.pelvisY).toBeGreaterThan(0.2);
     expect(sourceScene.pelvisY).toBeLessThan(1.5);
   });

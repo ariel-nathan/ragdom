@@ -62,7 +62,7 @@ export function phase3Probe(ctx: ScenarioContext): void {
     ctx.track('trunkForce', Math.max(s.partContact[I.spL] === 1 ? Math.max(F(I.spL), 1e-3) : 0, s.partContact[I.spU] === 1 ? Math.max(F(I.spU), 1e-3) : 0));
     ctx.track('trunkImpact', Math.max(s.partImpactSpeed[I.spL]!, s.partImpactSpeed[I.spU]!));
   } else {
-    // spine4 variant: the four trunk bodies
+    // split spine: the four trunk bodies
     const tf = (i: number): number => (s.partContact[i] === 1 ? Math.max(F(i), 1e-3) : 0);
     ctx.track('trunkForce', Math.max(tf(I.spL), tf(I.spU), tf(I.spX), tf(I.spY)));
     ctx.track('trunkImpact', Math.max(s.partImpactSpeed[I.spL]!, s.partImpactSpeed[I.spU]!, s.partImpactSpeed[I.spX]!, s.partImpactSpeed[I.spY]!));

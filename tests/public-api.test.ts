@@ -20,9 +20,9 @@ const FUNCTIONS = [
   'createArmIKResult', 'createAssistBuffer', 'createBehaviourStack', 'createBodyFall', 'createClip',
   'createClipFrame', 'createClipGait', 'createControlFrame', 'createGaitParams', 'createGaitSample',
   'createGaitTracker', 'createGetUpSample', 'createHandPoses', 'createHitReactionDef', 'createHoldPose',
-  'createHumanoid', 'createInjuryConditionDef', 'createJoltBackend', 'createLocomotionController', 'createPose',
+  'createInjuryConditionDef', 'createJoltBackend', 'createLocomotionController', 'createPose',
   'createProceduralGait', 'createProceduralReference', 'createReferenceOutput', 'createRigInfo', 'createRng',
-  'createWorld', 'createWorldWith', 'decodeClipPack', 'defaultHumanoid', 'defineBehaviour', 'definePose',
+  'createWorld', 'createWorldWith', 'decodeClipPack', 'defineBehaviour', 'definePose',
   'describeAnatomy', 'describeBehaviour', 'describeRest', 'enableGetUp', 'enableWalking', 'encodeClipPack',
   'forwardKinematics', 'frameJointCount', 'froude', 'gaitAt', 'getHingeAngle', 'getJointAngles', 'getQuat',
   'getSwingTwist', 'gripCurlForRadius', 'handPoint', 'handsOf', 'headingQuat', 'jointDofs', 'jointWorldPosition',
@@ -95,7 +95,7 @@ describe('public API (src/index.ts)', () => {
     expect(api.FIXED_DT).toBeCloseTo(1 / 60, 12);
     expect(api.POSE_STRIDE).toBe(7);
     expect(api.STATE_STRIDE).toBe(13);
-    expect(api.HUMANOID.parts.length).toBe(19);
+    expect(api.HUMANOID.parts.length).toBe(21);
   });
 
   it('exports the types a host names (compile-time only)', () => {

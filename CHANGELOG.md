@@ -16,8 +16,10 @@ how to use it in a game.
 - **Core (engine-agnostic TypeScript).** A fixed-step world (`createWorld`, 1/60 s steps, deterministic for a given seed
   and inputs) on a physics backend interface, with the Jolt Physics (WebAssembly) backend as the one implementation.
   Static colliders, props, raycasts, and per-step pose reads without allocation.
-- **Rig.** A 19-part humanoid (`HUMANOID`) with joint limits and mass distribution, plus a 21-part variant with a
-  four-segment spine (`createHumanoid({ spineSegments: 4 })`).
+- **Rig.** One stock humanoid (`HUMANOID`): 21 parts and 20 joints with a four-segment spine (lumbar and thoracic
+  joints each split into two that bend together), joint limits and mass distribution. Custom bodies are fitted from it
+  (`fitHumanoid`, `scaleHumanoid`) or given as your own `RigDefinition`; a definition with any other part count, for
+  example a two-segment trunk, still works.
 - **Muscles.** PD controllers on every joint with gravity compensation and inertia-scaled gains.
 - **Sensors.** Per-character sensing that the behaviours read (contacts, posture classification such as prone, supine and side).
 - **Behaviours.** A layered behaviour stack and a library: standing balance with recovery steps (`bodyBalanceB`, and the

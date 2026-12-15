@@ -1,7 +1,7 @@
 /**
  * Hands report (grab / hang / brace / ledge catch).
  *   npm run grab:report -- [--family grab,hang,brace,ledge] [--filter substr] [--seeds 1,...,10] [--jobs N] [--name x] [--no-determinism]
- * RAGDOM_SPINE=4 runs the 21-part body. Writes reports/grab-<name>/summary.json and report.md.
+ * Writes reports/grab-<name>/summary.json and report.md.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -27,11 +27,10 @@ const selected = HANDS_SCENARIOS.filter((s) => (!fams || fams.includes(s.family)
 const seeds = values.seeds ? values.seeds.split(',').map(Number) : [...HANDS_SEEDS];
 const jobs = Math.min(8, values.jobs ? Number(values.jobs) : defaultJobs());
 const tasks = selected.flatMap((s) => seeds.map((seed) => ({ scenario: s.name, seed })));
-const body = process.env.RAGDOM_SPINE === '4' ? 'spine4 (21 parts)' : 'default (19 parts)';
 const outDir = resolve(root, `reports/grab-${values.name}`);
 mkdirSync(outDir, { recursive: true });
 const workerFile = new URL('./grab-worker.ts', import.meta.url);
-console.log(`hands: ${selected.length} scenarios, ${tasks.length} runs, ${jobs} job(s), body ${body}...`);
+console.log(`hands: ${selected.length} scenarios, ${tasks.length} runs, ${jobs} job(s)...`);
 const t0 = performance.now();
 const reports = await runPool(tasks, { jobs, save: 'none', outDir, diagEvery: 1, workerFile, onResult: (_r, done, total) => done % 100 === 0 && console.log(`  ${done}/${total}`) });
 const runs = reports.filter((r) => r.analysis).map((r) => ({ ...r, a: r.analysis as HandsAnalysis }));
@@ -53,7 +52,7 @@ const pct = (n: number, d: number): string => `${n}/${d}${d ? ` (${((100 * n) / 
 const max = (xs: number[]): number => xs.reduce((m, x) => (x > m ? x : m), 0);
 const mean = (xs: number[]): number => (xs.length ? xs.reduce((s, x) => s + x, 0) / xs.length : NaN);
 const lines: string[] = [];
-lines.push(`# Hands report (${values.name}), body ${body}`, '', `${tasks.length} runs, seeds ${seeds.join(',')}, ${wall.toFixed(0)} s wall, ${jobs} jobs. ${det}. Worker errors: ${errors.length}.`, '');
+lines.push(`# Hands report (${values.name})`, '', `${tasks.length} runs, seeds ${seeds.join(',')}, ${wall.toFixed(0)} s wall, ${jobs} jobs. ${det}. Worker errors: ${errors.length}.`, '');
 lines.push(`All runs passed: ${pct(runs.filter((r) => r.pass).length, runs.length)}.`, '');
 
 // safety over everything
@@ -128,7 +127,7 @@ if (failed.length) {
 }
 const md = lines.join('\n');
 writeFileSync(join(outDir, 'report.md'), md);
-writeFileSync(join(outDir, 'summary.json'), JSON.stringify({ name: values.name, body, seeds, wall, determinism: { mismatches: detMismatch }, runs: runs.map((r) => ({ scenario: r.scenario, seed: r.seed, pass: r.pass, analysis: r.a, failed: r.checks.filter((c) => !c.pass).map((c) => c.name) })) }, null, 1));
+writeFileSync(join(outDir, 'summary.json'), JSON.stringify({ name: values.name, seeds, wall, determinism: { mismatches: detMismatch }, runs: runs.map((r) => ({ scenario: r.scenario, seed: r.seed, pass: r.pass, analysis: r.a, failed: r.checks.filter((c) => !c.pass).map((c) => c.name) })) }, null, 1));
 console.log(md);
 console.log(`\nReport: ${join(outDir, 'report.md')}`);
 process.exit(0);

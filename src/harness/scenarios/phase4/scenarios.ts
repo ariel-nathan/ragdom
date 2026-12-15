@@ -103,7 +103,7 @@ export function jointRotVec(rig: RigInfo, st: ArrayLike<number>, j: number, out:
 const DEG = 180 / Math.PI;
 const RV = new Float64Array(3);
 const RV2 = new Float64Array(3);
-/** spine4 variant: add the follower joint's rotation vector to RV, so a track still measures today's joint (the pair). No-op on today's rig. */
+/** split spine: add the follower joint's rotation vector to RV, so a track still measures the base's joint (the pair). No-op on a rig without the split. */
 function addFollower(rig: RigInfo, st: ArrayLike<number>, name: string): void {
   if (!spineSplitOf(rig.def)) return;
   jointRotVec(rig, st, rig.jointIndex(name), RV2);
@@ -144,8 +144,8 @@ function flat(e: InjuryEvent): Record<string, number | string | boolean> {
 
 /**
  * World entry point of a scripted hit: the surface point facing the hit, shifted `offset` across the line of fire, and
- * the part it lands on. `part` is today's part name; on the spine4 variant a hit on 'spine_lower' / 'spine_upper' lands
- * where it lands on today's body (bodySurface projectLegacy), on whichever half holds that point.
+ * the part it lands on. `part` is the base's part name; on the split spine a hit on 'spine_lower' / 'spine_upper' lands
+ * where it lands on the two-segment body (bodySurface projectLegacy), on whichever half holds that point.
  */
 function entryPoint(c: Character, partName: string, d: Vec3, offset: number, aim?: readonly number[]): { point: Vec3; part: string } {
   const rig = c.rig, st = c.sensors.states, part = rig.partIndex(partName);

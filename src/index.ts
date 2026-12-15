@@ -26,15 +26,15 @@ export type * from './backend/types.js';
 export type * from './rig/types.js';
 export type * from './sensors/types.js';
 export * from './behaviours/index.js';
-export { HUMANOID, createRigInfo, createHumanoid } from './rig/index.js';
+export { HUMANOID, createRigInfo } from './rig/index.js';
 export { createJoltBackend } from './backend/jolt/index.js';
 
 // ---- additive surface (what a host used to import by deep path) -----------------------------------------------------
 // rig: the rest data and builders a retargeter or a custom body needs
 export { STATURE, BODY_MASS, validateRigDefinition } from './rig/index.js';
 export { buildRig, restPose, headingQuat } from './rig/index.js';
-export { defaultHumanoid, spineSplitOf, trunkPartNames, applyTrunkImpulse } from './rig/index.js';
-export type { BuildOptions, BuiltRig, HumanoidOptions, SpinePair, SpineSplit } from './rig/index.js';
+export { spineSplitOf, trunkPartNames, applyTrunkImpulse } from './rig/index.js';
+export type { BuildOptions, BuiltRig, SpinePair, SpineSplit } from './rig/index.js';
 // balance (the standing controllers; `bodyBalanceB` is the one the driver and the sandbox use)
 export { bodyBalance, BALANCE_PARAMS, type BalanceController, type BalanceDebug } from './behaviours/library/balance/index.js';
 export { bodyBalanceB } from './behaviours/library/balance2/index.js';

@@ -8,7 +8,6 @@
  */
 import { FIXED_DT, STATE_STRIDE } from '../../../src/core/types.js';
 import { createWorld } from '../../../src/world/index.js';
-import { createHumanoid } from '../../../src/rig/index.js';
 import { flatTerrain } from '../../../src/harness/scenarios/terrain.js';
 import { spawnOnTerrain } from '../../../src/harness/scenarios/terrainSpawn.js';
 import { bodyBalanceB } from '../../../src/behaviours/library/balance2/index.js';
@@ -18,7 +17,6 @@ import { maxPartError, recordHost } from '../../behaviours/externalHost.js';
 
 export interface HostRunOptions {
   readonly hz: number;
-  readonly spine?: 2 | 4;
   readonly plantFeet?: boolean;
   readonly commitFirst?: boolean;
   readonly duration: number;
@@ -34,8 +32,7 @@ export interface HostRunResult { readonly windows: WindowStats[]; readonly event
 
 export async function runHost(o: HostRunOptions): Promise<HostRunResult> {
   const w = await createWorld({ seed: 1 });
-  const definition = o.spine === 4 ? createHumanoid({ spineSegments: 4 }) : undefined;
-  const c = spawnOnTerrain(w, flatTerrain(w), { heading: 0, ...(definition ? { definition } : {}) });
+  const c = spawnOnTerrain(w, flatTerrain(w), { heading: 0 });
   c.behaviours.start(bodyBalanceB);
   const rig = c.rig, P = rig.partCount;
   const track = recordHost(rig, o.duration + 0.2, o.command);

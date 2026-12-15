@@ -6,7 +6,6 @@ import v8 from 'node:v8';
 import { describe, expect, it } from 'vitest';
 import { STATE_STRIDE } from '../../../src/core/types.js';
 import { createWorld } from '../../../src/world/index.js';
-import { createHumanoid } from '../../../src/rig/index.js';
 import { flatGround } from '../../../src/harness/scenarios/kit.js';
 import { flatTerrain } from '../../../src/harness/scenarios/terrain.js';
 import { spawnOnTerrain } from '../../../src/harness/scenarios/terrainSpawn.js';
@@ -14,12 +13,9 @@ import { bodyBalanceB } from '../../../src/behaviours/library/balance2/index.js'
 import { AnimatedLocomotion, type AnimEvent } from '../../../src/behaviours/library/locomotion/animated/index.js';
 import type { Character, World } from '../../../src/world/types.js';
 
-const VARIANTS = [{ name: '19 parts', spine: 2 }, { name: '21 parts (spineSegments 4)', spine: 4 }] as const;
-
-async function setup(seed: number, spine: number): Promise<{ w: World; c: Character }> {
+async function setup(seed: number): Promise<{ w: World; c: Character }> {
   const w = await createWorld({ seed });
-  const definition = spine === 4 ? createHumanoid({ spineSegments: 4 }) : undefined;
-  const c = spawnOnTerrain(w, flatTerrain(w), { heading: 0, ...(definition ? { definition } : {}) });
+  const c = spawnOnTerrain(w, flatTerrain(w), { heading: 0 });
   c.behaviours.start(bodyBalanceB);
   return { w, c };
 }
@@ -59,7 +55,7 @@ describe('backend setKinematicContacts', () => {
 describe('animated locomotion is off by default', () => {
   it('a constructed but never enabled AnimatedLocomotion leaves the simulation bit-identical', async () => {
     const run = async (withAnim: boolean): Promise<string> => {
-      const { w, c } = await setup(3, 2);
+      const { w, c } = await setup(3);
       const anim = withAnim ? new AnimatedLocomotion(w, c) : null;
       for (let i = 0; i < 180; i++) {
         if (i === 60) c.applyImpulse('pelvis', [20, 0, 0]);
@@ -76,11 +72,11 @@ describe('animated locomotion is off by default', () => {
   });
 });
 
-for (const v of VARIANTS) {
-  describe(`animated walking (${v.name})`, () => {
+{
+  describe('animated walking', () => {
     it('poses every part exactly (kinematic targets reached), feet on the ground, deterministic', async () => {
       const run = async (): Promise<string> => {
-        const { w, c } = await setup(1, v.spine);
+        const { w, c } = await setup(1);
         const anim = new AnimatedLocomotion(w, c);
         const P = c.rig.partCount, st = new Float32Array(P * STATE_STRIDE), tgt = new Float64Array(P * 7);
         let maxErr = 0, minFoot = Infinity, n = 0;
@@ -119,7 +115,7 @@ for (const v of VARIANTS) {
 
 describe('take-over and return', () => {
   it('a 30 N·s push at 1 m/s hands the body to physics with continuous velocities, it recovers and blends back', async () => {
-    const { w, c } = await setup(1, 2);
+    const { w, c } = await setup(1);
     const anim = new AnimatedLocomotion(w, c);
     const P = c.rig.partCount, a = new Float32Array(P * STATE_STRIDE), b = new Float32Array(P * STATE_STRIDE);
     const seen: AnimEvent['type'][] = [];
@@ -156,7 +152,7 @@ describe('take-over and return', () => {
   });
 
   it('a small impulse gives an additive flinch and stays animated', async () => {
-    const { w, c } = await setup(1, 2);
+    const { w, c } = await setup(1);
     const anim = new AnimatedLocomotion(w, c);
     const seen: AnimEvent['type'][] = [];
     for (let i = 0; i < 4 * 60; i++) {
@@ -175,7 +171,7 @@ describe('take-over and return', () => {
   });
 
   it('dispose restores applyImpulse and dynamic bodies', async () => {
-    const { w, c } = await setup(1, 2);
+    const { w, c } = await setup(1);
     const orig = c.applyImpulse;
     const anim = new AnimatedLocomotion(w, c);
     expect(c.applyImpulse).not.toBe(orig);
@@ -194,7 +190,7 @@ describe('allocation', () => {
   it('update() in animated walking allocates less than 2 kB per step', async () => {
     const heap = (): number | undefined => (v8.getHeapStatistics() as unknown as { total_allocated_bytes?: number }).total_allocated_bytes;
     if (heap() === undefined) return;
-    const { w, c } = await setup(1, 2);
+    const { w, c } = await setup(1);
     const anim = new AnimatedLocomotion(w, c);
     for (let i = 0; i < 240; i++) { if (i === 30) anim.enable(); anim.setCommand(i > 60 ? 1.4 : 0, 0.2); w.step(); anim.update(); }
     expect(anim.mode).toBe('animated');

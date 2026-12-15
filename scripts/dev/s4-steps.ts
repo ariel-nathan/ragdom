@@ -1,5 +1,5 @@
 // @ts-nocheck
-// Balance events with data for one phase 3 / phase 2 run plus COM / feet every N frames. Usage: [RAGDOM_SPINE=4] npx tsx scripts/dev/s4-steps.ts <scenario> [seed] [t1] [every]
+// Balance events with data for one phase 3 / phase 2 run plus COM / feet every N frames. Usage: npx tsx scripts/dev/s4-steps.ts <scenario> [seed] [t1] [every]
 import { runScenario } from '../../src/harness/runner.js';
 import { PHASE3_SCENARIOS } from '../../src/harness/scenarios/phase3/index.js';
 import { PHASE2_SCENARIOS } from '../../src/harness/scenarios/phase2/index.js';

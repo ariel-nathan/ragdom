@@ -1,10 +1,10 @@
 /**
  * Push budget of a standing character (the table in src/behaviours/library/injury/INJURY.md, "Stagger and push budget").
- *   npx tsx scripts/injury-push-budget.ts --body 19|21 --mode shove|couple [--dirs back,forward,left,right]
+ *   npx tsx scripts/injury-push-budget.ts --mode shove|couple [--dirs back,forward,left,right]
  *     [--levels 10,20,...] [--seeds 1,...,10] [--hips 0.6] [--hit] [--stop 5]
  * Phase 2 standing body (flat ground, bodyBalanceB, held spawn pose, 1 s settle). One push at t = 1 s, horizontal,
  * in the character's frame (heading 0 faces +Z, left is +X):
- *   shove   J on spine_upper (split over the two upper trunk bodies on the 21-part body, as phase 2 does);
+ *   shove   J on spine_upper (split over the two upper trunk bodies, as phase 2 does);
  *   couple  +k on spine_upper and −hips·k on the pelvis (net hips-complement: 0.4 k at hips 0.6).
  * `--hit`: an InjuryDirector and an 18 N·s chest bullet (damage 0.6, no instant kill) on the same step, the push on top.
  * A run "stays up" when the pelvis never drops below 0.6 of its height at the push within 4 s. Also reported: largest
@@ -17,12 +17,12 @@ import type { Character } from '../src/world/types.js';
 import type { Vec3 } from '../src/core/types.js';
 import { bodyBalanceB } from '../src/behaviours/library/balance2/index.js';
 import { InjuryDirector } from '../src/behaviours/library/injury/index.js';
-import { applyTrunkImpulse, createHumanoid } from '../src/rig/variants.js';
+import { applyTrunkImpulse } from '../src/rig/variants.js';
 import { flatTerrain } from '../src/harness/scenarios/terrain.js';
 import { holdSpawnPose, spawnOnTerrain } from '../src/harness/scenarios/terrainSpawn.js';
 
 const { values } = parseArgs({ options: {
-  body: { type: 'string', default: '19' }, mode: { type: 'string', default: 'shove' }, dirs: { type: 'string', default: 'back,forward,left,right' },
+  mode: { type: 'string', default: 'shove' }, dirs: { type: 'string', default: 'back,forward,left,right' },
   levels: { type: 'string' }, seeds: { type: 'string', default: '1,2,3,4,5,6,7,8,9,10' }, hips: { type: 'string', default: '0.6' },
   hit: { type: 'boolean', default: false }, stop: { type: 'string', default: '5' },
 }, strict: true });
@@ -30,7 +30,6 @@ const mode = values.mode as 'shove' | 'couple';
 const hips = Number(values.hips);
 const seeds = values.seeds!.split(',').map(Number);
 const levels = (values.levels ?? (mode === 'shove' ? '10,15,20,25,30,35,40,45,50,60,70' : '20,30,40,50,60,70,80,90,100,120')).split(',').map(Number);
-const def = values.body === '21' ? createHumanoid({ spineSegments: 4 }) : undefined;
 const DIR: Record<string, Vec3> = { back: [0, 0, -1], forward: [0, 0, 1], left: [1, 0, 0], right: [-1, 0, 0] };
 const S = 13;
 /** World direction of a body's local +Y (quaternion x, y, z, w at offset 3 of its state). */
@@ -42,7 +41,7 @@ function upAxis(st: Float32Array, b: number): [number, number, number] {
 async function once(seed: number, dir: Vec3, level: number): Promise<{ up: boolean; travel: number; tilt: number; lost: boolean }> {
   const world = await createWorld({ seed });
   const terrain = flatTerrain(world);
-  const c: Character = spawnOnTerrain(world, terrain, { heading: 0, ...(def ? { definition: def } : {}) });
+  const c: Character = spawnOnTerrain(world, terrain, { heading: 0 });
   c.behaviours.start(bodyBalanceB);
   holdSpawnPose(c);
   const d = values.hit ? new InjuryDirector(c) : null;
@@ -78,7 +77,7 @@ for (const name of values.dirs!.split(',')) {
     for (const seed of seeds) rs.push(await once(seed, dir, level));
     const up = rs.filter((r) => r.up).length;
     const med = (xs: number[]): number => { const s = [...xs].sort((a, b) => a - b); return s[s.length >> 1]!; };
-    console.log(JSON.stringify({ body: values.body, mode, hips: mode === 'couple' ? hips : 0, hit: values.hit, dir: name, level, up, of: rs.length, lost: rs.filter((r) => r.lost).length,
+    console.log(JSON.stringify({ mode, hips: mode === 'couple' ? hips : 0, hit: values.hit, dir: name, level, up, of: rs.length, lost: rs.filter((r) => r.lost).length,
       travelMedian: +med(rs.map((r) => r.travel)).toFixed(3), tiltMedian: +med(rs.map((r) => r.tilt)).toFixed(1) }));
     if (up <= stop) break;
   }

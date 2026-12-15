@@ -1,7 +1,6 @@
 /**
- * The four-segment spine variant (21 parts, src/rig/variants.ts) on the real world (Jolt): it stands on bodyBalanceB
- * through a chest push, and a chest shot gets the two-hand stacked hold the 19-part body gets. The full judges run
- * with RAGDOM_SPINE=4 (phase2:decide --spine 4, phase3/phase4/locomotion reports with the variable set).
+ * The stock body's four-segment spine (21 parts) on the real world (Jolt): it stands on bodyBalanceB through a chest
+ * push with the four trunk bodies stacked, and a chest shot gets the two-hand stacked hold.
  */
 import { describe, expect, it } from 'vitest';
 import { createWorld } from '../../../src/world/index.js';
@@ -11,20 +10,18 @@ import { armsCounterbalance, PRIORITY } from '../../../src/behaviours/index.js';
 import { InjuryDirector, type InjuryEvent } from '../../../src/behaviours/library/injury/index.js';
 import { flatTerrain } from '../../../src/harness/scenarios/terrain.js';
 import { holdSpawnPose, spawnOnTerrain } from '../../../src/harness/scenarios/terrainSpawn.js';
-import { applyTrunkImpulse, createHumanoid } from '../../../src/rig/variants.js';
-
-const S4 = createHumanoid({ spineSegments: 4 });
+import { applyTrunkImpulse } from '../../../src/rig/variants.js';
 
 async function standing(seed: number, arms = false): Promise<{ world: World; c: Character }> {
   const world = await createWorld({ seed });
-  const c = spawnOnTerrain(world, flatTerrain(world), { heading: 0, definition: S4 });
+  const c = spawnOnTerrain(world, flatTerrain(world), { heading: 0 });
   c.behaviours.start(bodyBalanceB);
   if (arms) c.behaviours.start(armsCounterbalance, { style: 'natural' } as never, { priority: PRIORITY.upperBody });
   holdSpawnPose(c);
   return { world, c };
 }
 
-describe('spine4 variant (real world)', () => {
+describe('stock body, four-segment spine (real world)', () => {
   it('stands 6 s on bodyBalanceB and recovers a 40 N·s chest push from the front', async () => {
     const { world, c } = await standing(1);
     expect(c.rig.partCount).toBe(21);

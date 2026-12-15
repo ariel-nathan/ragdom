@@ -14,7 +14,6 @@
  */
 import { createWorld } from '../world/index.js';
 import type { Character, World, WorldOptions, SpawnOptions } from '../world/types.js';
-import { createHumanoid } from '../rig/variants.js';
 import { RagdomCharacter } from './character.js';
 import type { SpawnCharacterOptions } from './character.js';
 import { RagdomEmitter } from './events.js';
@@ -66,7 +65,7 @@ export class RagdomSim {
   /** Spawn a character standing at `options.position` and start its standard behaviours. */
   spawn(options: SpawnCharacterOptions = {}): RagdomCharacter {
     this.checkAlive();
-    const definition = options.definition ?? (options.spineSegments === 4 ? createHumanoid({ spineSegments: 4 }) : undefined);
+    const definition = options.definition;
     const spawn: SpawnOptions = {
       ...(definition ? { definition } : {}),
       ...(options.position ? { position: options.position } : {}),

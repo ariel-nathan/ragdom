@@ -5,7 +5,7 @@
  */
 import { FIXED_DT } from '../../src/core/types';
 import { createWorld } from '../../src/world/index';
-import { applyTrunkImpulse, createHumanoid } from '../../src/rig/variants';
+import { applyTrunkImpulse } from '../../src/rig/variants';
 import type { Character, World } from '../../src/world/types';
 import type { BehaviourDef, LayerHandle, LayerOptions } from '../../src/behaviours/types';
 import * as library from '../../src/behaviours/library/index';
@@ -71,8 +71,6 @@ export interface LiveOptions {
   readonly getUp?: boolean;
   /** Unhurt characters tire in long staggers (bodyBalanceB staggerFatigue + hipsLow; B only). Default off. */
   readonly tire?: boolean;
-  /** Spine segments of the body (`?spine=4`: the 21-part four-segment spine variant, src/rig/variants.ts). Default 2 (today's 19-part body). */
-  readonly spine?: 2 | 4;
   /** Pose source of animated walking (`?gait=procedural`): the baked Quaternius clips (createClipGait, default here) or
    *  the procedural stand-in (the library default). */
   readonly gait?: 'clip' | 'procedural';
@@ -183,8 +181,7 @@ export class LiveSession {
     s.tireOn = opts.tire ?? false;
     s.getUpOn = opts.getUp ?? false;
     s.terrain = buildTerrain(world, opts.terrain);
-    const definition = createHumanoid({ spineSegments: opts.spine ?? 2 });
-    for (let i = 0; i < opts.characters; i++) spawnStanding(world, { position: s.terrain.spawnAt(i * SPACING, 0), definition });
+    for (let i = 0; i < opts.characters; i++) spawnStanding(world, { position: s.terrain.spawnAt(i * SPACING, 0) });
     s.tone.tone = opts.tone;
     s.startBase();
     s.startInjuries();

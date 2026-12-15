@@ -1,8 +1,7 @@
-/** Dev: get-up player hand slip (mm/frame) / max kinematic part speed (m/s) of every library clip from its own start pose, both bodies (as getupClips.test). */
+/** Dev: get-up player hand slip (mm/frame) / max kinematic part speed (m/s) of every library clip from its own start pose (as getupClips.test). */
 import v8 from 'node:v8';
 import { HUMANOID } from '../../src/rig/humanoid.js';
 import { createRigInfo } from '../../src/rig/rigInfo.js';
-import { createHumanoid } from '../../src/rig/variants.js';
 import type { RigInfo } from '../../src/rig/types.js';
 import { buildClip } from '../../src/behaviours/library/getup/author.js';
 import { BUILTIN_CLIPS } from '../../src/behaviours/library/getup/clips.js';
@@ -18,7 +17,7 @@ import type { QueryHit } from '../../src/backend/types.js';
 /** Bound on the median bytes per step of a whole get-up playback (see the allocation test). */
 const ALLOC_BOUND = 1024;
 
-const RIGS: [string, RigInfo][] = [['19 parts', createRigInfo(HUMANOID)], ['21 parts', createRigInfo(createHumanoid({ spineSegments: 4 }))]];
+const RIGS: [string, RigInfo][] = [['21 parts', createRigInfo(HUMANOID)]];
 
 /** A flat ground at y = 0 for the player's rays. */
 const FLAT = {

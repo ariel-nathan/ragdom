@@ -41,7 +41,7 @@ const outDir = resolve(root, `reports/freefall-${values.name}`);
 mkdirSync(outDir, { recursive: true });
 const workerFile = new URL('./freefall-worker.ts', import.meta.url);
 const save = values.save === 'all' || values.save === 'failed' ? values.save : 'none';
-console.log(`freefall: ${selected.length} scenarios, ${plan.length} runs, ${jobs} job(s), spine ${process.env.RAGDOM_SPINE ?? 2}...`);
+console.log(`freefall: ${selected.length} scenarios, ${plan.length} runs, ${jobs} job(s)...`);
 const t0 = performance.now();
 const reports = await runPool(plan.map((p) => ({ scenario: p.scenario.name, seed: p.seed })), {
   jobs, save, outDir: join(outDir, 'recordings'), diagEvery: 1, workerFile, onResult: (_r, done, total) => done % 200 === 0 && console.log(`  ${done}/${total}`),
@@ -64,7 +64,7 @@ const vari = ffTable(runs, (r) => { const p = parseFfName(r.scenario); return `$
 const fails = ffFailureTable(runs, order);
 const det = values['no-determinism'] ? 'determinism: not checked' : `determinism: ${determinism.checked} protective seed-${seeds[0]} reruns, ${determinism.mismatches.length} hash mismatches${determinism.mismatches.length ? ': ' + determinism.mismatches.join(', ') : ''}`;
 const passed = runs.filter((r) => r.pass).length;
-const md = [`# Free-fall report (${values.name})`, '', `${plan.length} runs (${passed} pass), seeds ${seeds.join(',')}, spine ${process.env.RAGDOM_SPINE ?? 2}, ${wall.toFixed(0)} s wall, ${jobs} jobs. ${det}`, '', '## By family', '', fam, '', '## By variant', '', vari, '', '## Failed checks', '', fails, ''].join('\n');
+const md = [`# Free-fall report (${values.name})`, '', `${plan.length} runs (${passed} pass), seeds ${seeds.join(',')}, ${wall.toFixed(0)} s wall, ${jobs} jobs. ${det}`, '', '## By family', '', fam, '', '## By variant', '', vari, '', '## Failed checks', '', fails, ''].join('\n');
 writeFileSync(join(outDir, 'report.md'), md);
 writeFileSync(join(outDir, 'summary.json'), JSON.stringify({ name: values.name, seeds, wall, determinism, runs: runs.map((r) => ({ scenario: r.scenario, seed: r.seed, pass: r.pass, analysis: r.analysis, failed: r.checks.filter((c) => !c.pass).map((c) => c.name) })) }, null, 1));
 console.log(md);

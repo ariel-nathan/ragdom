@@ -9,6 +9,8 @@ import type { FootSensor, SensorFrame } from '../../src/sensors/types.js';
 import { BODY_MASS, HUMANOID, STATURE } from '../../src/spike/humanoid.js';
 import { HUMANOID as REAL_HUMANOID } from '../../src/rig/humanoid.js';
 import { createRigInfo } from '../../src/rig/rigInfo.js';
+import { limitViolationDelta, type JointLimitFrame } from '../../src/rig/limits.js';
+import { spineSplitOf } from '../../src/rig/variants.js';
 
 function regionOf(name: string): Region {
   if (name === 'pelvis') return 'pelvis';
@@ -65,6 +67,22 @@ let realRig: RigInfo | null = null;
 export function buildRig(def?: RigDefinition): RigInfo {
   if (def) return createRigInfo(def);
   return (realRig ??= createRigInfo(REAL_HUMANOID));
+}
+
+/**
+ * Physics limit violation (rad) of joint j's pose delta d, as the physics sees the pose: rig/limits.ts limitViolationDelta
+ * on the joint's own frame, except the leader of a split spine pair, whose D drives the whole pair: each half gets sqrt(D)
+ * (muscles.ts), so the violation is that of sqrt(D) in the half's (follower's) frame (poseKernels.ts clampSplitLeader).
+ */
+export function poseLimitViolation(rig: RigInfo, frames: readonly JointLimitFrame[], j: number, d: ArrayLike<number>): number {
+  const split = spineSplitOf(rig.def);
+  const pr = split?.pairs.find((x) => x.leader === rig.jointNames[j]);
+  if (!pr) return limitViolationDelta(frames[j]!, Array.from(d));
+  let x = d[0]!, y = d[1]!, z = d[2]!, w = d[3]!;
+  const l = Math.hypot(x, y, z, w); x /= l; y /= l; z /= l; w /= l;
+  if (w < 0) { x = -x; y = -y; z = -z; w = -w; }
+  const m = Math.hypot(x, y, z, 1 + w);
+  return limitViolationDelta(frames[rig.jointIndex(pr.follower)]!, [x / m, y / m, z / m, (1 + w) / m]);
 }
 
 /** Hand-built RigInfo from the spike table (joint j attaches part j+1 to its parent; point-mass chain inertia). */

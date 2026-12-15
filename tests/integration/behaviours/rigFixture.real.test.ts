@@ -1,22 +1,24 @@
 /**
  * (a) The RigInfo used by the behaviour unit tests vs. the real
  * createRigInfo(HUMANOID). The unit-test fixture `buildRig()` now IS the real
- * RigInfo; the old hand-built one (buildHandBuiltRig) is compared field by field
- * so the difference is documented.
+ * RigInfo; the old hand-built one (buildHandBuiltRig, the spike's 19-part table)
+ * is compared field by field with the two-segment base the stock body is split
+ * from (humanoidBase.ts), so the difference is documented.
  */
 import { describe, expect, it } from 'vitest';
 import { createRigInfo, HUMANOID } from '../../../src/rig/index.js';
+import { HUMANOID_BASE } from '../../../src/rig/humanoidBase.js';
 import { buildHandBuiltRig, buildRig } from '../../behaviours/fixtures.js';
 import { report } from './helpers.js';
 
-const real = createRigInfo(HUMANOID);
+const real = createRigInfo(HUMANOID_BASE);
 const hand = buildHandBuiltRig();
 
 describe('(a) rig fixture vs. real RigInfo', () => {
   it('the unit-test fixture is the real RigInfo', () => {
     const f = buildRig();
     expect(f.def).toBe(HUMANOID);
-    expect(Array.from(f.jointChainInertia)).toEqual(Array.from(real.jointChainInertia));
+    expect(Array.from(f.jointChainInertia)).toEqual(Array.from(createRigInfo(HUMANOID).jointChainInertia));
   });
 
   it('hand-built and real agree on names, order, axes, ranges, masses, rest pose and roles', () => {
@@ -67,8 +69,8 @@ describe('(a) rig fixture vs. real RigInfo', () => {
     }
   });
 
-  it('documents the one difference: chain inertia (point masses vs. stabilised shape inertia)', () => {
-    report('\n(a) jointChainInertia, real (createRigInfo) vs. old hand-built fixture (kg m^2)');
+  it('documents the one difference: chain inertia (point masses vs. stabilised shape inertia; two-segment base)', () => {
+    report('\n(a) jointChainInertia, real two-segment base (createRigInfo) vs. old hand-built fixture (kg m^2)');
     for (let j = 0; j < real.jointCount; j++) {
       const r = real.jointChainInertia[j]!, h = hand.jointChainInertia[j]!;
       report(`  ${real.jointNames[j]!.padEnd(11)} real ${r.toFixed(4).padStart(7)}  hand-built ${h.toFixed(4).padStart(7)}  ratio ${(r / h).toFixed(2)}`);

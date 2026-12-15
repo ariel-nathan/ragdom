@@ -1,12 +1,12 @@
 // Dev: search one leg's hip (flex, abd, rot) and knee for a pose so that the leg rests on the floor (no part below, knee /
 // shin low) — for authoring folded legs.  npx tsx scripts/dev/gu-legsearch.ts '<json as gu-pose>' l|r [kneeMin kneeMax]
 import { createRigInfo } from '../../src/rig/rigInfo.js';
-import { defaultHumanoid } from '../../src/rig/variants.js';
+import { HUMANOID } from '../../src/rig/humanoid.js';
 import { forwardKinematics, jointWorldPosition } from '../../src/behaviours/kinematics.js';
 import { writeJointDofs } from '../../src/behaviours/anatomy.js';
 import { eulerYPT } from '../../src/behaviours/library/getup/author.js';
 import { partLowestY } from '../../src/behaviours/library/getup/geom.js';
-const rig = createRigInfo(defaultHumanoid());
+const rig = createRigInfo(HUMANOID);
 const a = JSON.parse(process.argv[2]!) as { rot: number[]; y: number; pose: Record<string, number[]> };
 const side = process.argv[3] ?? 'r', k0 = Number(process.argv[4] ?? 60), k1 = Number(process.argv[5] ?? 130);
 const D = Math.PI / 180;

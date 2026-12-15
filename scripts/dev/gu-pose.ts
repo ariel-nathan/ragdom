@@ -1,12 +1,12 @@
 // Dev: FK of one authored pose (pelvis y and rot given) and the lowest point of every part (for authoring lying / sitting
 // keys).  npx tsx scripts/dev/gu-pose.ts '<json {rot:[yaw,pitch,twist,roll], y, pose:{joint:[a,b,c]}}>'
 import { createRigInfo } from '../../src/rig/rigInfo.js';
-import { defaultHumanoid } from '../../src/rig/variants.js';
+import { HUMANOID } from '../../src/rig/humanoid.js';
 import { forwardKinematics, jointWorldPosition } from '../../src/behaviours/kinematics.js';
 import { writeJointDofs } from '../../src/behaviours/anatomy.js';
 import { eulerYPT } from '../../src/behaviours/library/getup/author.js';
 import { partLowestY } from '../../src/behaviours/library/getup/geom.js';
-const rig = createRigInfo(defaultHumanoid());
+const rig = createRigInfo(HUMANOID);
 const a = JSON.parse(process.argv[2]!) as { rot: number[]; y: number; pose: Record<string, number[]> };
 const pose = new Float32Array(4 * rig.jointCount); for (let j = 0; j < rig.jointCount; j++) pose[4 * j + 3] = 1;
 for (const [n, v] of Object.entries(a.pose)) writeJointDofs(rig, pose, rig.jointIndex(n), [(v[0] ?? 0) * Math.PI / 180, (v[1] ?? 0) * Math.PI / 180, (v[2] ?? 0) * Math.PI / 180], true);

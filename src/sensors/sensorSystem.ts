@@ -318,7 +318,7 @@ export const createSensorSystem: (rig: RigInfo) => CompleteSensorSystem = (rig: 
   const handIdx = new Int32Array([rig.handL, rig.handR]);
   /** Prediction parts: 0 head, 1 chest, 2 pelvis. */
   const predIdx = new Int32Array([rig.head, rig.chest, rig.pelvis]);
-  /** Today's chest point (position, velocity): the chest body's own on today's rig, the halves' centre on the spine4 variant. */
+  /** The two-segment chest point (position, velocity): the chest body's own on a rig without the split, the halves' centre on the split spine. */
   const chestPt = new Float64Array(6);
   /** Per prediction part: last vertical velocity and smoothed downward acceleration (m/s², g until measured). */
   const predPrevVy = new Float64Array(3);
@@ -593,7 +593,7 @@ export const createSensorSystem: (rig: RigInfo) => CompleteSensorSystem = (rig: 
     frame.uprightness = frame.chestUp[1]!;
 
     const po = rig.pelvis * STATE_STRIDE;
-    // pelvis -> today's chest point (on the spine4 variant the centre of the two halves of today's chest body, not the top
+    // pelvis -> the two-segment chest point (on the split spine the centre of the two halves of the two-segment chest body, not the top
     // half's own centre half a body higher, so the same lean reads as the same tilt on both rigs)
     chestPointInto(rig, st, chestPt, 0);
     const dx = chestPt[0]! - st[po]!, dy = chestPt[1]! - st[po + 1]!, dz = chestPt[2]! - st[po + 2]!;
@@ -1202,7 +1202,7 @@ export const createSensorSystem: (rig: RigInfo) => CompleteSensorSystem = (rig: 
       }
       tti[k] = t;
     }
-    // today's chest point (the chest body's own centre on today's rig; the centre of its two halves on the spine4 variant)
+    // the two-segment chest point (the chest body's own centre on a rig without the split; the centre of its two halves on the split spine)
     chestPointInto(rig, st, chestPt, 0);
     const ip = frame.impactPoint;
     const t = tti[1]!;

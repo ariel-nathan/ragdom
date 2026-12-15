@@ -1,10 +1,10 @@
 // Dev: max difference of every built-in clip's baked frames against a saved JSON (npx tsx scripts/dev/gu-hash.ts save|cmp file)
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createRigInfo } from '../../src/rig/rigInfo.js';
-import { defaultHumanoid } from '../../src/rig/variants.js';
+import { HUMANOID } from '../../src/rig/humanoid.js';
 import { buildClip } from '../../src/behaviours/library/getup/author.js';
 import { BUILTIN_CLIPS } from '../../src/behaviours/library/getup/clips.js';
-const rig = createRigInfo(defaultHumanoid());
+const rig = createRigInfo(HUMANOID);
 const out: Record<string, number[]> = {};
 for (const s of BUILTIN_CLIPS) { const f = buildClip(rig, s).clip.frames; out[s.name] = [...f.pose, ...f.rootPosition]; }
 if (process.argv[2] === 'save') writeFileSync(process.argv[3]!, JSON.stringify(out));

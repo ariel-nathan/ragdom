@@ -3,10 +3,10 @@
  * non-adjacent part, signed surface distance (mm, negative = overlap), the closest few.
  *   npx tsx scripts/dev/pose-contacts.ts foetal ['{"shoulder":{...}}']
  */
-import { createHumanoid, createRigInfo } from '../../src/rig/index.js';
+import { HUMANOID, createRigInfo } from '../../src/rig/index.js';
 import { forwardKinematics } from '../../src/behaviours/kinematics.js';
 import { definePose, namedPose, POSE_SPECS, type PoseName } from '../../src/behaviours/index.js';
-const rig = createRigInfo(createHumanoid());
+const rig = createRigInfo(HUMANOID);
 const name = (process.argv[2] ?? 'foetal') as PoseName;
 // optional override merged over the named spec: npx tsx scripts/dev/pose-contacts.ts foetal '{"shoulder":{"flexion":70,"abduction":-10}}'
 const pose = process.argv[3] ? definePose(rig, { ...POSE_SPECS[name], ...JSON.parse(process.argv[3]) }) : namedPose(rig, name);

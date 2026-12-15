@@ -79,12 +79,13 @@ gltf.scene.visible = false;                                    // hide the origi
 What happens: the model's skeleton is read in its bind pose, its bones are matched to the rig's parts by name
 (`boneMap`), the skeleton is scaled and stretched so that its joints sit on the physics joints, the mesh vertices are
 baked to match, and each frame the bones follow the bodies. Rig dimensions are read from `rig.def` at runtime, so the
-19-part body, the 21-part body and custom `RigDefinition`s all work.
+stock body, fitted bodies and custom `RigDefinition`s all work.
 
 - Bone names: Mixamo, VRM and Unreal-style names are recognised automatically (`table: 'auto'`); use `table`,
   `overrides: { hand_l: 'MyHandLeft' }` or `spine: [...]` otherwise. `buildBoneMap` throws if the pelvis or a thigh is
   missing and lists parts without a bone in `missingParts`.
-- Spine: any number of spine bones is spread over the trunk parts (2 on the 19-part body, 4 on the 21-part body).
+- Spine: any number of spine bones is spread over the four trunk parts (spine_lumbar, spine_lower, spine_thoracic,
+  spine_upper), or over the trunk parts of a custom rig.
 - Fingers, toes, end bones and other extra bones keep their fitted position under their parent bone (a relaxed
   hold). They are not simulated.
 - Bind pose of the model file: the fit turns each bone by the shortest arc onto the rig's rest pose (standing, arms
@@ -121,7 +122,7 @@ measured); uneven ground under a get-up was not judged.
 
 ```ts
 const a = sim.spawn({ position: [-1, 0, 0] });
-const b = sim.spawn({ position: [1, 0, 0], spineSegments: 4 });
+const b = sim.spawn({ position: [1, 0, 0], heading: Math.PI });
 // per frame: one call
 sim.update(frameDt);                                  // steps the world once per fixed step for all, poses all views
 ```

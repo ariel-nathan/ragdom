@@ -6,7 +6,7 @@
  *
  * The rig has two torso bodies between pelvis and neck; the upper-belly band is SKINNED across them (its weights
  * blend spine_lower -> spine_upper with height), so it bends between the two simulated boxes. Every other piece is
- * rigid on its own part (weight 1). The spine4 variant (four torso bodies) gets the same bands, skinned by height
+ * rigid on its own part (weight 1). The split-spine rig (four torso bodies) gets the same bands, skinned by height
  * over the four bodies. One bone per rig part, bound in the rig rest pose, so it goes through
  * SkeletonFit unchanged (stretch 1, no alignment).
  */
@@ -169,7 +169,7 @@ export function buildMannequin(rig: RigDefinition): SkinnedMeshData {
   const OVER = 0.008;
 
   // --- torso bands (heights from the physics boxes; girth fuller than the boxes, as a rounded figure) ---
-  // spine4 variant (21 parts): today's two trunk boxes are each split in two; the bands are laid out on the union boxes
+  // split spine (21 parts): the base's two trunk boxes are each split in two; the bands are laid out on the union boxes
   // (the same figure) and skinned by height over the four bodies (column), blending across each seam
   const split = rig.parts.some((p) => p.name === 'spine_lumbar');
   const union = (lo: string, hi: string): { c: Vec3; h: Vec3 } => {

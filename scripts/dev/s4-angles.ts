@@ -1,6 +1,6 @@
 // @ts-nocheck
 // Measured joint angles (deg, anatomical dofs; split pairs as today's joint) for one phase 3 run at given times after the fall layer starts.
-// Usage: [RAGDOM_SPINE=4] npx tsx scripts/dev/s4-angles.ts <scenario> [seed] [t0,t1,...] [joints comma list]
+// Usage: npx tsx scripts/dev/s4-angles.ts <scenario> [seed] [t0,t1,...] [joints comma list]
 import { runScenario } from '../../src/harness/runner.js';
 import { PHASE3_SCENARIOS } from '../../src/harness/scenarios/phase3/index.js';
 import { createWorld } from '../../src/world/index.js';

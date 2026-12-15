@@ -34,8 +34,6 @@ export interface SpawnCharacterOptions {
   readonly position?: Vec3;
   /** Heading about +Y in radians; 0 faces +Z, positive turns toward +X (the character's left). Default 0. */
   readonly heading?: number;
-  /** Trunk segments of the default humanoid: 2 (19 parts, default) or 4 (21 parts). Ignored when `definition` is given. */
-  readonly spineSegments?: 2 | 4;
   /** A rig definition (default: the standard humanoid). The rig's dimensions are read at runtime by everything in the binding. */
   readonly definition?: import('../rig/types.js').RigDefinition;
   /** Start bodyBalanceB (standing balance, steps, staggers). Default true. False: the character holds its rest pose. */
@@ -141,7 +139,7 @@ export class RagdomCharacter {
 
   get id(): number { return this.core.id; }
   get time(): number { return this.world.time; }
-  /** Number of parts of the rig (19 for the standard humanoid, 21 for the four-segment spine). */
+  /** Number of parts of the rig (21 for the stock humanoid). */
   get partCount(): number { return this.rig.partCount; }
   partIndex(name: string): number { return this.rig.partIndex(name); }
   /** True once `dispose` ran. */

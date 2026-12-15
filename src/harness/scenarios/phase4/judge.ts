@@ -38,7 +38,7 @@ const injEvents = (rec: Recording, type: string): RecordedEvent[] => rec.events.
 function expectedZone(part: string, from: string): string {
   if (part === 'spine_upper') return from === 'back' ? 'upperBack' : 'chest';
   if (part === 'spine_lower') return from === 'back' ? 'lowerBack' : 'abdomen';
-  if (part === 'spine_thoracic') return from === 'back' ? 'upperBack' : 'chest'; // spine4 variant bodies
+  if (part === 'spine_thoracic') return from === 'back' ? 'upperBack' : 'chest'; // split spine bodies
   if (part === 'spine_lumbar') return from === 'back' ? 'lowerBack' : 'abdomen';
   if (part.startsWith('thigh')) return 'thigh';
   if (part.startsWith('upperarm')) return 'upperArm';
@@ -59,7 +59,7 @@ export function eventChecks(rec: Recording, spec: Phase4Spec): Check[] {
     const w = wounds[i];
     if (!w || idx(w) < idx(h) || w.data?.['wound.id'] !== h.data?.woundId) orderBad++;
     const s = woundHits[i];
-    // spine4 variant: a hit named on today's spine_lower / spine_upper lands on the half holding the entry point (same zone)
+    // split spine: a hit named on the base's spine_lower / spine_upper lands on the half holding the entry point (same zone)
     const hp = h.data?.part, hpL = typeof hp === 'string' ? legacyPartName(hp) : hp;
     if (!s || (hp !== s.part && hpL !== s.part) || h.data?.zone !== (s.zone ?? expectedZone(s.part, s.from)) || h.data?.kind !== s.kind || Math.abs(Number(h.data?.impulse) - s.impulse) > 1e-9) payloadBad++;
   });

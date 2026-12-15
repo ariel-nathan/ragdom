@@ -28,8 +28,8 @@
  * Parts the host did not set in a frame are DERIVED (`derive` overrides, per part):
  *  - parts on the trunk chain (the parts from the pelvis up to the head) between two given chain parts: slerp of the
  *    rest-relative world rotations of the nearest given chain parts below and above, at the fraction of the chain
- *    joints between them (19 parts with pelvis, spine_upper, head given: spine_lower = slerp(pelvis, spine_upper, 1/2),
- *    neck = slerp(spine_upper, head, 1/2); 21 parts: spine_lumbar / spine_lower / spine_thoracic at 1/4, 2/4, 3/4);
+ *    joints between them (stock rig with pelvis, spine_upper, head given: spine_lumbar / spine_lower / spine_thoracic at
+ *    1/4, 2/4, 3/4, neck = slerp(spine_upper, head, 1/2); a two-segment rig: spine_lower = slerp(pelvis, spine_upper, 1/2));
  *  - every other part (clavicles, a hand, a foot, the trunk above the last given chain part): the rest pose relative to
  *    its parent (W = W_parent: the joint at identity; the clavicles move with the chest).
  * Prediction: the physics step being prepared ends at clock.time + FIXED_DT. The pose is extrapolated there from the

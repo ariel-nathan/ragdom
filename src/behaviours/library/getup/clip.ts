@@ -6,7 +6,7 @@
  * get-up animations by implementing it (a mocap or hand-keyed clip retargeted to the rig's joints) and passing them to
  * AnimatedGetUp in `clips`. Per step the player calls `sample(t, out)` with t in [0, duration], non-decreasing:
  *  - `out.pose`: joint deltas for every joint (pose convention of rig/types.ts, 4 floats per joint, identity = rest). On the
- *    split-spine rig (spine4) write the LEADER joints (lumbar, thoracic) with the rotation of the whole pair and leave the
+ *    split-spine rig write the LEADER joints (lumbar, thoracic) with the rotation of the whole pair and leave the
  *    followers at identity: forward kinematics and the muscles split it (as every other behaviour does).
  *  - `out.rootPosition`: the pelvis centre of mass in the CLIP FRAME: x = left, z = forward, y = height above the clip's
  *    ground plane (y = 0). The clip frame is fixed for the whole clip (root motion is part of the position).
