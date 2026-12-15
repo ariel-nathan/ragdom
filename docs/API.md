@@ -5,7 +5,13 @@ exported from `src/index.ts` (core) or `src/three/index.ts` (binding, `sinew/thr
 [INTEGRATION.md](INTEGRATION.md). Behaviour-level details live in the notes next to each feature (`docs/*-NOTES.md`,
 `src/behaviours/library/injury/INJURY.md`); this file does not repeat them.
 
-Not in the API yet (in development): free-fall, hands and grabbing, reactions while moving.
+Present now, with their notes: free-fall (`startFall` / `bodyFall` with the airborne stage, `recoverFromAir`,
+`AirborneStage`; `docs/FREEFALL-NOTES.md`), hands and grabbing (`Hands`, `handsOf`, `tryCatch`, `armBrace`, `EdgeRegistry`,
+`FingerPose`, `GripBudget`; `docs/HANDS-NOTES.md`; off unless a host creates `Hands`), and reactions while moving (graded
+hits on an `AnimatedLocomotion` walker, `MoveReactions`; `docs/MOVING-REACTIONS-NOTES.md`). Everything a host needs is
+exported from `src/index.ts` (guarded by `tests/public-api.test.ts`); the list of names is the file itself. Hosts without
+Three.js: [HOSTS.md](HOSTS.md). In development and not described here: an external pose source, rig fitting, injury
+kill and serialise.
 
 ## Core
 
@@ -59,7 +65,7 @@ consciousness, collapse, falls; guide: `src/behaviours/library/injury/INJURY.md`
 `limp`, `armReach`, `headLook`, `flinch`, `breathe`, `bodyBalance` (older balance), `bodyFall`, `startFall`,
 `AnimatedLocomotion` (animated walking, `docs/ANIMATED-LOCOMOTION-NOTES.md`), `AnimatedGetUp` (`docs/GETUP-NOTES.md`),
 `createClipGait` (baked clips, `docs/CLIPS-NOTES.md`). Use the binding's wrappers unless you need to compose layers
-yourself.
+yourself. All of these are exported from `src/index.ts`.
 
 ### Skeleton retargeting (engine-free)
 

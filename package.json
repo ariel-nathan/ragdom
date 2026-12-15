@@ -6,11 +6,15 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./three": "./src/three/index.ts"
+    "./three": "./src/three/index.ts",
+    "./bundle": { "types": "./dist/types/index.d.ts", "default": "./dist/sinew.js" },
+    "./bundle/wasm": { "types": "./dist/types/index.d.ts", "default": "./dist/sinew-wasm.js" },
+    "./bundle/three": { "types": "./dist/types/three/index.d.ts", "default": "./dist/sinew-three.js" }
   },
   "scripts": {
     "dev": "vite sandbox --port 5173",
     "build:sandbox": "vite build sandbox",
+    "build:lib": "node scripts/build-lib.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "spike:report": "tsx scripts/spike-report.ts",

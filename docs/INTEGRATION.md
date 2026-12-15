@@ -1,7 +1,24 @@
 # Integration guide
 
 How to put sinew characters into a game. Written for the Three.js binding; the conventions and the timestep rules
-apply to any engine. API reference: [API.md](API.md).
+apply to any engine. API reference: [API.md](API.md). A host with its own renderer and no Three.js: [HOSTS.md](HOSTS.md).
+
+## Without a bundler
+
+`npm run build:lib` writes `dist/sinew-three.js` (core plus this binding, Jolt inlined, `three` as the only import) and
+`dist/sinew.js` (core only). A page loads it with an import map for `three`:
+
+```html
+<script type="importmap">{ "imports": { "three": "./node_modules/three/build/three.module.js" } }</script>
+<script type="module">
+  import * as THREE from 'three';
+  import { SinewSim, SinewSkin, addGround } from './dist/sinew-three.js';
+</script>
+```
+
+The prebuilt file always contains the baked clips (about 150 kB of 4.9 MB); the note under "Assets and licensing" about
+leaving them out applies to builds from source. Use one of the two files per page, not both. Sizes and what is verified:
+README, "Status".
 
 ## Conventions
 
