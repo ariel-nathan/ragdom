@@ -255,6 +255,13 @@ const standOver = (t: number, fz: number, stage: string | undefined, dy = 0, pos
   t, stage, at: [0, fz - 0.03], y: (d) => STAND_Y(d) + dy, rot: [0, 0, 0], pose, contacts: ['footL', 'footR'], ik: { footL: 'hold', footR: 'hold' },
 });
 
+/**
+ * The new routes (supineSit ... proneSideSit) are judged on flat ground only: on the 15 deg phase 5 slopes their planted
+ * feet and hands slid and the body fell after standing in about half the runs (the rock over the feet and the side sit
+ * assume level ground), so selection keeps to the older clips on ground steeper than this (deg).
+ */
+const FLAT_ONLY = 5;
+
 // ---- lying on the back: sit up, feet in, rock forward over the feet into a squat, stand (no turn-over) -----------------
 // Clip frame: lying with the head toward -Z, so the sitter faces +Z. The hands go flat beside the waist while still lying
 // and stay planted through the sit-up (they push); the left hand leaves first and reaches forward as a counterweight, the
@@ -327,12 +334,12 @@ function rockTail(t0: number): KeySpec[] {
 }
 
 export const SUPINE_SIT_CLIP: ClipSpec = {
-  name: 'supineSit', startPose: 'supine', stepLeg: null, supportArm: 'both', standStage: 'stand', kneeFromPose: true, armFromPrev: true,
+  name: 'supineSit', startPose: 'supine', stepLeg: null, supportArm: 'both', standStage: 'stand', kneeFromPose: true, armFromPrev: true, maxSlope: FLAT_ONLY,
   keys: [SS_START, SS_BRACE(0.7), SS_CURL(1.15), SS_PROP(1.6), ...rockTail(2.1)],
 };
 
 export const SEATED_ROCK_CLIP: ClipSpec = {
-  name: 'seatedRock', startPose: 'seated', stepLeg: null, supportArm: 'both', standStage: 'stand', kneeFromPose: true, armFromPrev: true,
+  name: 'seatedRock', startPose: 'seated', stepLeg: null, supportArm: 'both', standStage: 'stand', kneeFromPose: true, armFromPrev: true, maxSlope: FLAT_ONLY,
   keys: [SS_PROP(0, true), ...rockTail(0.6)],
 };
 
@@ -403,7 +410,7 @@ function sideTail(t0: number, slow = 1): KeySpec[] {
   return [SD_SIT(t0), SD_HIPS(t0 + 0.6 * slow), SD_FOOT(t0 + 0.95 * slow), ...kneelTail(t0 + 1.3 * slow, SD_YAW, SD_KNEE[0], SD_KNEE[1], 0.5, 0.35, 0.3, 0.4)];
 }
 export const SIDE_SIT_CLIP: ClipSpec = {
-  name: 'sideSit', startPose: 'side_r', stepLeg: 'l', supportArm: 'r', standStage: 'stand', kneeFromPose: true, armFromPrev: true,
+  name: 'sideSit', startPose: 'side_r', stepLeg: 'l', supportArm: 'r', standStage: 'stand', kneeFromPose: true, armFromPrev: true, maxSlope: FLAT_ONLY,
   keys: [SD_START, SD_PUSH(0.6), ...sideTail(1.25)],
 };
 
@@ -429,7 +436,7 @@ const SK_PROP = (t: number): KeySpec => ({
   ik: { handR: 'hold' },
 });
 export const SUPINE_KNEE_CLIP: ClipSpec = {
-  name: 'supineKnee', startPose: 'supine', stepLeg: 'l', supportArm: 'r', standStage: 'stand', kneeFromPose: true, armFromPrev: true,
+  name: 'supineKnee', startPose: 'supine', stepLeg: 'l', supportArm: 'r', standStage: 'stand', kneeFromPose: true, armFromPrev: true, maxSlope: FLAT_ONLY,
   keys: [SS_START, SK_BRACE(0.45), SK_PROP(1.0), ...placeKeys(sideTail(1.55), 0, SK_OFF[0], SK_OFF[1])],
 };
 
@@ -445,7 +452,7 @@ const PQ_PRESS = (t: number): KeySpec => ({
   ik: { handL: 'hold', handR: 'hold' },
 });
 export const PRONE_QUICK_CLIP: ClipSpec = {
-  name: 'proneQuick', startPose: 'prone', stepLeg: null, supportArm: 'both', standStage: 'stand', demand: 'fit', kneeFromPose: true, armFromPrev: true,
+  name: 'proneQuick', startPose: 'prone', stepLeg: null, supportArm: 'both', standStage: 'stand', demand: 'fit', kneeFromPose: true, armFromPrev: true, maxSlope: FLAT_ONLY,
   keys: [K_PRONE, { ...K_HANDS, t: 0.62 }, PQ_PRESS(0.88),
     { t: 1.12, stage: 'pop', at: [0, -0.1], y: 0.5, rot: [0, 98, 0], contacts: ['handL', 'handR'],
       pose: { lumbar: [30], thoracic: [10], neck: [-35], head: [-10], shoulder_l: [90, 15, 0], shoulder_r: [90, 15, 0], elbow_l: [10], elbow_r: [10],
@@ -471,7 +478,7 @@ export const PRONE_QUICK_CLIP: ClipSpec = {
 // hands and in the side sit, the side route 10 % slower.
 
 export const PRONE_SIDE_CLIP: ClipSpec = {
-  name: 'proneSideSit', startPose: 'prone', stepLeg: 'l', supportArm: 'r', standStage: 'stand', demand: 'tired', kneeFromPose: true, armFromPrev: true,
+  name: 'proneSideSit', startPose: 'prone', stepLeg: 'l', supportArm: 'r', standStage: 'stand', demand: 'tired', kneeFromPose: true, armFromPrev: true, maxSlope: FLAT_ONLY,
   keys: [K_PRONE, { ...K_HANDS, t: 0.7, still: true }, { ...PQ_PRESS(1.35), release: ['handL'] },
     ...placeKeys(sideTail(2.3, 1.1), 90, -0.32, 0.06)],
 };

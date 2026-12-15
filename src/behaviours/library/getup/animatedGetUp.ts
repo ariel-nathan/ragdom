@@ -31,7 +31,7 @@
  * Variety: among the clips that fit the way the body lies about equally well, one is drawn at random (select.ts
  * varyOrder; seeded from options.seed, the character, the attempt count and where the body lies, so a run replays
  * exactly), avoiding the clip played last time; a 'fit' clip only for a strong uninjured character, a 'tired' one more
- * likely for a weakened one. options.forceClips / excludeClips (or setClipChoice) let the host pick or ban clips by name.
+ * likely for a weakened one; never a clip on ground steeper than its maxSlope. options.forceClips / excludeClips (or setClipChoice) let the host pick or ban clips by name.
  *
  * Events (this.events, cleared every update): getUpStart {pose, clip, cost, rank (in cost order), choice ('forced' |
  * 'drawn' | 'next'), near (how many clips were in the draw), sweptBlocked}, getUp {stage}, getUpBlocked {clip, part,
@@ -291,14 +291,17 @@ export class AnimatedGetUp {
     pl.holdAt = Number.POSITIVE_INFINITY;
     let chosen: GetUpCandidate | null = null, rank = -1, how = '';
     let block = { part: '', time: 0, clip: '' };
-    const n = Math.min(p.maxCandidates, order.length);
+    // never: a clip stepping with (or rising on) a disabled leg, a clip on ground steeper than its maxSlope
+    const slope = Math.acos(Math.min(1, Math.max(-1, ny))) * 180 / Math.PI;
+    const usable = order.filter(({ cand }) => !(disabledLeg >= 0 && (cand.source.stepLeg === null || cand.source.stepLeg === (disabledLeg === 0 ? 'l' : 'r')))
+      && !(slope > (cand.source.maxSlope ?? 90)));
+    const n = Math.min(p.maxCandidates, usable.length);
     for (let k = 0; k < n; k++) {
-      const { cand, costRank } = order[k]!;
-      if (disabledLeg >= 0 && (cand.source.stepLeg === null || cand.source.stepLeg === (disabledLeg === 0 ? 'l' : 'r'))) continue;
+      const { cand, costRank } = usable[k]!;
       pl.source = cand.source; pl.yaw = cand.yaw; pl.ox = cand.ox; pl.oz = cand.oz;
       pl.groundY = gy - (nx * (cand.ox - px) + nz * (cand.oz - pz)) / Math.max(0.2, ny);
       const sw = sweepClip(rig, this.world.backend, pl);
-      if (!sw.blocked) { chosen = cand; rank = costRank; how = order[k]!.how; break; }
+      if (!sw.blocked) { chosen = cand; rank = costRank; how = usable[k]!.how; break; }
       if (!block.clip) block = { part: sw.part, time: sw.time, clip: cand.source.name };
     }
     if (!chosen) {

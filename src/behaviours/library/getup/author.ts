@@ -133,6 +133,8 @@ export interface ClipSpec {
   readonly armFromPrev?: boolean;
   /** What the clip asks of the body (selection; default 'normal'). */
   readonly demand?: GetUpDemand;
+  /** Steepest ground (deg) the clip is played on (selection; default any). */
+  readonly maxSlope?: number;
   readonly keys: readonly KeySpec[];
 }
 
@@ -691,7 +693,7 @@ export function buildClip(rig: RigInfo, spec: ClipSpec): BuiltClip {
   if (spec.standStage) { const m = stageNames.find((s) => s.name === spec.standStage); if (m) standTime = m.time; }
   const clip = new KeyframeClip({
     name: spec.name, startPose: spec.startPose, stages: stageNames, stepLeg: spec.stepLeg, supportArm: spec.supportArm,
-    standTime, endsStanding: spec.endsStanding ?? true, demand: spec.demand,
+    standTime, endsStanding: spec.endsStanding ?? true, demand: spec.demand, maxSlope: spec.maxSlope,
   }, frames, J);
   return { clip, stats, keys: solved.map((s, i) => ({ pose: s.pose, pos: s.pos, rot: s.rot, t: keys[i]!.t, contacts: keys[i]!.contacts })) };
 }
