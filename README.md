@@ -14,7 +14,7 @@ model from the bodies and adds hit picking, colliders from meshes and a debug vi
 
 ## What it does today
 
-- An active ragdoll of 19 parts (or 21 with a four-segment spine) with joint limits and PD muscles. Deterministic for
+- An active ragdoll of 21 parts (with a four-segment spine) with joint limits and PD muscles. Deterministic for
   a given seed and inputs (fixed 60 Hz step, seeded randomness, no per-step allocation in the behaviour code).
 - Standing balance with recovery steps; an older balance controller is kept for comparison.
 - Falls: a protective fall that settles to a resting pose, an airborne stage for drops and walk-offs (flail, orient,

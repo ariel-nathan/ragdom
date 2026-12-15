@@ -51,9 +51,12 @@ Shapes (`ShapeDesc`): capsule, box, sphere, convex hull, triangle mesh, height f
 
 ### Rig
 
-`HUMANOID` is the standard body: 19 parts (pelvis, spine_lower, spine_upper, neck, head, and clavicle, upperarm,
-forearm, hand, thigh, shin, foot on each side, names suffixed `_l` / `_r`). `createHumanoid({ spineSegments: 4 })`
-gives 21 parts (adds spine_lumbar and spine_thoracic). `RigDefinition` lists `PartDef`s (shape, rest position and
+`HUMANOID` is the stock body: 21 parts and 20 joints (pelvis, spine_lumbar, spine_lower, spine_thoracic, spine_upper,
+neck, head, and clavicle, upperarm, forearm, hand, thigh, shin, foot on each side, names suffixed `_l` / `_r`). The
+spine has four segments: the lumbar and thoracic joints are each split into a leader and a follower (`lumbar` /
+`lumbar_upper`, `thoracic` / `thoracic_upper`) that bend together. `spineSplitOf(def)` describes the split,
+`trunkPartNames(def)` lists the trunk bodies, and `applyTrunkImpulse(character, 'spine_upper', J)` pushes a trunk region
+spread over its bodies by mass. `RigDefinition` lists `PartDef`s (shape, rest position and
 rotation of the centre of mass, mass, joint) and `RigInfo` gives index-based tables. Read dimensions from these at
 runtime (`def.stature`, part positions); do not hard-code.
 
@@ -114,8 +117,7 @@ From `sim.spawn`. `SpawnCharacterOptions`:
 | option | default | meaning |
 |---|---|---|
 | `position`, `heading` | origin, 0 | standing point and heading about +Y |
-| `spineSegments` | 2 | `4` builds the 21-part body |
-| `definition` | `HUMANOID` | any `RigDefinition` (wins over `spineSegments`) |
+| `definition` | `HUMANOID` | any `RigDefinition` (a fitted body, or your own) |
 | `balance` | true | start the standing balance and arm behaviours; false starts none (add your own layers to `character.core.behaviours`) |
 | `arms` | `'natural'` | arm style while balancing: `'natural'`, `'classic'`, `'off'` |
 | `tire` | false | legs tire during staggering |
@@ -202,8 +204,8 @@ blended }`.
   `{ parts: { partName: boneName }, spine?: [...] }`. Matching ignores namespaces (`mixamorig:`), case and separators.
 - `overrides`: `{ partName: boneName }` applied last; unknown part or bone names throw.
 - `spine`: bone names of the spine chain from pelvis up. The chain is spread over the trunk parts: the ends take the
-  first and last parts, bones in between blend two parts (`distributeSpine`). This is how a 3-bone spine works on both
-  the 19-part and the 21-part body.
+  first and last parts, bones in between blend two parts (`distributeSpine`). This is how a 3-bone spine works on the
+  four trunk parts of the stock body, or on a custom rig with another number of trunk parts.
 - Throws without a pelvis or a thigh. `missingParts` lists parts with no bone; their bodies still simulate but nothing
   visible follows them.
 

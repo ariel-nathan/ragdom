@@ -1,7 +1,8 @@
 # Get-up after a fall (phase 5): animation-driven
 
 The module is `src/behaviours/library/getup/`. The harness is `src/harness/scenarios/phase5/`, run with
-`npm run -s phase5:report -- --name <x> --jobs 6` (`RAGDOM_SPINE=4` for the 21-part body).
+`npm run -s phase5:report -- --name <x> --jobs 6`. (Tables below that compare 19 and 21 parts were measured before
+the 21-part body became the only stock body.)
 
 **Status in one line:** a fallen body that has come to rest gets up in every judged run on both bodies (160/160 get-up
 runs, 250/250 runs in all, 10 seeds per scenario). It is played as animation: the body is posed (kinematic, still
@@ -222,7 +223,7 @@ up to 6.3 m/s, falls after standing).
 - `scripts/dev/gu-p5.ts <scenario> [seed]`: one phase 5 run, events, analysis and failed checks (`GU_DEBUG=1`: lift and
   speed traces).
 - `scripts/dev/gu-clips.ts`: bake report, `reports/gu-clips/clips-<parts>.html` (clip viewer) and
-  `reports/gu-clips/sheet-<parts>.html` (contact sheet: 10 side views per clip). `RAGDOM_SPINE=4` for 21 parts.
+  `reports/gu-clips/sheet-<parts>.html` (contact sheet: 10 side views per clip).
 - `scripts/dev/gu-check.ts`: the clip test's numbers per clip. `gu-perclip.ts <summary.json>`: per-clip phase 5 table.
 - `scripts/dev/gu-p5many.ts <scenario> [seeds]`: one phase 5 scenario over seeds.
 - `scripts/dev/gu-jumps.ts`, `gu-low.ts`: per-step part speeds and lowest parts of the raw clips.

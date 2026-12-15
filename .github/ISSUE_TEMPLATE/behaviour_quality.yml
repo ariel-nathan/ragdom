@@ -56,9 +56,10 @@ body:
     attributes:
       label: Body
       options:
-        - 19 parts (default)
-        - 21 parts (spineSegments 4)
-        - Both / not sure
+        - Stock body (21 parts)
+        - Fitted body (fitHumanoid / scaleHumanoid)
+        - Own RigDefinition
+        - Not sure
   - type: input
     id: commit
     attributes:

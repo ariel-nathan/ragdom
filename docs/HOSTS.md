@@ -134,13 +134,13 @@ the way the rotated vectors say it should.
 ## 4. The rig data a host reads
 
 `character.rig` is a `RigInfo` (index based, shared by all characters made from the same definition; read-only). P parts,
-J = P - 1 joints; the standard humanoid has 19 parts, `createHumanoid({ spineSegments: 4 })` has 21. Never hard-code the
+J = P - 1 joints; the stock humanoid has 21 parts and 20 joints, a fitted or custom rig may have others. Never hard-code the
 numbers: read them.
 
 | field | meaning |
 |---|---|
 | `partCount`, `jointCount` | P and J |
-| `partNames[i]`, `partIndex(name)` | part names (`pelvis`, `spine_lower`, `spine_upper`, `neck`, `head`, `clavicle_l`, `upperarm_l`, `forearm_l`, `hand_l`, `thigh_l`, `shin_l`, `foot_l`, and `_r`); parents come before children |
+| `partNames[i]`, `partIndex(name)` | part names (`pelvis`, `spine_lumbar`, `spine_lower`, `spine_thoracic`, `spine_upper`, `neck`, `head`, `clavicle_l`, `upperarm_l`, `forearm_l`, `hand_l`, `thigh_l`, `shin_l`, `foot_l`, and `_r`); parents come before children |
 | `partParent[i]` | parent part index, -1 for the root (the pelvis) |
 | `jointNames[j]`, `jointIndex(name)`, `jointChild[j]` | joint j connects part `jointChild[j]` to `partParent[jointChild[j]]`; joints are indexed by their child part |
 | `partJoint[i]` | the joint of part i to its parent, -1 for the root |
@@ -163,7 +163,7 @@ and it is independent of how the part's own frame is oriented (that is why the c
 
 ## 5. Retargeting: the host model follows ragdom
 
-You have a mesh with its own skeleton, probably with different proportions. Ragdom's parts are 19 rigid bodies, not bones.
+You have a mesh with its own skeleton, probably with different proportions. Ragdom's parts are 21 rigid bodies, not bones.
 What carries over is **rotation**; positions come from your own bone offsets.
 
 Why not copy part positions onto bones: a part position is where ragdom's own segment (its length, its limb ratio, its
@@ -320,7 +320,7 @@ Not tested: ranges beyond 200 km, rebasing during a fall, with props in contact,
 
 ## 8. Many characters
 
-Each `spawnCharacter` creates P bodies and J joints in one Jolt world (19 and 18 for the standard humanoid). All characters
+Each `spawnCharacter` creates P bodies and J joints in one Jolt world (21 and 20 for the stock humanoid). All characters
 share one world and one step, so one `world.step()` serves all.
 
 Measured at this commit in node (a desktop CPU with other work running, so an order of magnitude; the INTEGRATION table has

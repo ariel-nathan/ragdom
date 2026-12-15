@@ -39,7 +39,7 @@ smp.samplePhase(phase, fr, mirror?);
   `pelvisPos` F×3, `pelvisRot` F×4, `rootVel` F×3, `yawRate` F, `contact` F×2 (Uint8), `speed`, optional `events`
   `{ lOff, rOn, rOff }` (phases). `createClip({...})` builds one from plain arrays, so a host (or the get-up agent) can
   supply its own clips without the bake.
-- 21-part body: clips are stored for the 19-part joints; `spine_lower` / `spine_upper` deltas are written to the
+- Split spine: clips are stored for the two-segment trunk joints (lumbar, thoracic); their deltas are written to the
   leaders (lumbar / thoracic); the rig's split pairs (`forwardKinematics`, `clampPoseToLimits`) give each follower half.
 - Mirroring: left / right joints swapped, each delta `(x, −y, −z, w)`, pelvis x / root x / x velocity negated, yaw rate
   negated, contacts swapped, loop phase + 0.5. `sample(t, out, true)` equals `mirrorClipFrame(rig, sample(t))` (test).
@@ -186,7 +186,7 @@ the switch speed.
 See the final report; the tables are in `reports/anim-{proc,clip}-s{2,4}.txt` when regenerated:
 
 ```sh
-npm run -s anim:report -- --jobs 3 --spine 2 --source clip --out reports/anim-clip-s2
+npm run -s anim:report -- --jobs 3 --source clip --out reports/anim-clip
 ```
 
 Summary (measured, seeds 1–3 undisturbed, 10 seeds per take-over trigger):
