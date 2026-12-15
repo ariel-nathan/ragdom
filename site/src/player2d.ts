@@ -1,17 +1,24 @@
 /**
- * 2D replay of a recorded clip (see clipcodec.ts and site/scripts/record.ts): each physics body is drawn as a rounded
- * segment with its real size, in perspective, depth-sorted, over a floor grid with soft contact shadows. Canvas 2D
- * only, no WebGL, so it runs everywhere: in the feature panels and as the hero when the live demo can't run.
+ * Player of a recorded clip (see clipcodec.ts and site/scripts/record.ts): the clock, the sampling and the camera
+ * target. The picture comes from `draw3d` when the page has set one (demo/replay.ts: the same mannequin and light as
+ * the live demo), and otherwise from the 2D drawing below: each physics body as a rounded segment with its real size,
+ * in perspective, depth-sorted, over a floor grid with soft contact shadows. Canvas 2D only, so it runs without WebGL.
  */
 import { decodeClip } from './clipcodec';
 import type { ClipEvent, ClipManifest, ClipMeta } from './clipcodec';
+
+/** Numbers per part in a clip frame: position (3) and quaternion (4). */
+export const PART = 7;
+
+/** Draws one frame of a clip into the player's canvas (set as `ClipPlayer.draw3d`). */
+export type Draw3D = (player: ClipPlayer, ctx: CanvasRenderingContext2D, meta: ClipMeta, pose: Float32Array, markers: number) => void;
 
 const cache = new Map<string, Promise<Float32Array>>();
 
 export function loadClip(manifest: ClipManifest, meta: ClipMeta): Promise<Float32Array> {
   let p = cache.get(meta.id);
   if (!p) {
-    const channels = manifest.parts.length * 6 + meta.markers * 3;
+    const channels = manifest.parts.length * PART + meta.markers * 3;
     p = fetch(meta.file)
       .then((r) => { if (!r.ok) throw new Error(`${meta.file}: HTTP ${r.status}`); return r.arrayBuffer(); })
       .then((b) => decodeClip(new Uint8Array(b), meta.frames, channels));
@@ -25,8 +32,6 @@ export interface PlayerOptions {
   /** Restart at the end (after `hold` seconds on the last frame). Default true. */
   readonly loop?: boolean;
   readonly hold?: number;
-  /** Ghost frames behind the body (chronophotography). Default true. */
-  readonly trail?: boolean;
   /** Hero framing: the figure stands at this share of the width (default: centred, fitted to the clip). */
   readonly hero?: () => { x: number; y: number; height: number };
   /** Called on every drawn frame with the clip time (s). */
@@ -45,14 +50,17 @@ export class ClipPlayer {
   t = 0;
   playing = false;
   private data: Float32Array | undefined;
+  /** When set, draws the frame instead of the 2D drawing. */
+  draw3d: Draw3D | undefined;
+  /** Where a 'follow' camera looks (the smoothed pelvis position on the ground plane). */
+  readonly follow = { x: 0, z: 0, init: false };
+  private pose = new Float32Array(0);
   private frame = new Float32Array(0);
-  private ghost = new Float32Array(0);
   private visible = false;
   private raf = 0;
   private last = 0;
   private holdLeft = 0;
   private cam: Cam = { tx: 0, ty: 0.9, tz: 0, s: 100, cx: 0, cy: 0 };
-  private follow = { x: 0, z: 0, init: false };
   private readonly ctx: CanvasRenderingContext2D;
   private readonly ro: ResizeObserver;
   private readonly io: IntersectionObserver;
@@ -89,9 +97,9 @@ export class ClipPlayer {
     if (token !== this.loadToken) return;
     this.meta = meta;
     this.data = data;
-    const channels = this.manifest.parts.length * 6 + meta.markers * 3;
-    this.frame = new Float32Array(channels);
-    this.ghost = new Float32Array(channels);
+    const P = this.manifest.parts.length;
+    this.pose = new Float32Array(P * PART + meta.markers * 3);
+    this.frame = new Float32Array(P * 6 + meta.markers * 3);
     this.t = 0;
     this.holdLeft = 0;
     this.follow.init = false;
@@ -187,24 +195,57 @@ export class ClipPlayer {
     const i0 = Math.floor(f), i1 = Math.min(m.frames - 1, i0 + 1), a = f - i0;
     const o0 = i0 * n, o1 = i1 * n;
     for (let c = 0; c < n; c++) out[c] = d[o0 + c]! + (d[o1 + c]! - d[o0 + c]!) * a;
+    const P = this.manifest.parts.length;
+    for (let i = 0; i < P; i++) {
+      const o = i * PART + 3;
+      const l = Math.hypot(out[o]!, out[o + 1]!, out[o + 2]!, out[o + 3]!) || 1;
+      out[o] = out[o]! / l; out[o + 1] = out[o + 1]! / l; out[o + 2] = out[o + 2]! / l; out[o + 3] = out[o + 3]! / l;
+    }
+  }
+
+  /** The 2D drawing's segments (two end points per part, then the wound points) from a sampled pose. */
+  private segments(pose: Float32Array, out: Float32Array): void {
+    const parts = this.manifest.parts, P = parts.length;
+    for (let i = 0; i < P; i++) {
+      const o = i * PART, part = parts[i]!;
+      const qx = pose[o + 3]!, qy = pose[o + 4]!, qz = pose[o + 5]!, qw = pose[o + 6]!;
+      for (let e = 0; e < 2; e++) {
+        const v = e ? part.b : part.a;
+        const vx = v[0]!, vy = v[1]!, vz = v[2]!;
+        const tx = 2 * (qy * vz - qz * vy), ty = 2 * (qz * vx - qx * vz), tz = 2 * (qx * vy - qy * vx);
+        const w = i * 6 + e * 3;
+        out[w] = pose[o]! + vx + qw * tx + (qy * tz - qz * ty);
+        out[w + 1] = pose[o + 1]! + vy + qw * ty + (qz * tx - qx * tz);
+        out[w + 2] = pose[o + 2]! + vz + qw * tz + (qx * ty - qy * tx);
+      }
+    }
+    for (let c = P * PART, w = P * 6; c < pose.length; c++, w++) out[w] = pose[c]!;
   }
 
   draw(): void {
     const ctx = this.ctx, W = this.canvas.width, H = this.canvas.height;
-    ctx.clearRect(0, 0, W, H);
     const m = this.meta;
-    if (!m || !this.data) return;
-    this.sample(this.t, this.frame);
+    if (!m || !this.data) { ctx.clearRect(0, 0, W, H); return; }
+    this.sample(this.t, this.pose);
     const P = this.manifest.parts.length;
     const c = this.cam;
     const az = m.azimuth;
     if (m.camera === 'follow' && !this.opts.hero) {
-      // the pelvis segment's midpoint
-      const px = (this.frame[0]! + this.frame[3]!) / 2, pz = (this.frame[2]! + this.frame[5]!) / 2;
+      // the pelvis is part 0
+      const px = this.pose[0]!, pz = this.pose[2]!;
       if (!this.follow.init) { this.follow.x = px; this.follow.z = pz; this.follow.init = true; }
       this.follow.x += (px - this.follow.x) * 0.08; this.follow.z += (pz - this.follow.z) * 0.08;
       c.tx = this.follow.x; c.tz = this.follow.z;
     }
+    if (this.draw3d) {
+      let shown = 0;
+      for (let k = 0; k < m.markers; k++) if (this.t * m.fps >= m.markerFrames[k]!) shown = k + 1;
+      this.draw3d(this, ctx, m, this.pose, shown);
+      this.opts.onTime?.(this.t, m);
+      return;
+    }
+    ctx.clearRect(0, 0, W, H);
+    this.segments(this.pose, this.frame);
     const sa = Math.sin(az), ca = Math.cos(az), ce = Math.cos(EL), se = Math.sin(EL);
     const bx = sa * ce, by = se, bz = ca * ce;           // toward the camera
     const rx = ca, rz = -sa;                              // right
@@ -261,23 +302,6 @@ export class ClipPlayer {
     ctx.fillStyle = fade;
     ctx.fillRect(0, 0, W, H);
 
-    // ghost frames
-    if ((this.opts.trail ?? true) && this.t > 0.05) {
-      for (let k = 4; k >= 1; k--) {
-        const tg = this.t - k * 0.11;
-        if (tg < 0) continue;
-        this.sample(tg, this.ghost);
-        ctx.strokeStyle = `rgba(238,220,192,${(0.085 / k).toFixed(3)})`;
-        for (let i = 0; i < P; i++) {
-          const o = i * 6, f = this.ghost;
-          project(f[o]!, f[o + 1]!, f[o + 2]!, tmp, 0);
-          project(f[o + 3]!, f[o + 4]!, f[o + 5]!, tmp2, 0);
-          ctx.lineWidth = this.manifest.parts[i]!.r * 2 * c.s * tmp[2]!;
-          ctx.beginPath(); ctx.moveTo(tmp[0]!, tmp[1]!); ctx.lineTo(tmp2[0]!, tmp2[1]!); ctx.stroke();
-        }
-      }
-    }
-
     // the body, far parts first
     const pr = this.proj, dep = this.depth, f = this.frame;
     for (let i = 0; i < P; i++) {
@@ -294,6 +318,15 @@ export class ClipPlayer {
       const ax = pr[i * 6]!, ay = pr[i * 6 + 1]!, bx2 = pr[i * 6 + 3]!, by2 = pr[i * 6 + 4]!;
       const near = Math.max(0, Math.min(1, (dep[i]! + 0.45) / 0.9));
       const col = IVORY.map((v, k) => Math.round(SHADE[k]! + (v - SHADE[k]!) * (0.55 + 0.45 * near)));
+      if (Math.abs(ax - bx2) + Math.abs(ay - by2) < 0.5) {
+        ctx.fillStyle = '#0c0b0a';
+        ctx.beginPath(); ctx.arc(ax, ay, r + 1.1 * dpr, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = `rgb(${col[0]},${col[1]},${col[2]})`;
+        ctx.beginPath(); ctx.arc(ax, ay, r, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = 'rgba(255,249,238,0.32)';
+        ctx.beginPath(); ctx.arc(ax - r * 0.32, ay - r * 0.36, r * 0.35, 0, Math.PI * 2); ctx.fill();
+        continue;
+      }
       ctx.strokeStyle = '#0c0b0a';
       ctx.lineWidth = r * 2 + 2.2 * dpr;
       ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx2, by2); ctx.stroke();

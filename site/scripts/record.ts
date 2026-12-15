@@ -1,6 +1,6 @@
 /**
  * Build step of the site: runs the real library headless (Node, Jolt WASM) through a set of scenarios and records
- * them for the landing page's 2D players (vignettes and the no-WebGL fallback). Also renders the favicon, the touch
+ * them for the landing page's players (the 3D replays of the feature panels, and their 2D fallback without WebGL). Also renders the favicon, the touch
  * icon and the Open Graph image from one of the recordings, so the site ships no external or hand-drawn assets.
  *
  *   npx tsx site/scripts/record.ts
@@ -147,9 +147,11 @@ function rotate(q: ArrayLike<number>, o: number, v: readonly number[], out: numb
 
 interface Recording {
   meta: Omit<ClipMeta, 'file' | 'bytes'>;
+  /** Per frame: per part position and quaternion (7), then the wound points (3 each). */
   data: Float32Array;
   channels: number;
-  /** Raw frames for the brand renderer: per frame, per part [ax, ay, az, bx, by, bz]. */
+  /** For the brand renderer: per frame, per part the segment end points [ax, ay, az, bx, by, bz]. */
+  segs: Float32Array;
 }
 
 async function record(sc: Scenario): Promise<Recording> {
@@ -168,6 +170,8 @@ async function record(sc: Scenario): Promise<Recording> {
   const t0 = sim.time;
   const events: ClipEvent[] = [];
   const frames: number[][] = [];
+  const segFrames: number[][] = [];
+  const prevQ = new Float64Array(P * 4);
   const markerDefs: { part: number; local: readonly number[]; frame: number }[] = [];
   let stoodAt = -1;
   let stopAt = Infinity;
@@ -210,13 +214,21 @@ async function record(sc: Scenario): Promise<Recording> {
   const capture = (): void => {
     const f = hero.frame;
     const row: number[] = [];
+    const seg: number[] = [];
     for (let i = 0; i < P; i++) {
       const o = i * POSE_STRIDE;
+      // the quaternion keeps its sign from frame to frame, so the players can interpolate it component by component
+      let dot = 0;
+      for (let k = 0; k < 4; k++) dot += f[o + 3 + k]! * prevQ[i * 4 + k]!;
+      const sgn = frames.length > 0 && dot < 0 ? -1 : 1;
+      row.push(f[o]!, f[o + 1]!, f[o + 2]!);
+      for (let k = 0; k < 4; k++) { const q = f[o + 3 + k]! * sgn; prevQ[i * 4 + k] = q; row.push(q); }
       for (const end of [segs[i]!.a, segs[i]!.b]) {
         rotate(f, o + 3, end, tmp);
-        row.push(f[o]! + tmp[0]!, f[o + 1]! + tmp[1]!, f[o + 2]! + tmp[2]!);
+        seg.push(f[o]! + tmp[0]!, f[o + 1]! + tmp[1]!, f[o + 2]! + tmp[2]!);
       }
     }
+    segFrames.push(seg);
     for (const m of markerDefs) {
       partPointToWorld(hero.rig, f, m.part, m.local, wp, POSE_STRIDE);
       row.push(wp[0]!, wp[1]!, wp[2]!);
@@ -258,31 +270,34 @@ async function record(sc: Scenario): Promise<Recording> {
 
   // markers: pad rows written before a marker existed with its first position
   const M = markerDefs.length;
-  const channels = P * 6 + M * 3;
+  const B = P * POSE_STRIDE;
+  const channels = B + M * 3;
   const data = new Float32Array(frames.length * channels);
   for (let f = 0; f < frames.length; f++) {
     const row = frames[f]!;
     for (let c = 0; c < channels; c++) {
       let v = row[c];
       if (v === undefined) {
-        const m = Math.floor((c - P * 6) / 3), k = (c - P * 6) % 3;
+        const m = Math.floor((c - B) / 3), k = (c - B) % 3;
         const firstRow = frames[markerDefs[m]!.frame]!;
-        v = firstRow[P * 6 + m * 3 + k]!;
+        v = firstRow[B + m * 3 + k]!;
       }
       data[f * channels + c] = v;
     }
   }
   const b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+  const segData = new Float32Array(frames.length * P * 6);
+  for (let f = 0; f < frames.length; f++) segData.set(segFrames[f]!, f * P * 6);
   for (let f = 0; f < frames.length; f++) for (let i = 0; i < P * 2; i++) {
     for (let k = 0; k < 3; k++) {
-      const v = data[f * channels + i * 3 + k]!;
+      const v = segData[f * P * 6 + i * 3 + k]!;
       if (v < b[k]!) b[k] = v;
       if (v > b[k + 3]!) b[k + 3] = v;
     }
   }
   sim.dispose();
   return {
-    data, channels,
+    data, channels, segs: segData,
     meta: {
       id: sc.id, fps: FPS, frames: frames.length, markers: M, markerFrames: markerDefs.map((m) => m.frame),
       bounds: b.map((v) => +v.toFixed(3)), camera: sc.camera ?? 'fit', azimuth: sc.azimuth ?? AZ, events,
@@ -297,7 +312,7 @@ async function main(): Promise<void> {
 
   // part radii from a throwaway character (same rig as the recordings)
   const probe = await SinewSim.create({ seed: 1 });
-  const parts = partSegments(probe.spawn()).map((s) => ({ name: s.name, r: +s.r.toFixed(4) }));
+  const parts = partSegments(probe.spawn()).map((s) => ({ name: s.name, r: +s.r.toFixed(4), a: s.a.map((v) => +v.toFixed(4)), b: s.b.map((v) => +v.toFixed(4)) }));
   probe.dispose();
 
   const manifest: ClipManifest = { parts, clips: {} };
@@ -320,7 +335,7 @@ async function main(): Promise<void> {
   console.log(`[record] ${scenarios.length} clips, ${(total / 1024).toFixed(1)} kB of clip data`);
 
   const fall = recordings['getup-front']!;
-  renderBrandAssets(resolve(siteDir, 'public'), parts, fall.data, fall.meta.frames, fall.channels);
+  renderBrandAssets(resolve(siteDir, 'public'), parts, fall.segs, fall.meta.frames, parts.length * 6);
 }
 
 await main();

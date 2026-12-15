@@ -1,7 +1,8 @@
 /**
- * Landing shell: no three.js and no physics here. It runs the compatibility gate, plays the recorded clips (2D), and
- * loads the live demo (src/demo/hero.ts, a separate chunk with the WebAssembly beside it) only when the device can run
- * it, right away on capable desktops, on a tap elsewhere.
+ * Landing shell: no three.js and no physics here. It runs the compatibility gate, plays the recorded clips, and loads
+ * the live demo (src/demo/hero.ts, a separate chunk with the WebAssembly beside it) only when the device can run it,
+ * right away on capable desktops, on a tap elsewhere. With WebGL the clips are drawn in 3D with the demo's own body
+ * (src/demo/replay.ts, three.js without the physics, loaded when the first panel comes near); without it, in 2D.
  */
 import './style.css';
 import manifestJson from './gen/clips.json';
@@ -9,6 +10,7 @@ import type { ClipManifest } from './clipcodec';
 import { assess } from './gate';
 import type { GateResult } from './gate';
 import { ClipPlayer, captionAt } from './player2d';
+import type { Draw3D } from './player2d';
 
 const manifest = manifestJson as unknown as ClipManifest;
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
@@ -29,14 +31,13 @@ const heroFrame = (): { x: number; y: number; height: number } =>
 const fallback = new ClipPlayer(fallbackCanvas, manifest, { hero: heroFrame, hold: 1.2 });
 void fallback.setClip('push-100').then(() => { if (!reducedMotion.matches) fallback.play(); else fallback.seek(1.3); });
 
-const gateCard = $('gate-card'), gateTitle = $('gate-title'), gateText = $('gate-text'), gateActions = $('gate-actions');
+const gateCard = $('gate-card'), gateTitle = $('gate-title'), gateActions = $('gate-actions');
 
-function showGate(title: string, text: string, actions: HTMLElement[] = [], busy = false): void {
+function showGate(title: string, actions: HTMLElement[] = [], busy = false): void {
   gateCard.hidden = false;
   gateTitle.replaceChildren();
   if (busy) { const s = document.createElement('span'); s.className = 'spinner'; s.setAttribute('aria-hidden', 'true'); gateTitle.append(s); }
   gateTitle.append(title);
-  gateText.textContent = text;
   gateActions.replaceChildren(...actions);
   if (busy) { const bar = document.createElement('div'); bar.className = 'loadbar'; bar.innerHTML = '<span></span>'; gateActions.replaceChildren(bar); gateActions.style.display = 'block'; }
   else gateActions.style.display = '';
@@ -57,10 +58,9 @@ let starting = false;
 async function startLive(gate: GateResult): Promise<void> {
   if (starting) return;
   starting = true;
-  showGate('Loading the live demo', 'Physics engine (WebAssembly), three.js and the library.', [], true);
+  showGate('Loading the demo', [], true);
   try {
     const mod = await import('./demo/hero');
-    showGate('Starting the simulation', 'Compiling the physics and fitting the mannequin.', [], true);
     await mod.startHero({
       stage, live: $('stage-live'), hud: $('hud'), coarse: gate.coarse,
       onReady: () => {
@@ -72,19 +72,22 @@ async function startLive(gate: GateResult): Promise<void> {
         stage.dataset.state = 'fallback';
         $('hud').hidden = true;
         fallback.play();
-        showGate('The live demo stopped', why, [button('Reload', true, () => location.reload())]);
+        console.warn('[sinew] live demo stopped:', why);
+        showGate('The demo stopped', [button('Reload', true, () => location.reload())]);
       },
     });
   } catch (err) {
     console.warn('[sinew] live demo failed', err);
     stage.dataset.state = 'fallback';
-    showGate('The live demo could not start here', 'Showing a recording of the simulation instead. ' + (err instanceof Error ? err.message : ''));
+    showGate('The live demo could not start here. This is a recording.');
     starting = false;
   }
 }
 
+let webgl = false;
 function runGate(): void {
   const gate = assess();
+  webgl = gate.verdict !== 'none';
   stage.dataset.verdict = gate.verdict;
   if (gate.verdict === 'auto') {
     // let the page paint and settle first
@@ -93,17 +96,10 @@ function runGate(): void {
     else setTimeout(go, 300);
   } else if (gate.verdict === 'tap') {
     stage.dataset.state = 'fallback';
-    showGate(
-      'Live demo available',
-      `Started on request because of ${gate.reasons.join(', ')}. It downloads about ${DEMO_SIZE || '1'} MB and runs the physics on this device. Below: a recording.`,
-      [button('Start the live demo', true, () => { void startLive(gate); })],
-    );
+    showGate(`Live demo, about ${DEMO_SIZE || '1'} MB`, [button('Start', true, () => { void startLive(gate); })]);
   } else {
     stage.dataset.state = 'fallback';
-    showGate(
-      'Recording of the simulation',
-      `The live demo needs WebAssembly and WebGL2 on a reasonably capable device; here: ${gate.reasons.join(', ')}. What you see is a recording of the real library, drawn in 2D.`,
-    );
+    showGate('This device cannot run the live demo. This is a recording.');
   }
 }
 runGate();
@@ -113,13 +109,25 @@ const PLAY_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="curre
 const PAUSE_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M3.5 2.5h3v11h-3zM9.5 2.5h3v11h-3z"/></svg>';
 const REPLAY_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" d="M3 8a5 5 0 1 0 1.6-3.7M3 2.5v2.8h2.8"/></svg>';
 
+// the 3D drawing of the panels: fetched once, when the first panel comes near; the panels are 2D until it arrives
+const players: ClipPlayer[] = [];
+let draw3d: Draw3D | undefined;
+let loading3d = false;
+function load3d(): void {
+  if (!webgl || loading3d) return;
+  loading3d = true;
+  import('./demo/replay').then((mod) => {
+    draw3d = mod.createReplay();
+    for (const p of players) { p.draw3d = draw3d; p.draw(); }
+  }).catch((err: unknown) => { console.warn('[sinew] 3D replays unavailable, drawing in 2D', err); });
+}
+
 function setupFeature(article: HTMLElement): void {
   const figure = article.querySelector<HTMLElement>('.player')!;
   const ids = (article.dataset.clips ?? '').split(',');
   figure.innerHTML = `
     <div class="player-screen">
       <canvas aria-hidden="true"></canvas>
-      <span class="player-badge">recorded run · 2D</span>
       <button type="button" class="player-play" hidden aria-label="Play">${PLAY_ICON}</button>
     </div>
     <div class="player-bar">
@@ -139,6 +147,7 @@ function setupFeature(article: HTMLElement): void {
   let lastCaption = '';
 
   const player = new ClipPlayer(canvas, manifest, {
+    hold: 1.2,
     onTime: (t, meta) => {
       const d = (meta.frames - 1) / meta.fps;
       fill.style.width = `${(100 * t) / d}%`;
@@ -149,8 +158,7 @@ function setupFeature(article: HTMLElement): void {
       if (key !== lastCaption) {
         lastCaption = key;
         caption.dataset.kind = ev?.kind ?? '';
-        caption.innerHTML = ev ? `<time>${ev.t.toFixed(1)} s</time>` : '';
-        caption.append(ev ? ev.text : 'standing');
+        caption.textContent = ev ? ev.text : 'standing';
       }
       syncButtons();
     },
@@ -163,19 +171,8 @@ function setupFeature(article: HTMLElement): void {
   };
 
   const ticks = (): void => {
-    for (const t of timeline.querySelectorAll('.tick')) t.remove();
     const meta = player.meta;
-    if (!meta) return;
-    const d = (meta.frames - 1) / meta.fps;
-    timeline.setAttribute('aria-valuemax', d.toFixed(1));
-    for (const e of meta.events) {
-      const tick = document.createElement('span');
-      tick.className = 'tick';
-      tick.dataset.kind = e.kind;
-      tick.style.left = `${(100 * e.t) / d}%`;
-      tick.title = `${e.t.toFixed(1)} s: ${e.text}`;
-      timeline.append(tick);
-    }
+    if (meta) timeline.setAttribute('aria-valuemax', ((meta.frames - 1) / meta.fps).toFixed(1));
   };
 
   const choose = async (id: string, play: boolean): Promise<void> => {
@@ -206,10 +203,13 @@ function setupFeature(article: HTMLElement): void {
     syncButtons();
   });
 
+  players.push(player);
+  player.draw3d = draw3d;
   // load the first clip when the panel comes near the viewport; autoplay unless reduced motion
   const io = new IntersectionObserver((es) => {
     if (!es.some((e) => e.isIntersecting)) return;
     io.disconnect();
+    load3d();
     void choose(ids[0]!, !reducedMotion.matches);
   }, { rootMargin: '300px' });
   io.observe(article);
@@ -234,7 +234,7 @@ for (const b of document.querySelectorAll<HTMLButtonElement>('.copy')) {
 
 // ---- reveal on scroll ----------------------------------------------------------------------------------------------
 if (!reducedMotion.matches && 'IntersectionObserver' in window) {
-  const els = document.querySelectorAll<HTMLElement>('.section-head, .feature, .how-grid, .code, .status-col, .doc-links li');
+  const els = document.querySelectorAll<HTMLElement>('.feature, .code');
   const io = new IntersectionObserver((es) => {
     for (const e of es) if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); }
   }, { rootMargin: '0px 0px -8% 0px' });

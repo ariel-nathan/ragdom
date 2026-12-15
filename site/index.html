@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>sinew: active ragdolls for the browser</title>
-    <meta name="description" content="sinew is an open-source active-ragdoll library in TypeScript on Jolt Physics (WebAssembly): muscle-driven characters that balance, stagger, fall protectively, react to hits by location, bleed, and get back up. Live demo in the page." />
+    <meta name="description" content="sinew is an open-source active-ragdoll library in TypeScript on Jolt Physics (WebAssembly): characters that balance, fall, react to hits, bleed, and get back up. Live demo in the page." />
     <meta name="theme-color" content="#0c0b0a" />
     <meta name="color-scheme" content="dark" />
     <link rel="canonical" href="https://sinew.arielnathan.com/" />
@@ -13,7 +13,7 @@
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="sinew" />
     <meta property="og:title" content="sinew: active ragdolls for the browser" />
-    <meta property="og:description" content="Muscle-driven physical characters in TypeScript on Jolt Physics: balance, protective falls, hits by location, wounds, get-up, walking that hands over to physics. Try the live demo." />
+    <meta property="og:description" content="Physically simulated characters that balance, fall, react to hits and get back up. Try the live demo." />
     <meta property="og:url" content="https://sinew.arielnathan.com/" />
     <meta property="og:image" content="https://sinew.arielnathan.com/og.png" />
     <meta property="og:image:width" content="1200" />
@@ -21,7 +21,7 @@
     <meta property="og:image:alt" content="The sinew wordmark beside overlaid frames of a simulated figure falling forward onto its hands." />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="sinew: active ragdolls for the browser" />
-    <meta name="twitter:description" content="Muscle-driven physical characters in TypeScript on Jolt Physics. Try the live demo." />
+    <meta name="twitter:description" content="Physically simulated characters that balance, fall, react to hits and get back up." />
     <meta name="twitter:image" content="https://sinew.arielnathan.com/og.png" />
     <script type="module" src="./src/main.ts"></script>
   </head>
@@ -30,13 +30,6 @@
 
     <header class="masthead" id="top">
       <a class="brand" href="#top" aria-label="sinew, back to top"><!--WORDMARK:wm--></a>
-      <nav class="nav" aria-label="Sections">
-        <a href="#features">What it does</a>
-        <a href="#how">How it works</a>
-        <a href="#start">Quick start</a>
-        <a href="#status">Status</a>
-        <a href="#docs">Docs</a>
-      </nav>
       <a class="gh" href="https://github.com/ariel-nathan/sinew" rel="noopener">
         <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
         <span>GitHub</span>
@@ -52,13 +45,12 @@
         </div>
 
         <div class="hero-copy">
-          <p class="eyebrow"><span class="pulse" aria-hidden="true"></span>Active ragdolls · TypeScript · Jolt Physics (WebAssembly)</p>
-          <h1 id="hero-title">Bodies that keep their balance, fall well, and&nbsp;get&nbsp;back&nbsp;up.</h1>
-          <p class="lede">sinew is an open-source library for physically simulated characters in the browser. The body is a ragdoll whose joints are driven by muscles; behaviours on top keep it standing, catch its falls, react to where it was hit, and stand it back up.</p>
+          <h1 id="hero-title">Active ragdolls for the browser.</h1>
+          <p class="lede">Characters that balance, fall, react to hits and get back up.</p>
           <div class="cta">
             <a class="btn btn-primary" href="https://github.com/ariel-nathan/sinew" rel="noopener">
               <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
-              View on GitHub
+              GitHub
             </a>
             <a class="btn" href="#start">Quick start</a>
           </div>
@@ -68,243 +60,143 @@
         <div class="gate" id="gate" role="status" aria-live="polite">
           <div class="gate-card" id="gate-card" hidden>
             <p class="gate-title" id="gate-title"></p>
-            <p class="gate-text" id="gate-text"></p>
             <div class="gate-actions" id="gate-actions"></div>
           </div>
         </div>
 
         <!-- live demo controls (shown when the demo runs) -->
         <div class="hud" id="hud" hidden>
-          <div class="telemetry" aria-label="Character state">
-            <div class="tl-row"><span class="tl-k">mode</span><span class="tl-v" id="tl-mode">standing</span></div>
-            <div class="tl-row"><span class="tl-k">condition</span><span class="tl-v" id="tl-stage">healthy</span></div>
-            <div class="tl-row"><span class="tl-k">blood lost</span><span class="tl-bar"><span id="tl-blood"></span></span></div>
-            <ol class="tl-log" id="tl-log" aria-live="polite" aria-relevant="additions"></ol>
+          <div class="status-line" aria-live="polite">
+            <span id="status">standing</span>
+            <span class="blood" id="blood" hidden title="Blood lost"><span></span></span>
           </div>
-          <p class="hint" id="hint"><span class="hint-desk">Click the body to shoot it. Drag from the body to shove it. Drag the background to orbit.</span><span class="hint-touch">Tap the body to shoot it. Swipe sideways from the body to shove it.</span></p>
           <div class="dock" role="toolbar" aria-label="Demo controls">
-            <button type="button" data-act="shoot" aria-keyshortcuts="F">Shoot <kbd>F</kbd></button>
-            <button type="button" data-act="shove" aria-keyshortcuts="P">Shove <kbd>P</kbd></button>
-            <button type="button" data-act="drop1" aria-keyshortcuts="1">Drop 1&nbsp;m <kbd>1</kbd></button>
-            <button type="button" data-act="drop3" aria-keyshortcuts="3">Drop 3&nbsp;m <kbd>3</kbd></button>
-            <button type="button" data-act="walk" aria-pressed="false" aria-keyshortcuts="W">Walk <kbd>W</kbd></button>
-            <button type="button" data-act="reset" class="dock-reset" aria-keyshortcuts="R">Reset <kbd>R</kbd></button>
+            <div class="tools" role="group" aria-label="Tool">
+              <button type="button" data-tool="shoot" aria-pressed="true" aria-label="Shoot" title="Shoot: click the body">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6.5"/><path d="M12 2.5v5M12 16.5v5M2.5 12h5M16.5 12h5"/><circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/></svg>
+              </button>
+              <button type="button" data-tool="shove" aria-pressed="false" aria-label="Shove" title="Shove: click the body, or drag from it to aim">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12h10.5M9 7.5l4.5 4.5L9 16.5"/><path d="M17 4.5l3.5 15"/></svg>
+              </button>
+            </div>
+            <span class="dock-sep" aria-hidden="true"></span>
+            <button type="button" data-act="drop1" aria-label="Drop from 1 m" title="Drop from 1 m">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 20.5h18"/><path d="M8 5v11.5M4.5 13L8 16.5l3.5-3.5"/><text x="17.2" y="16.5">1</text></svg>
+            </button>
+            <button type="button" data-act="drop3" aria-label="Drop from 3 m" title="Drop from 3 m">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 20.5h18"/><path d="M8 5v11.5M4.5 13L8 16.5l3.5-3.5"/><text x="17.2" y="16.5">3</text></svg>
+            </button>
+            <button type="button" data-act="walk" aria-pressed="false" aria-label="Walk" title="Walk">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="13" cy="4.2" r="1.9"/><path d="M12.5 8.5l-1 6 3 3 .8 4M11.5 14.5l-2 3-2.5 3.5M12.5 8.5l-3.5 2-1 3M12.8 9.5l2.2 2.8 3 .9"/></svg>
+            </button>
+            <button type="button" data-act="reset" class="dock-reset" aria-label="Reset" title="Reset">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 12a7.5 7.5 0 1 0 2.4-5.5M4.5 3.5v4h4"/></svg>
+            </button>
           </div>
         </div>
-        <a class="scroll-cue" href="#features" aria-label="Scroll to what it does"><span></span></a>
       </section>
 
-      <section class="section features" id="features" aria-labelledby="features-title">
-        <div class="section-head">
-          <p class="kicker">What it does</p>
-          <h2 id="features-title">Recorded runs of the library, not hand-made animation.</h2>
-          <p class="section-sub">Each panel replays a run of the library, recorded headless at build time (seed 1, 60&nbsp;Hz fixed step) and drawn here as flat shapes from its physics bodies. The captions are the events the library raised during that run. The live 3D version is the demo above.</p>
-        </div>
-
+      <section class="section features" id="features" aria-label="What it does">
         <article class="feature" data-clips="push-20,push-50,push-100" aria-labelledby="f1">
-          <div class="feature-text">
-            <p class="num">01</p>
-            <h3 id="f1">It stands on its own</h3>
-            <p>Standing is a balance controller, not a pose. Pushed, the body shifts its weight and steps to catch itself, as many recovery steps as it needs. Past what steps can save, it hands the joints to a protective fall: arms out, chin tucked, then a resting pose on the ground.</p>
+          <header class="feature-head">
+            <h2 id="f1">Balance</h2>
             <div class="choices" role="group" aria-label="Push strength">
-              <button type="button" data-clip="push-20">Nudge <small>20&nbsp;N·s</small></button>
-              <button type="button" data-clip="push-50">Shove <small>50&nbsp;N·s</small></button>
-              <button type="button" data-clip="push-100">Too much <small>100&nbsp;N·s</small></button>
+              <button type="button" data-clip="push-20">Nudge</button>
+              <button type="button" data-clip="push-50">Shove</button>
+              <button type="button" data-clip="push-100">Too much</button>
             </div>
-          </div>
+          </header>
           <figure class="player"></figure>
         </article>
 
-        <article class="feature flip" data-clips="hit-head,hit-chest,hit-arm,hit-thigh,hit-lethal" aria-labelledby="f2">
-          <div class="feature-text">
-            <p class="num">02</p>
-            <h3 id="f2">Where you hit it matters</h3>
-            <p>Bullet, blunt, blade and blast hits become wounds on the part that was hit: a bleed rate, sometimes an opened artery, and weaker joints below the wound. Blood loss moves the body through stages (wounded, weakening, sinking, downed, unconscious, dead), and each stage changes how it stands, walks and falls.</p>
+        <article class="feature" data-clips="hit-head,hit-chest,hit-arm,hit-thigh,hit-lethal" aria-labelledby="f2">
+          <header class="feature-head">
+            <h2 id="f2">Hits</h2>
             <div class="choices" role="group" aria-label="Where the shot lands">
-              <button type="button" data-clip="hit-head">Head <small>15&nbsp;N·s</small></button>
-              <button type="button" data-clip="hit-chest">Chest <small>15&nbsp;N·s</small></button>
-              <button type="button" data-clip="hit-arm">Arm <small>15&nbsp;N·s</small></button>
-              <button type="button" data-clip="hit-thigh">Thigh <small>30&nbsp;N·s</small></button>
-              <button type="button" data-clip="hit-lethal">Chest <small>30&nbsp;N·s</small></button>
+              <button type="button" data-clip="hit-head">Head</button>
+              <button type="button" data-clip="hit-chest">Chest</button>
+              <button type="button" data-clip="hit-arm">Arm</button>
+              <button type="button" data-clip="hit-thigh">Thigh</button>
+              <button type="button" data-clip="hit-lethal">Fatal</button>
             </div>
-          </div>
+          </header>
           <figure class="player"></figure>
         </article>
 
         <article class="feature" data-clips="getup-front,getup-back,getup-side" aria-labelledby="f3">
-          <div class="feature-text">
-            <p class="num">03</p>
-            <h3 id="f3">It gets up the way it landed</h3>
-            <p>Once the body is at rest, its pose is classified (face down, face up, on a side) and a get-up clip is chosen to match, checked against the space around it, and blended in from where the limbs actually lie. A hit during the get-up hands the body back to physics. Unconscious, dying or too weak, it stays down.</p>
-            <div class="choices" role="group" aria-label="How it falls">
+          <header class="feature-head">
+            <h2 id="f3">Getting up</h2>
+            <div class="choices" role="group" aria-label="How it lies">
               <button type="button" data-clip="getup-front">Face down</button>
               <button type="button" data-clip="getup-back">Face up</button>
               <button type="button" data-clip="getup-side">On its side</button>
             </div>
-          </div>
+          </header>
           <figure class="player"></figure>
         </article>
 
-        <article class="feature flip" data-clips="drop-1,drop-2,drop-5" aria-labelledby="f4">
-          <div class="feature-text">
-            <p class="num">04</p>
-            <h3 id="f4">It braces for the landing</h3>
-            <p>In the air, the fall predicts its own landing: the arms windmill against the rotation, the body turns feet-first and the legs reach down. The landing is judged by impact speed: below about 5.5&nbsp;m/s the legs absorb it deeply and the body collapses under control; above, it crumples back onto the hips with the forearms up by the head.</p>
+        <article class="feature" data-clips="drop-1,drop-2,drop-5" aria-labelledby="f4">
+          <header class="feature-head">
+            <h2 id="f4">Falls</h2>
             <div class="choices" role="group" aria-label="Drop height">
               <button type="button" data-clip="drop-1">1&nbsp;m</button>
               <button type="button" data-clip="drop-2">2&nbsp;m</button>
               <button type="button" data-clip="drop-5">5&nbsp;m</button>
             </div>
-          </div>
+          </header>
           <figure class="player"></figure>
         </article>
 
         <article class="feature" data-clips="walk-light,walk-medium,walk-heavy" aria-labelledby="f5">
-          <div class="feature-text">
-            <p class="num">05</p>
-            <h3 id="f5">It walks until physics has to take over</h3>
-            <p>Walking plays baked clips on the physical body. Hits are graded by impulse and region: a light one is a flinch in stride, a medium one a stagger layered on the walk, a heavy one hands the body to physics, which balances or falls. The walk resumes once the body is standing again.</p>
+          <header class="feature-head">
+            <h2 id="f5">Walking</h2>
             <div class="choices" role="group" aria-label="Hit strength while walking">
-              <button type="button" data-clip="walk-light">Light <small>10&nbsp;N·s</small></button>
-              <button type="button" data-clip="walk-medium">Medium <small>16.5&nbsp;N·s</small></button>
-              <button type="button" data-clip="walk-heavy">Heavy <small>70&nbsp;N·s</small></button>
+              <button type="button" data-clip="walk-light">Light hit</button>
+              <button type="button" data-clip="walk-medium">Medium</button>
+              <button type="button" data-clip="walk-heavy">Heavy</button>
             </div>
-          </div>
+          </header>
           <figure class="player"></figure>
         </article>
       </section>
 
-      <section class="section how" id="how" aria-labelledby="how-title">
-        <div class="section-head">
-          <p class="kicker">How it works</p>
-          <h2 id="how-title">Rigid bodies, muscles, and a stack of behaviours.</h2>
-        </div>
-        <div class="how-grid">
-          <div class="how-text">
-            <p>Each character is 19 rigid bodies (21 with a four-part spine) joined by joints with human ranges, simulated by Jolt Physics compiled to WebAssembly at a fixed 60&nbsp;Hz.</p>
-            <p>Every joint is driven by a PD controller, a muscle with a tone, toward targets that behaviours write. Where walking and getting up play baked clips, the body is still the physics body: a hard enough hit hands it straight back to the simulation.</p>
-            <p>Behaviours are layers on a priority stack. A fall takes the joints from the balance, a wound weakens the joints below it, a get-up starts only once the body is at rest.</p>
-            <p>The core is engine-agnostic TypeScript. The Three.js binding fits any humanoid skinned mesh to the bodies, interpolates between fixed steps, and adds picking, shooting and colliders from meshes.</p>
-          </div>
-          <ol class="stack" aria-label="Layers, from what you see to what is simulated">
-            <li><span class="stack-k">your renderer</span><span class="stack-v">Three.js skin: any humanoid SkinnedMesh, or the built-in mannequin</span></li>
-            <li><span class="stack-k">behaviours</span><span class="stack-v">balance · protective fall · injury · get-up · walking</span></li>
-            <li><span class="stack-k">muscles</span><span class="stack-v">a PD controller per joint, tone and damping per layer</span></li>
-            <li><span class="stack-k">bodies</span><span class="stack-v">19 rigid parts and limited joints in Jolt Physics (WASM)</span></li>
-          </ol>
-        </div>
-      </section>
-
       <section class="section start" id="start" aria-labelledby="start-title">
-        <div class="section-head">
-          <p class="kicker">Quick start</p>
-          <h2 id="start-title">One character in a Three.js scene.</h2>
-          <p class="section-sub">There is no npm release yet: the package is source-only and its entry points are the TypeScript sources, so use it from a checkout with a bundler that compiles TypeScript (Vite does). The import name below assumes you map <code>sinew/three</code> to the checkout's <code>src/three/index.ts</code>; the package is still called <code>active-ragdoll</code> in its <code>package.json</code>.</p>
-        </div>
+        <h2 id="start-title">Quick start</h2>
         <div class="code-grid">
           <div class="code">
             <div class="code-bar"><span>terminal</span><button type="button" class="copy" data-copy="code-sh">Copy</button></div>
 <pre id="code-sh"><code class="lang-sh">git clone https://github.com/ariel-nathan/sinew
 cd sinew
 npm install
-npm run build:sandbox   # the playground and a small Three.js example page</code></pre>
+npm run dev   # the playground</code></pre>
           </div>
           <div class="code">
             <div class="code-bar"><span>main.ts</span><button type="button" class="copy" data-copy="code-ts">Copy</button></div>
-<pre id="code-ts"><code class="lang-ts">import * as THREE from 'three';
-import { SinewSim, SinewSkin, addGround, CharacterPicker, shoot, enableWalking } from 'sinew/three';
+<pre id="code-ts"><code class="lang-ts">import { SinewSim, SinewSkin, addGround, enableWalking } from 'sinew/three';
 
-const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.1, 100);
-camera.position.set(2.4, 1.5, 4.2); camera.lookAt(0, 0.9, 0);
-const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setSize(innerWidth, innerHeight);
-document.body.append(renderer.domElement);
-scene.add(new THREE.HemisphereLight(0xffffff, 0x303642, 2));
+const sim = await SinewSim.create({ seed: 1 });
+addGround(sim.world);
+const hero = sim.spawn({ position: [0, 0, 0] });   // standing and balancing
+SinewSkin.create(hero, undefined, { parent: scene });
+const walker = enableWalking(hero);
 
-const sim = await SinewSim.create({ seed: 1 });     // loads Jolt, owns the world and the fixed-step clock
-addGround(sim.world);                               // a flat collider at y = 0 (draw your own floor)
-const hero = sim.spawn({ position: [0, 0, 0] });    // standing, balancing, injury model on
-SinewSkin.create(hero, undefined, { parent: scene }); // the mannequin; pass a loaded model to use yours
-const walker = enableWalking(hero);                 // opt-in: animated walking, physics takes over on a hit
+hero.hit({ part: 'thigh_l', direction: [0, 0, -1], impulse: 30, kind: 'bullet' });
 hero.on('fallSettled', () =&gt; console.log('down'));
 
-const picker = new CharacterPicker(sim);
-renderer.domElement.addEventListener('pointerdown', (e) =&gt; {
-  const hit = picker.pickPointer(camera, renderer.domElement, e.clientX, e.clientY);
-  if (hit) shoot(hit, { kind: 'bullet' });          // a wound, a bleed and a reaction
-});
-addEventListener('keydown', (e) =&gt; { if (e.key === 'w') walker.walk(1.3); if (e.key === 's') walker.stop(); });
-
-let last = performance.now();
-renderer.setAnimationLoop((now) =&gt; {
-  hero.update(Math.min((now - last) / 1000, 0.1)); // fixed steps + render interpolation
-  last = now;
+renderer.setAnimationLoop(() =&gt; {
+  hero.update(clock.getDelta());
   renderer.render(scene, camera);
 });</code></pre>
           </div>
         </div>
-      </section>
-
-      <section class="section status" id="status" aria-labelledby="status-title">
-        <div class="section-head">
-          <p class="kicker">Status</p>
-          <h2 id="status-title">What works today, and what doesn't yet.</h2>
-          <p class="section-sub">sinew is in development. This list follows the repository's README and feature notes.</p>
-        </div>
-        <div class="status-grid">
-          <div class="status-col">
-            <h3>Works</h3>
-            <ul class="ticks">
-              <li>Active ragdoll with 19 parts (or 21 with a four-segment spine), joint limits and PD muscles; deterministic for a given seed and inputs.</li>
-              <li>Standing balance with recovery steps and staggers.</li>
-              <li>Protective falls that settle into a resting pose, with an airborne stage for drops: flail, orient feet-first, brace, land by impact speed.</li>
-              <li>Hits and wounds: bullet, blunt, blade and blast; bleeding, arteries, bandaging, loss of consciousness, collapse and death, with typed events.</li>
-              <li>Animated get-up chosen by how the body lies, checked for space and blended from the actual pose.</li>
-              <li>Animated walking from baked CC0 clips; graded reactions while walking (flinch, stagger, hand-over to physics), wound limp and bleed-out on the move.</li>
-              <li>Three.js binding: fixed-step driver with render interpolation, retargeting for any humanoid SkinnedMesh, a debug view, picking and shooting, colliders from meshes.</li>
-              <li>Tests for all of the above (vitest), plus headless judges that score each feature over many seeds.</li>
-            </ul>
-          </div>
-          <div class="status-col limits">
-            <h3>Limits</h3>
-            <ul class="crosses">
-              <li>No npm release and no licence file yet. Use it from a checkout.</li>
-              <li>Hands (grab, hang, wall brace, ledge catch) exist in the core but are off by default and not in the Three.js binding or this demo yet. The API reference still lists free-fall and reactions while moving as in development.</li>
-              <li>Walking is verified on flat ground, slopes up to 10° and stairs. Above about 1.5&nbsp;m/s a hand-over to the balance usually ends in a fall.</li>
-              <li>Get-up is verified on flat ground and gentle slopes only.</li>
-              <li>About 0.5&nbsp;ms per character per 60&nbsp;Hz step on a desktop CPU (the repository's own measurement). No level-of-detail or sleeping for distant characters yet.</li>
-              <li>The skin is a baked copy of your model on rigid bones: no morph targets, sockets or finger bones.</li>
-              <li>Not tested: Safari, Firefox, mobile devices, other physics backends, three versions other than 0.187.</li>
-            </ul>
-          </div>
-        </div>
-      </section>
-
-      <section class="section docs" id="docs" aria-labelledby="docs-title">
-        <div class="section-head">
-          <p class="kicker">Docs</p>
-          <h2 id="docs-title">Read the notes behind each feature.</h2>
-          <p class="section-sub">Every feature has a note in the repository: the design, the measurements, and what failed along the way.</p>
-        </div>
-        <ul class="doc-links">
-          <li><a href="https://github.com/ariel-nathan/sinew#readme" rel="noopener"><span class="dl-name">README</span><span class="dl-desc">Install, quick start, what works, honest limits</span></a></li>
-          <li><a href="https://github.com/ariel-nathan/sinew/blob/main/docs/API.md" rel="noopener"><span class="dl-name">API</span><span class="dl-desc">The core and the Three.js binding, member by member</span></a></li>
-          <li><a href="https://github.com/ariel-nathan/sinew/blob/main/docs/INTEGRATION.md" rel="noopener"><span class="dl-name">Integration</span><span class="dl-desc">Your own model, units and axes, costs</span></a></li>
-          <li><a href="https://github.com/ariel-nathan/sinew/blob/main/docs/GETUP-NOTES.md" rel="noopener"><span class="dl-name">Get-up</span><span class="dl-desc">Classify, select, sweep, blend, hand over</span></a></li>
-          <li><a href="https://github.com/ariel-nathan/sinew/blob/main/docs/FREEFALL-NOTES.md" rel="noopener"><span class="dl-name">Free fall</span><span class="dl-desc">Flight, orientation, bracing, landing classes</span></a></li>
-          <li><a href="https://github.com/ariel-nathan/sinew/blob/main/docs/MOVING-REACTIONS-NOTES.md" rel="noopener"><span class="dl-name">Reactions while moving</span><span class="dl-desc">Graded hits, stagger, limp, bleed-out on the move</span></a></li>
-          <li><a href="https://github.com/ariel-nathan/sinew/blob/main/docs/ANIMATED-LOCOMOTION-NOTES.md" rel="noopener"><span class="dl-name">Animated walking</span><span class="dl-desc">Clips on a physical body, and the hand-over</span></a></li>
-          <li><a href="https://github.com/ariel-nathan/sinew/blob/main/docs/HANDS-NOTES.md" rel="noopener"><span class="dl-name">Hands</span><span class="dl-desc">Finger poses, grip budget, grab, brace, ledge catch</span></a></li>
-        </ul>
+        <p class="more"><a href="https://github.com/ariel-nathan/sinew#readme" rel="noopener">README</a><a href="https://github.com/ariel-nathan/sinew/blob/main/docs/API.md" rel="noopener">API</a><a href="https://github.com/ariel-nathan/sinew/blob/main/docs/INTEGRATION.md" rel="noopener">Integration guide</a></p>
       </section>
     </main>
 
     <footer class="footer">
       <div class="footer-inner">
         <a class="brand" href="#top" aria-label="sinew, back to top"><!--WORDMARK:wm--></a>
-        <p class="footer-line">Active ragdolls for the browser. In development; source on <a href="https://github.com/ariel-nathan/sinew" rel="noopener">GitHub</a>.</p>
-        <p class="footer-small">Physics by Jolt Physics (MIT), rendering by three.js, walking clips from the Quaternius Universal Animation Library (CC0). This page loads nothing from other sites and sets no cookies; there are no analytics.</p>
+        <p class="footer-small">In development. Source on <a href="https://github.com/ariel-nathan/sinew" rel="noopener">GitHub</a>. Physics by Jolt Physics.</p>
       </div>
     </footer>
   </body>

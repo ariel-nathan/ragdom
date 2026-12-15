@@ -1,7 +1,7 @@
 /**
  * The live demo in the hero (lazy chunk: three.js, the library, Jolt). One character with the binding's standard setup
  * (balance, injury, protective falls, walking and get-up, as in sandbox/examples/three-basic.ts), drawn with the
- * built-in ivory mannequin. Click to shoot, drag to shove, drop it from height, make it walk; reset.
+ * built-in ivory mannequin. Two tools on the body (shoot, shove), and buttons to drop it, make it walk and reset.
  *
  * Runs only while the hero is on screen and the tab is visible; the render quality (pixel ratio, shadows) follows the
  * measured frame time.
@@ -13,6 +13,7 @@ import {
 import type { SinewCharacter } from '../../../src/three/index';
 import { partPointToWorld } from '../../../src/behaviours/bodyFrame';
 import { POSE_STRIDE } from '../../../src/core/types';
+import { RED, createLook, setupRenderer } from './look';
 
 export interface HeroHost {
   readonly stage: HTMLElement;
@@ -23,9 +24,7 @@ export interface HeroHost {
   onLost(why: string): void;
 }
 
-const INK = 0x0c0b0a;
-const RED = 0xe5484d;
-const SHOVE = 70;          // N·s: a firm shove, recovered with steps
+const SHOVE = 45;          // N·s: a click with the shove tool; a stagger the body recovers from (drag for more)
 const WALK_SPEED = 1.3;    // m/s
 const WALK_RADIUS = 2.4;   // the walk circles the origin at about this radius
 
@@ -39,88 +38,17 @@ function partLabel(name: string): string {
   return side + (PART_WORDS[base] ?? base);
 }
 
-/** A faint 1 m grid on the floor, drawn into a canvas (no image files). */
-function gridTexture(): THREE.CanvasTexture {
-  const size = 256;
-  const c = document.createElement('canvas');
-  c.width = c.height = size;
-  const g = c.getContext('2d')!;
-  g.fillStyle = '#16130f';
-  g.fillRect(0, 0, size, size);
-  g.strokeStyle = 'rgba(238,220,192,0.10)';
-  g.lineWidth = 2;
-  g.strokeRect(0, 0, size, size);
-  g.strokeStyle = 'rgba(238,220,192,0.04)';
-  g.lineWidth = 1;
-  g.beginPath(); g.moveTo(size / 2, 0); g.lineTo(size / 2, size); g.moveTo(0, size / 2); g.lineTo(size, size / 2); g.stroke();
-  const t = new THREE.CanvasTexture(c);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.colorSpace = THREE.SRGBColorSpace;
-  return t;
-}
-
-/** A soft radial pool of light under the character (additive), also canvas-drawn. */
-function poolTexture(): THREE.CanvasTexture {
-  const size = 256;
-  const c = document.createElement('canvas');
-  c.width = c.height = size;
-  const g = c.getContext('2d')!;
-  const grad = g.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
-  grad.addColorStop(0, 'rgba(255,226,190,0.22)');
-  grad.addColorStop(0.45, 'rgba(255,226,190,0.08)');
-  grad.addColorStop(1, 'rgba(255,226,190,0)');
-  g.fillStyle = grad;
-  g.fillRect(0, 0, size, size);
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  return t;
-}
-
 export async function startHero(host: HeroHost): Promise<void> {
   const canvas = document.createElement('canvas');
-  canvas.setAttribute('aria-label', 'Live simulation of a physically simulated mannequin. Use the buttons below or the keyboard shortcuts to interact.');
+  canvas.setAttribute('aria-label', 'Live simulation of a physically simulated mannequin. Use the buttons below to interact.');
   canvas.setAttribute('role', 'img');
   host.live.append(canvas);
 
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-  renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.05;
-  renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFShadowMap;
-
-  const scene = new THREE.Scene();
-  scene.background = new THREE.Color(INK);
-  const fog = new THREE.FogExp2(INK, 0.085);
-  scene.fog = fog;
+  setupRenderer(renderer);
+  const look = createLook(renderer);
+  const { scene, fog, key, floor } = look;
   const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 80);
-
-  // lights: warm key with the shadow, cool rim from behind, low sky/ground fill
-  scene.add(new THREE.HemisphereLight(0xc9d6ff, 0x1c1510, 0.55));
-  const key = new THREE.DirectionalLight(0xffe0bd, 2.9);
-  key.castShadow = true;
-  key.shadow.mapSize.set(2048, 2048);
-  key.shadow.camera.left = -2.6; key.shadow.camera.right = 2.6; key.shadow.camera.top = 2.6; key.shadow.camera.bottom = -2.6;
-  key.shadow.camera.near = 0.5; key.shadow.camera.far = 16;
-  key.shadow.bias = -0.0004; key.shadow.normalBias = 0.025;
-  key.shadow.radius = 3;
-  scene.add(key, key.target);
-  const rim = new THREE.DirectionalLight(0x9fb8ff, 1.6);
-  scene.add(rim, rim.target);
-  const fill = new THREE.DirectionalLight(0xffc89a, 0.35);
-  scene.add(fill, fill.target);
-
-  const floorTex = gridTexture();
-  floorTex.repeat.set(60, 60);
-  floorTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.94, metalness: 0 }));
-  floor.rotation.x = -Math.PI / 2;
-  floor.receiveShadow = true;
-  scene.add(floor);
-  const pool = new THREE.Mesh(new THREE.PlaneGeometry(7, 7), new THREE.MeshBasicMaterial({ map: poolTexture(), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
-  pool.rotation.x = -Math.PI / 2;
-  pool.position.y = 0.002;
-  scene.add(pool);
 
   // ---- sinew ----
   const sim = await SinewSim.create({ seed: (Date.now() % 100000) + 1 });
@@ -176,46 +104,32 @@ export async function startHero(host: HeroHost): Promise<void> {
   // ---- HUD ----
   const hud = host.hud;
   const $ = (id: string): HTMLElement => document.getElementById(id)!;
-  const tlMode = $('tl-mode'), tlStage = $('tl-stage'), tlBlood = $('tl-blood'), tlLog = $('tl-log'), hint = $('hint');
+  const status = $('status'), blood = $('blood');
   const walkBtn = hud.querySelector<HTMLButtonElement>('[data-act="walk"]')!;
-  const log = (text: string, kind = ''): void => {
-    const li = document.createElement('li');
-    li.dataset.kind = kind;
-    const t = document.createElement('time');
-    t.textContent = sim.time.toFixed(1).padStart(5, ' ');
-    li.append(t, text);
-    tlLog.prepend(li);
-    while (tlLog.children.length > 4) tlLog.lastChild!.remove();
-  };
-  hero.on('hit', (e) => log(`${e.kind} hit: ${partLabel(e.part)}`, 'hit'));
+  const log = (text: string, kind = ''): void => { status.textContent = text; status.dataset.kind = kind; };
+  hero.on('hit', (e) => { if (e.kind === 'bullet') log(`shot: ${partLabel(e.part)}`, 'hit'); });
   hero.on('balanceLost', () => log('balance lost'));
   hero.on('balanceRecovered', () => log('balance recovered'));
-  hero.on('fallStart', () => { if (getUpPlaying) return; log('protective fall'); });
-  hero.on('fallSettled', () => log('at rest'));
-  hero.on('stage', (e) => { if (e.to !== 'healthy') log(`condition: ${e.to}`); });
-  hero.on('death', () => log('dead: press Reset', 'hit'));
-  hero.on('walkTakeover', (e) => log(`physics takes over (${e.reason})`));
-  hero.on('walkResumed', (e) => { if (e.time > 1) log('animation resumes'); });
+  hero.on('fallStart', () => { if (getUpPlaying) return; log('falling'); });
+  hero.on('fallSettled', () => log('down'));
+  hero.on('stage', (e) => { if (e.to !== 'healthy') log(e.to, 'hit'); });
+  hero.on('death', () => log('dead', 'hit'));
+  hero.on('walkTakeover', () => log('physics takes over'));
+  hero.on('walkResumed', (e) => { if (e.time > 1) log(walking ? 'walking' : 'standing'); });
   let getUpPlaying = false;
   let refused = '';
   hero.on('getUp', (e) => {
-    if (e.phase === 'getUpStart') { getUpPlaying = true; refused = ''; log(`getting up (lying ${String(e.detail.pose).replace(/_(l|r)$/, '')})`); }
+    if (e.phase === 'getUpStart') { getUpPlaying = true; refused = ''; log('getting up'); }
     else if (e.phase === 'getUpHandover' || e.phase === 'getUpInterrupted' || e.phase === 'getUpFailed') { getUpPlaying = false; if (e.phase === 'getUpHandover') log('standing'); }
-    else if (e.phase === 'getUpRefused' && refused !== String(e.detail.reason)) { refused = String(e.detail.reason); log(`stays down (${refused})`); }
+    else if (e.phase === 'getUpRefused' && refused !== String(e.detail.reason)) { refused = String(e.detail.reason); log('stays down'); }
   });
-  const MODE_WORDS: Record<string, string> = { off: 'physics', animated: 'animation', blending: 'blending', physical: 'physics', fallen: 'fallen' };
-  let lastHud = '';
+  let lastBlood = -1;
   const updateHud = (): void => {
-    const mode = MODE_WORDS[walker.mode] ?? walker.mode;
-    const stageName = hero.stage;
-    const blood = Math.round(hero.bloodShare * 100);
-    const key = mode + stageName + blood;
-    if (key === lastHud) return;
-    lastHud = key;
-    tlMode.textContent = walking && walker.mode === 'animated' ? 'walking (animation)' : mode;
-    tlStage.textContent = stageName;
-    tlStage.dataset.tone = stageName === 'healthy' ? '' : stageName === 'wounded' || stageName === 'weakening' ? 'warn' : 'bad';
-    tlBlood.style.width = `${blood}%`;
+    const b = Math.round(hero.bloodShare * 100);
+    if (b === lastBlood) return;
+    lastBlood = b;
+    blood.hidden = b <= 0;
+    (blood.firstElementChild as HTMLElement).style.width = `${b}%`;
   };
 
   // ---- camera ----
@@ -242,10 +156,7 @@ export async function startHero(host: HeroHost): Promise<void> {
       target.z + Math.cos(azimuth) * Math.cos(elevation) * dist,
     );
     camera.lookAt(target);
-    key.position.set(target.x + 2.6, 6, target.z + 3.4); key.target.position.copy(target).setY(0);
-    rim.position.set(target.x - 3.5, 3.2, target.z - 4.2); rim.target.position.copy(target);
-    fill.position.set(target.x - 3, 1, target.z + 2); fill.target.position.copy(target);
-    pool.position.x = target.x; pool.position.z = target.z;
+    look.aim(target);
   };
 
   // ---- quality ----
@@ -292,7 +203,7 @@ export async function startHero(host: HeroHost): Promise<void> {
   const setWalking = (on: boolean): void => {
     walking = on;
     walkBtn.setAttribute('aria-pressed', String(on));
-    if (on) { steer(); log(`walk, ${WALK_SPEED} m/s`); } else { walker.stop(); log('stop'); }
+    if (on) { steer(); log('walking'); } else { walker.stop(); log('standing'); }
   };
   const steer = (): void => {
     hero.partPosition(pel, tmp3);
@@ -302,69 +213,46 @@ export async function startHero(host: HeroHost): Promise<void> {
     const heading = ang + Math.PI / 2 + THREE.MathUtils.clamp((r - WALK_RADIUS) * 0.9, -0.8, 0.8);
     walker.walk(WALK_SPEED, r > 0.05 ? heading : walker.walkHeading);
   };
-  const camRight = new THREE.Vector3();
-  const shove = (): void => {
-    // away from the viewer and a little to the side, at the chest
-    camRight.setFromMatrixColumn(camera.matrixWorld, 0);
-    const away = new THREE.Vector3().subVectors(target, camera.position).setY(0).normalize().addScaledVector(camRight, (Math.random() - 0.5) * 0.8).normalize();
-    hero.push('spine_upper', [away.x * SHOVE, 4, away.z * SHOVE]);
-    hero.partPosition(hero.partIndex('spine_upper'), tmp3);
-    flash(tmp3, 0xeedcc0);
-    log(`shove, ${SHOVE} N·s`);
-  };
-  const SHOOT_PARTS = ['head', 'spine_upper', 'spine_lower', 'pelvis', 'thigh_l', 'thigh_r', 'upperarm_l', 'upperarm_r', 'shin_l', 'forearm_r'];
-  const shootRandom = (): void => {
-    const name = SHOOT_PARTS[Math.floor(Math.random() * SHOOT_PARTS.length)]!;
-    hero.partPosition(hero.partIndex(name), tmp3);
-    const dir = [tmp3[0]! - camera.position.x, tmp3[1]! - camera.position.y, tmp3[2]! - camera.position.z];
-    const hit = picker.pickRay([camera.position.x, camera.position.y, camera.position.z], dir);
-    if (hit) { shoot(hit, { kind: 'bullet' }); flash(hit.point); }
-    else log('missed');
-  };
   const drop = (h: number): void => {
     hero.partPosition(pel, tmp3);
     if (walking) setWalking(false);
     clearFlashes();
     hero.reset([tmp3[0]!, h, tmp3[2]!], walker.walkHeading);
-    log(`released ${h} m up`);
+    log(`dropped from ${h} m`);
   };
   const reset = (): void => {
     if (walking) setWalking(false);
     clearFlashes();
     hero.reset([0, 0, 0], 0);
     target.set(0, 0.95, 0);
-    tlLog.replaceChildren();
-    log('reset');
+    log('standing');
   };
   const clearFlashes = (): void => { for (const f of flashes) { scene.remove(f.mesh); (f.mesh.material as THREE.Material).dispose(); } flashes.length = 0; };
 
-  const acts: Record<string, () => void> = {
-    shoot: shootRandom, shove, drop1: () => drop(1), drop3: () => drop(3), walk: () => setWalking(!walking), reset,
-  };
-  for (const b of hud.querySelectorAll<HTMLButtonElement>('[data-act]')) {
-    b.addEventListener('click', () => { acts[b.dataset.act!]?.(); dimHint(); });
-  }
-  const keys: Record<string, string> = { f: 'shoot', p: 'shove', '1': 'drop1', '3': 'drop3', w: 'walk', r: 'reset' };
-  addEventListener('keydown', (e) => {
-    if (e.ctrlKey || e.metaKey || e.altKey || !onScreen) return;
-    const el = document.activeElement;
-    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return;
-    const act = keys[e.key.toLowerCase()];
-    if (!act) return;
-    acts[act]!();
-    const btn = hud.querySelector<HTMLButtonElement>(`[data-act="${act}"]`);
-    if (btn) { btn.classList.add('flash'); setTimeout(() => btn.classList.remove('flash'), 180); }
-    dimHint();
-  });
-  let hintDimmed = false;
-  const dimHint = (): void => { if (!hintDimmed) { hintDimmed = true; setTimeout(() => hint.classList.add('dim'), 6000); } };
+  const acts: Record<string, () => void> = { drop1: () => drop(1), drop3: () => drop(3), walk: () => setWalking(!walking), reset };
+  for (const b of hud.querySelectorAll<HTMLButtonElement>('[data-act]')) b.addEventListener('click', () => acts[b.dataset.act!]?.());
 
-  // pointer: press on the body = shoot (click) or shove (drag); press elsewhere = orbit (mouse/pen)
+  // the tool the pointer uses on the body
+  let tool: 'shoot' | 'shove' = 'shoot';
+  const toolBtns = [...hud.querySelectorAll<HTMLButtonElement>('[data-tool]')];
+  const setTool = (t: 'shoot' | 'shove'): void => {
+    tool = t;
+    canvas.dataset.tool = t;
+    for (const b of toolBtns) b.setAttribute('aria-pressed', String(b.dataset.tool === t));
+  };
+  for (const b of toolBtns) b.addEventListener('click', () => setTool(b.dataset.tool === 'shove' ? 'shove' : 'shoot'));
+  setTool('shoot');
+
+  // pointer: press on the body = the tool (shoot; shove: a click pushes away from the viewer, a drag aims); press elsewhere = orbit (mouse/pen)
   let orbit: { id: number; x: number; az: number } | undefined;
+  const away = new THREE.Vector3();
   canvas.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
     const hit = picker.pickPointer(camera, canvas, e.clientX, e.clientY);
-    if (hit) {
+    if (hit && tool === 'shoot') {
+      shoot(hit, { kind: 'bullet' });
+      flash(hit.point);
+    } else if (hit) {
       aim.begin(hit, e.clientX, e.clientY);
       canvas.setPointerCapture(e.pointerId);
     } else if (e.pointerType !== 'touch') {
@@ -391,16 +279,13 @@ export async function startHero(host: HeroHost): Promise<void> {
       const a = aim.end()!;
       arrow.visible = false;
       if (!cancelled) {
-        if (a.dragged) {
-          const j = dragImpulse(a.strength);
-          push(a.hit, j, a.direction);
-          flash(a.hit.point, 0xeedcc0);
-          log(`shove, ${j} N·s at the ${partLabel(a.hit.partName)}`);
-        } else {
-          shoot(a.hit, { kind: 'bullet' });
-          flash(a.hit.point);
+        if (a.dragged) push(a.hit, dragImpulse(a.strength), a.direction);
+        else {
+          away.subVectors(target, camera.position).setY(0).normalize();
+          push(a.hit, SHOVE, [away.x, 0.06, away.z]);
         }
-        dimHint();
+        flash(a.hit.point, 0xeedcc0);
+        log(`shoved: ${partLabel(a.hit.partName)}`);
       }
     }
     if (orbit && orbit.id === e.pointerId) { orbit = undefined; canvas.classList.remove('grab'); }
@@ -461,7 +346,7 @@ export async function startHero(host: HeroHost): Promise<void> {
   updateHud();
   renderer.render(scene, camera);
   hud.hidden = false;
-  log('ready: 60 Hz fixed step');
+  log('standing');
   host.onReady();
   setRunning();
 }

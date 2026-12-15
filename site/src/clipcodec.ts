@@ -1,6 +1,7 @@
 /**
- * Recorded clips: the real simulation, captured at build time (site/scripts/record.ts) and replayed in 2D by the
- * landing page. A clip is `frames` frames of `channels` numbers (part segment end points and wound points, metres),
+ * Recorded clips: the real simulation, captured at build time (site/scripts/record.ts) and replayed by the
+ * landing page. A clip is `frames` frames of `channels` numbers (per part its position in metres and its quaternion,
+ * 7 numbers, then 3 per wound point),
  * quantised to QUANTUM, delta-coded frame to frame and written as zigzag varints. Shared by the recorder (encode) and
  * the page (decode); no dependencies.
  */
@@ -22,7 +23,7 @@ export interface ClipMeta {
   readonly bytes: number;
   readonly fps: number;
   readonly frames: number;
-  /** Number of wound markers (each 3 channels after the part segments). */
+  /** Number of wound markers (each 3 channels after the parts). */
   readonly markers: number;
   /** Frame at which each marker appears. */
   readonly markerFrames: readonly number[];
@@ -36,8 +37,8 @@ export interface ClipMeta {
 }
 
 export interface ClipManifest {
-  /** Per rig part: name and drawing radius (m). Each part is a segment: 6 channels (a, b). */
-  readonly parts: readonly { readonly name: string; readonly r: number }[];
+  /** Per rig part: name, and for the 2D drawing a segment in the part's frame (end points a, b) with its radius (m). */
+  readonly parts: readonly { readonly name: string; readonly r: number; readonly a: readonly number[]; readonly b: readonly number[] }[];
   readonly clips: Record<string, ClipMeta>;
 }
 
