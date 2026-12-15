@@ -81,6 +81,83 @@ export const KIND_SPECS: Readonly<Record<HitKind, KindSpec>> = Object.freeze({
   blast: { refImpulse: 120, bleed: 0.8, stun: 1.5, penetrating: true, reaction: 1.4 },
 });
 
+// ---- per-instance tables (InjuryModel / InjuryDirector `zones`, `kinds`) ----
+
+/** Zone fields a host may override per model / director (`limb` and `reach` are structural: not overridable). */
+export type ZoneTunable = Omit<ZoneSpec, 'limb' | 'reach'>;
+/** Per-zone overrides: only the fields given change, everything else keeps ZONE_SPECS. */
+export type ZoneOverrides = { readonly [Z in Zone]?: Partial<ZoneTunable> };
+/** Per-kind overrides: only the fields given change, everything else keeps KIND_SPECS. */
+export type KindOverrides = { readonly [K in HitKind]?: Partial<KindSpec> };
+/** The tables of one model / director: ZONE_SPECS and KIND_SPECS deep-merged with these (the frozen defaults are never
+ *  modified). */
+export interface InjuryTables {
+  readonly zones?: ZoneOverrides;
+  readonly kinds?: KindOverrides;
+}
+
+/** Fields that may be Infinity (never / no clotting); the others must be finite. All must be ≥ 0. */
+const ZONE_INF = new Set(['clotTau', 'lethal', 'knockout']);
+const ZONE_NUM = ['bleed', 'clotTau', 'pain', 'stun', 'lethal', 'knockout', 'impair'] as const;
+const KIND_NUM = ['refImpulse', 'bleed', 'stun', 'reaction'] as const;
+
+/** ZONE_SPECS deep-merged with `over` (validated, frozen). No overrides: ZONE_SPECS itself (the same object). */
+export function resolveZoneTable(over?: ZoneOverrides): Readonly<Record<Zone, ZoneSpec>> {
+  if (!over || Object.keys(over).length === 0) return ZONE_SPECS;
+  const out = {} as Record<Zone, ZoneSpec>;
+  for (const z of Object.keys(over)) if (!ZONES.includes(z as Zone)) throw new Error(`injury tables: unknown zone '${z}'`);
+  for (const z of ZONES) {
+    const o = over[z] as Record<string, unknown> | undefined;
+    if (!o) { out[z] = ZONE_SPECS[z]; continue; }
+    for (const [k, v] of Object.entries(o)) {
+      if (k === 'limb' || k === 'reach') throw new Error(`injury tables: zone '${z}' field '${k}' is structural and cannot be overridden`);
+      if (!(ZONE_NUM as readonly string[]).includes(k)) throw new Error(`injury tables: unknown zone field '${k}' (zone '${z}')`);
+      if (typeof v !== 'number' || Number.isNaN(v) || v < 0 || (!Number.isFinite(v) && !ZONE_INF.has(k))) throw new Error(`injury tables: zone '${z}' ${k} must be a number ≥ 0${ZONE_INF.has(k) ? ' (Infinity allowed)' : ''}, got ${String(v)}`);
+    }
+    out[z] = Object.freeze({ ...ZONE_SPECS[z], ...(o as Partial<ZoneTunable>) });
+  }
+  return Object.freeze(out);
+}
+
+/** KIND_SPECS deep-merged with `over` (validated, frozen). No overrides: KIND_SPECS itself. */
+export function resolveKindTable(over?: KindOverrides): Readonly<Record<HitKind, KindSpec>> {
+  if (!over || Object.keys(over).length === 0) return KIND_SPECS;
+  const out = {} as Record<HitKind, KindSpec>;
+  for (const k of Object.keys(over)) if (!HIT_KINDS.includes(k as HitKind)) throw new Error(`injury tables: unknown kind '${k}'`);
+  for (const kind of HIT_KINDS) {
+    const o = over[kind] as Record<string, unknown> | undefined;
+    if (!o) { out[kind] = KIND_SPECS[kind]; continue; }
+    for (const [k, v] of Object.entries(o)) {
+      if (k === 'penetrating') { if (typeof v !== 'boolean') throw new Error(`injury tables: kind '${kind}' penetrating must be a boolean`); continue; }
+      if (!(KIND_NUM as readonly string[]).includes(k)) throw new Error(`injury tables: unknown kind field '${k}' (kind '${kind}')`);
+      if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || (k === 'refImpulse' && v <= 0)) throw new Error(`injury tables: kind '${kind}' ${k} must be a finite number ${k === 'refImpulse' ? '> 0' : '≥ 0'}, got ${String(v)}`);
+    }
+    out[kind] = Object.freeze({ ...KIND_SPECS[kind], ...(o as Partial<KindSpec>) });
+  }
+  return Object.freeze(out);
+}
+
+/** JSON-safe copy of table overrides (Infinity → null) and back. */
+export type EncodedTables = { zones?: Record<string, Record<string, number | null>>; kinds?: Record<string, Record<string, number | boolean>> };
+export function encodeTables(t: InjuryTables): EncodedTables {
+  const out: EncodedTables = {};
+  if (t.zones && Object.keys(t.zones).length) {
+    out.zones = {};
+    for (const [z, o] of Object.entries(t.zones)) { const e: Record<string, number | null> = {}; for (const [k, v] of Object.entries(o as object)) e[k] = Number.isFinite(v) ? (v as number) : null; out.zones[z] = e; }
+  }
+  if (t.kinds && Object.keys(t.kinds).length) {
+    out.kinds = {};
+    for (const [k, o] of Object.entries(t.kinds)) out.kinds[k] = { ...(o as Record<string, number | boolean>) };
+  }
+  return out;
+}
+export function decodeTables(e: EncodedTables | undefined): InjuryTables {
+  if (!e) return {};
+  const zones: Record<string, Record<string, number>> = {};
+  for (const [z, o] of Object.entries(e.zones ?? {})) { const d: Record<string, number> = {}; for (const [k, v] of Object.entries(o)) d[k] = v === null ? Infinity : v; zones[z] = d; }
+  return { ...(e.zones ? { zones: zones as ZoneOverrides } : {}), ...(e.kinds ? { kinds: e.kinds as KindOverrides } : {}) };
+}
+
 /**
  * Zone of a hit on `partName` at `local` (point in the part's rest axes, from its centre of mass: X left, Y up,
  * Z forward) and its side (+1 left, -1 right, 0 midline).

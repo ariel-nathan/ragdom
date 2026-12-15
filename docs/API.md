@@ -67,6 +67,15 @@ consciousness, collapse, falls; guide: `src/behaviours/library/injury/INJURY.md`
 `createClipGait` (baked clips, `docs/CLIPS-NOTES.md`). Use the binding's wrappers unless you need to compose layers
 yourself. All of these are exported from `src/index.ts`.
 
+Injury host API (`InjuryDirector`, all opt-in; details and measurements in INJURY.md): the severity scale (severity =
+`damage`, else impulse / kind refImpulse: an 18 N·s bullet is 0.6), `kill({ woundId?, reaction?, delay? })`,
+`scheduleDeath(seconds)`, `stabilise()`, `deathIn`; `applyHit` fields `weapon`, `mortal`, `knockout`, `knockoutDelay`,
+`stagger`; `createWeaponProfile({ kind, refImpulse?, severity?, lethalZones?, mortalZones?, knockout?, knockoutDelay?,
+arterial?, stagger? })`; per-director `zones` / `kinds` tables (deep-merged over the frozen `ZONE_SPECS` /
+`KIND_SPECS`); `describeHit(part, localPoint, options)` (dry run: zone, severity, kill / knockout / mortal, bleed);
+`serialize()` / `InjuryDirector.restore(character, state, options?)` (versioned JSON-safe state; the physiology continues
+exactly, the body does not); `staggerImpulse(character, { direction, strength? })` with the measured `PUSH_BUDGET`.
+
 ### Skeleton retargeting (engine-free)
 
 `SkeletonFit`, `autoDrives`, `normalizeBoneName`, `buildMannequin` (`src/skeleton/`). Given a bind skeleton
@@ -148,7 +157,7 @@ not step the sim from a listener. Payloads are created when something happens, n
 | `bleedStart` / `bleedStop` | `woundId`, `part`, `rate` / `reason` |
 | `stage` | `from`, `to`, `bloodLoss` |
 | `unconscious` / `conscious` | `cause` ('knockout' or 'bloodLoss') / |
-| `death` | `cause` ('instant' or 'bloodLoss'), `woundId` |
+| `death` | `cause` ('instant', 'bloodLoss', 'host' (a host kill) or 'mortal' (a mortal wound / scheduled death)), `woundId` |
 | `walkTakeover` | `reason`, `part` |
 | `walkResumed` | |
 

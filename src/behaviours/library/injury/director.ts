@@ -20,7 +20,7 @@ import type { Vec3 } from '../../../core/types.js';
 import type { Character } from '../../../world/types.js';
 import type { LayerHandle } from '../../types.js';
 import { PRIORITY } from '../../types.js';
-import { partPointToWorld, worldDirToPartRest, worldToPartRest } from '../../bodyFrame.js';
+import { partPointToWorld, partRestDirToWorld, worldDirToPartRest, worldToPartRest } from '../../bodyFrame.js';
 import { projectLegacy, projectToSurface } from '../../bodySurface.js';
 import { legacyBodiesOf } from '../../../rig/variants.js';
 import { rigCache } from '../../rigCache.js';
@@ -29,8 +29,10 @@ import { limp } from '../limp.js';
 import { bodyBalanceB, SINK_RATE } from '../balance2/index.js';
 import { startDescent, startFall } from '../falls/index.js';
 import { createHitReactionDef, createInjuryConditionDef, InjuryBodyState, S_ARM_IN_L, S_CONSC, S_GUARD_F, S_GUARD_L, S_NECK, S_STRENGTH, S_STUN, S_TRUNK, S_BUCKLE_L, S_LEG_LOOSE, S_LIFT_L, S_LIFT_R, S_LIFT_LOOSE } from './layers.js';
-import { InjuryModel, STAGE_DEAD, STAGE_SINKING, STAGE_UNCONSCIOUS, type BleedClass, type InjuryConfig, type InjuryEvent, type InjuryStage, type Wound } from './model.js';
-import { JOINT_SLOT_RIG, KIND_SPECS, LIMB_ARM_L, LIMB_ARM_R, zoneOf, ZONE_SPECS, type DamageType, type HitKind, type Zone } from './zones.js';
+import { InjuryModel, STAGE_DEAD, STAGE_SINKING, STAGE_UNCONSCIOUS, type BleedClass, type HitAssessment, type InjuryConfig, type InjuryEvent, type InjurySnapshot, type InjuryStage, type ResolvedHit, type Wound } from './model.js';
+import { JOINT_SLOT_RIG, KIND_SPECS, LIMB_ARM_L, LIMB_ARM_R, zoneOf, type DamageType, type HitKind, type KindOverrides, type Zone, type ZoneOverrides, type ZoneSpec, type KindSpec } from './zones.js';
+import { weaponArterial, weaponLethal, weaponMortal, weaponSeverity, type WeaponSpec } from './weapons.js';
+import { staggerImpulse, type StaggerOptions, type StaggerResult } from './stagger.js';
 
 /** What the director needs of a walking controller (locomotion's CharacterController satisfies it; injury does not
  *  import locomotion): the condition it walks with. */
@@ -65,6 +67,8 @@ const BAL_SINK_RATE = SINK_RATE;
 const HAS_LIFT_LEG = 'liftLeg' in (bodyBalanceB.params as Record<string, unknown>);
 const HAS_STAGGER_FATIGUE = 'staggerFatigue' in (bodyBalanceB.params as Record<string, unknown>);
 const HAS_HIPS_LOW = 'hipsLow' in (bodyBalanceB.params as Record<string, unknown>);
+/** kill({ reaction: true }): the hit reaction plays this long (s) before the death lands (latency + rise + hold ≈ 0.4 s). */
+const KILL_REACTION_DELAY = 0.4;
 
 export interface HitInput {
   /** Part name or index. */
@@ -86,6 +90,51 @@ export interface HitInput {
   readonly damageType?: DamageType;
   /** Apply the impulse to the physics body (default true). Set false when the host's physics already did. */
   readonly applyImpulse?: boolean;
+  /** A weapon profile (createWeaponProfile): kind, severity, lethal / mortal zones, knockout, arteries and stagger per
+   *  weapon and zone. Fields given on the hit itself win. */
+  readonly weapon?: WeaponSpec;
+  /** A mortal wound: no instant kill (unless `lethal: true`), the full reaction, then death (cause 'mortal'). true: after
+   *  a seeded delay in the director's `mortalDelay` range; seconds; or a [min, max] range (seeded by config `seed` and the
+   *  wound id). Cancelled by stabilise() or heal({ closeWounds }). */
+  readonly mortal?: boolean | number | readonly [number, number];
+  /** false: this hit never knocks out (its stun is still added). */
+  readonly knockout?: boolean;
+  /** A knockout from this hit lands this many seconds later: the reaction plays first, then the body goes down. */
+  readonly knockoutDelay?: number;
+  /** After the hit, a trunk-snap stagger along its direction (staggerImpulse): strength 0..1 of the measured budget. */
+  readonly stagger?: number;
+}
+
+/** What describeHit takes: the hit fields that decide the outcome (no point, no physics). */
+export type DescribeHitOptions = Partial<Omit<HitInput, 'part' | 'point' | 'applyImpulse' | 'stagger'>>;
+
+/** director.serialize(): plain JSON-safe data (versioned). See INJURY.md "Saving and restoring". */
+export interface InjuryDirectorState {
+  readonly format: 'sinew.injury';
+  readonly version: 1;
+  /** The physiology (InjuryModel snapshot: wounds, blood, pain, stun, consciousness inputs, stage, scheduled death,
+   *  delayed knockout, config, zone / kind overrides). */
+  readonly model: InjurySnapshot;
+  /** The director's own state: the hands, their back-offs and clutches, whether the body was down. */
+  readonly director: {
+    readonly reachDelay: number;
+    readonly held: { readonly wound: number; readonly hand: string; readonly stack: boolean } | null;
+    readonly second: { readonly wound: number; readonly hand: string } | null;
+    readonly busy: readonly [boolean, boolean];
+    readonly unreachable: readonly number[];
+    readonly bothFailed: readonly number[];
+    readonly clutchDone: readonly number[];
+    readonly failedHands: readonly (readonly [number, number])[];
+    readonly retryAt: readonly (readonly [number, number])[];
+    readonly retryRound: readonly (readonly [number, number])[];
+    readonly clutchEnd: readonly (readonly [number, number])[];
+    readonly gutEnd: readonly (readonly [number, number])[];
+    readonly r2RetryAt: readonly (readonly [number, number])[];
+    readonly painAtLetGo: number;
+    /** The body was down (a fall / descent layer had taken over), and the side the last descent went to. */
+    readonly down: boolean;
+    readonly fallSide: 'none' | 'left' | 'right';
+  };
 }
 
 export interface InjuryDirectorOptions {
@@ -197,6 +246,12 @@ export interface InjuryDirectorOptions {
   readonly onEvent?: (e: InjuryEvent) => void;
   /** A walking controller to drive (see InjuryLocomotionHandle; also setLocomotion()). */
   readonly locomotion?: InjuryLocomotionHandle;
+  /** Per-instance zone / kind tables: ZONE_SPECS / KIND_SPECS deep-merged with these (validated; the frozen defaults
+   *  are not touched). E.g. `{ zones: { chest: { lethal: 0.6 } }, kinds: { bullet: { refImpulse: 18 } } }`. */
+  readonly zones?: ZoneOverrides;
+  readonly kinds?: KindOverrides;
+  /** Delay range (s) of a mortal wound given as `mortal: true` (seeded per wound). Default [2, 4]. */
+  readonly mortalDelay?: readonly [number, number];
 }
 
 const clamp01 = (x: number): number => (x < 0 ? 0 : x > 1 ? 1 : x);
@@ -289,12 +344,18 @@ export class InjuryDirector {
   private liftCmd = 0;
   private liftLayer = -1;
   private fallSide: 'none' | 'left' | 'right' = 'none';
-  private readonly opts: Required<Omit<InjuryDirectorOptions, 'config' | 'onEvent' | 'reachParams' | 'reactionParams' | 'conditionParams' | 'locomotion'>>;
+  /** Restored from a state taken while down: the body is put down again (descent or fall) at the first update. */
+  private restoreDown = false;
+  private readonly mortalRange: readonly [number, number];
+  private readonly opts: Required<Omit<InjuryDirectorOptions, 'config' | 'onEvent' | 'reachParams' | 'reactionParams' | 'conditionParams' | 'locomotion' | 'zones' | 'kinds' | 'mortalDelay'>>;
   private readonly V = new Float64Array(12);
 
   constructor(readonly character: Character, private readonly options: InjuryDirectorOptions = {}) {
-    this.model = new InjuryModel(options.config);
+    this.model = new InjuryModel(options.config, { ...(options.zones ? { zones: options.zones } : {}), ...(options.kinds ? { kinds: options.kinds } : {}) });
     this.model.time = options.timeOrigin ?? 0;
+    const md = options.mortalDelay ?? [2, 4];
+    if (!(md.length === 2 && md[0] >= 0 && md[1] >= md[0])) throw new Error('InjuryDirector: mortalDelay must be [min, max] with 0 ≤ min ≤ max');
+    this.mortalRange = [md[0], md[1]];
     this.opts = {
       reach: options.reach ?? true, reachDelay: options.reachDelay ?? 0.3, reachMinSeverity: options.reachMinSeverity ?? 0.1,
       reachTimeout: options.reachTimeout ?? 3, reachLostGrace: options.reachLostGrace ?? 1, reachRetry: options.reachRetry ?? 2, timeOrigin: options.timeOrigin ?? 0, twoHands: options.twoHands ?? true, reachVariation: options.reachVariation ?? 0,
@@ -351,7 +412,7 @@ export class InjuryDirector {
     const c = this.character, rig = c.rig, st = c.sensors.states, V = this.V;
     let part = typeof hit.part === 'number' ? hit.part : rig.partIndex(hit.part);
     if (part < 0 || part >= rig.partCount) throw new Error(`InjuryDirector.applyHit: unknown part ${String(hit.part)}`);
-    const kind = hit.kind ?? 'bullet';
+    const kind = hit.kind ?? hit.weapon?.kind ?? 'bullet';
     if (!(kind in KIND_SPECS)) throw new Error(`InjuryDirector.applyHit: unknown kind '${kind}'`);
     const dl = Math.hypot(hit.direction[0], hit.direction[1], hit.direction[2]);
     if (!(dl > 1e-9)) throw new Error('InjuryDirector.applyHit: direction must be non-zero');
@@ -377,17 +438,179 @@ export class InjuryDirector {
     const name = rig.partNames[part]!;
     const { zone, side } = zoneOf(name, local);
     const wasDead = this.model.dead;
+    const lp: [number, number, number] = [local[0]!, local[1]!, local[2]!];
     const w = this.model.applyHit({
-      part: name, partIndex: part, local: [local[0]!, local[1]!, local[2]!], normal: [normal[0]!, normal[1]!, normal[2]!], point, direction: d,
-      impulse: imp, kind, ...(hit.damage !== undefined ? { damage: hit.damage } : {}), ...(hit.lethal !== undefined ? { lethal: hit.lethal } : {}),
-      ...(hit.arterial !== undefined ? { arterial: hit.arterial } : {}),
-      ...(hit.damageType !== undefined ? { damageType: hit.damageType } : {}),
+      part: name, partIndex: part, local: lp, normal: [normal[0]!, normal[1]!, normal[2]!], point, direction: d,
+      impulse: imp, kind, ...this.hitFields(hit, kind, imp, name, zone, side, lp),
     }, zone, side);
     if (hit.applyImpulse !== false && imp > 0) c.applyImpulse(part, [d[0] * imp, d[1] * imp, d[2] * imp], point);
     if (!wasDead && !this.model.dead) this.react(zone, side, kind, imp, d, point, w.severity);
+    const stg = hit.stagger ?? hit.weapon?.stagger;
+    if (stg !== undefined && stg > 0 && !this.model.dead) staggerImpulse(c, { direction: d, strength: stg });
     if (this.loco?.onWound && this.opts.reach && w.severity >= this.opts.reachMinSeverity) this.loco.onWound();
     this.writeState();
     return w;
+  }
+
+  /** The optional ResolvedHit fields of a hit (host fields first, then the weapon profile); only the defined ones. */
+  private hitFields(hit: DescribeHitOptions, kind: HitKind, imp: number, name: string, zone: Zone, side: number, local: readonly [number, number, number]): Partial<ResolvedHit> {
+    const wp = hit.weapon;
+    let damage = hit.damage;
+    if (damage === undefined && wp) damage = weaponSeverity(wp, { zone, side, part: name, impulse: imp, kind, local });
+    let lethal = hit.lethal;
+    if (lethal === undefined && wp) lethal = weaponLethal(wp, zone, this.model.severityOf({ impulse: imp, kind, ...(damage !== undefined ? { damage } : {}) }));
+    const mIn = hit.mortal ?? (wp ? weaponMortal(wp, zone) : undefined);
+    const mortal = mIn === true ? this.mortalRange : mIn === false ? undefined : mIn;
+    const knockout = hit.knockout ?? wp?.knockout;
+    const knockoutDelay = hit.knockoutDelay ?? wp?.knockoutDelay;
+    const arterial = hit.arterial ?? (wp ? weaponArterial(wp, zone) : undefined);
+    return {
+      ...(damage !== undefined ? { damage } : {}), ...(lethal !== undefined ? { lethal } : {}),
+      ...(arterial !== undefined ? { arterial } : {}),
+      ...(hit.damageType !== undefined ? { damageType: hit.damageType } : {}),
+      ...(mortal !== undefined ? { mortal } : {}), ...(knockout !== undefined ? { knockout } : {}), ...(knockoutDelay !== undefined ? { knockoutDelay } : {}),
+    };
+  }
+
+  /**
+   * Dry run: what a hit at `localPoint` on `part` (the part's rest axes from its centre of mass, as Wound.local; used as
+   * given, not projected onto the surface) would do now, with the same options as applyHit (weapon, damage, impulse,
+   * kind, lethal, mortal, knockout, ...). Changes nothing. Seeded outcomes (an artery in a region's edge band, the damage
+   * type, a seeded mortal delay) are exact for the next hit only.
+   */
+  describeHit(part: string | number, localPoint: Vec3, hit: DescribeHitOptions = {}): HitAssessment & { readonly part: string } {
+    const rig = this.character.rig;
+    const pi = typeof part === 'number' ? part : rig.partIndex(part);
+    if (pi < 0 || pi >= rig.partCount) throw new Error(`InjuryDirector.describeHit: unknown part ${String(part)}`);
+    const kind = hit.kind ?? hit.weapon?.kind ?? 'bullet';
+    if (!(kind in KIND_SPECS)) throw new Error(`InjuryDirector.describeHit: unknown kind '${kind}'`);
+    const name = rig.partNames[pi]!, imp = Math.max(0, hit.impulse ?? 0);
+    const lp: [number, number, number] = [localPoint[0], localPoint[1], localPoint[2]];
+    const { zone, side } = zoneOf(name, lp);
+    const a = this.model.describe({
+      part: name, partIndex: pi, local: lp, normal: [0, 0, 0], point: [0, 0, 0], direction: hit.direction ? [hit.direction[0], hit.direction[1], hit.direction[2]] : [0, 0, -1],
+      impulse: imp, kind, ...this.hitFields(hit, kind, imp, name, zone, side, lp),
+    }, zone, side);
+    return { ...a, part: name };
+  }
+
+  /** This director's zone and kind tables (defaults deep-merged with the `zones` / `kinds` options). */
+  get zoneTable(): Readonly<Record<Zone, ZoneSpec>> { return this.model.zones; }
+  get kindTable(): Readonly<Record<HitKind, KindSpec>> { return this.model.kinds; }
+
+  /**
+   * Host kill: dead now, cause 'host' (one `dead` event; the body goes down through the collapse). `reaction: true`: the
+   * hit reaction of the wound (`woundId`, default the latest) plays first and death lands `delay` s later (default 0.4;
+   * a `mortal` event now). Does nothing for the dead.
+   */
+  kill(options: { woundId?: number; reaction?: boolean; delay?: number } = {}): void {
+    const m = this.model;
+    if (m.dead) return;
+    if (options.reaction) {
+      let w: Wound | undefined;
+      if (options.woundId !== undefined) { for (const x of m.wounds) if (x.id === options.woundId) w = x; } else w = m.wounds[m.wounds.length - 1];
+      if (w) {
+        this.replay(w);
+        m.scheduleDeath(options.delay ?? KILL_REACTION_DELAY, { woundId: w.id, cause: 'host' });
+        this.writeState();
+        return;
+      }
+    }
+    m.kill({ cause: 'host', ...(options.woundId !== undefined ? { woundId: options.woundId } : {}) });
+    this.writeState();
+  }
+
+  /** Death in `delaySeconds` (see InjuryModel.scheduleDeath): cause 'mortal' unless given; an earlier one is kept. */
+  scheduleDeath(delaySeconds: number, options: { woundId?: number; cause?: 'mortal' | 'host' } = {}): void {
+    this.model.scheduleDeath(delaySeconds, options);
+    this.writeState();
+  }
+
+  /** Cancel a scheduled death and a delayed knockout (a `stabilised` event). True when a death was pending. */
+  stabilise(): boolean { return this.model.stabilise(); }
+  /** Seconds until a scheduled death, or -1. */
+  get deathIn(): number { return this.model.deathIn; }
+
+  /** A trunk-snap stagger on this character (staggerImpulse with the measured budget). */
+  stagger(options: StaggerOptions): StaggerResult { return staggerImpulse(this.character, options); }
+
+  /** The hit reaction of an existing wound again (kill with reaction): its zone, side, kind and impulse, along the
+   *  inward normal at its surface point. */
+  private replay(w: Wound): void {
+    const c = this.character, V = this.V;
+    partRestDirToWorld(c.rig, c.sensors.states, w.partIndex, w.normal, V);
+    const nl = Math.hypot(V[0]!, V[1]!, V[2]!);
+    const d: [number, number, number] = nl > 1e-9 ? [-V[0]! / nl, -V[1]! / nl, -V[2]! / nl] : [0, 0, -1];
+    const p = this.woundWorldPoint(w, new Float64Array(3));
+    this.react(w.zone, w.side, w.kind, w.impulse, d, [p[0]!, p[1]!, p[2]!], w.severity);
+  }
+
+  /** Plain JSON-safe state (versioned): restore it with InjuryDirector.restore on a freshly spawned character. */
+  serialize(): InjuryDirectorState {
+    const pairs = (m: Map<number, number>): [number, number][] => [...m.entries()];
+    const st: InjuryDirectorState = {
+      format: 'sinew.injury', version: 1, model: this.model.snapshot(),
+      director: {
+        reachDelay: this.opts.reachDelay,
+        held: this.reachLayer ? { wound: this.reachWound, hand: this.reachHand, stack: this.reachStack } : null,
+        second: this.r2Layer ? { wound: this.r2Wound, hand: this.r2Hand } : null,
+        busy: [this.busyL, this.busyR], unreachable: [...this.unreachable], bothFailed: [...this.bothFailed], clutchDone: [...this.clutchDone],
+        failedHands: pairs(this.failedHands), retryAt: pairs(this.retryAt), retryRound: pairs(this.retryRound), clutchEnd: pairs(this.clutchEnd),
+        gutEnd: pairs(this.gutEnd), r2RetryAt: pairs(this.r2RetryAt), painAtLetGo: this.painAtLetGo,
+        down: this.fallLayer !== null || this.restoreDown, fallSide: this.fallSide,
+      },
+    };
+    return JSON.parse(JSON.stringify(st)) as InjuryDirectorState;
+  }
+
+  /**
+   * A director for `character` (freshly spawned, standing on its balance) continuing `state` (from serialize()). The
+   * physiology (model) continues exactly; the body does not (see INJURY.md "Saving and restoring"): a held wound gets
+   * the hand again (its pressure kept while the hand travels), a body that was down is put down again, the balance
+   * commands (sink, favour, give-ups, lift) are issued afresh. `options` as for the constructor (callbacks, locomotion,
+   * reach settings); the config and the zone / kind tables come from the state. `timeOrigin`: shift the model clock to
+   * this time (a host clock that moved on; ages then match up to rounding).
+   */
+  static restore(character: Character, state: InjuryDirectorState, options: InjuryDirectorOptions = {}): InjuryDirector {
+    if (!state || state.format !== 'sinew.injury') throw new Error('InjuryDirector.restore: not an injury state');
+    if (state.version !== 1) throw new Error(`InjuryDirector.restore: unsupported version ${String(state.version)}`);
+    const { zones: _z, kinds: _k, timeOrigin, ...rest } = options;
+    void _z; void _k;
+    const d = new InjuryDirector(character, { ...rest, config: state.model.config });
+    const m = InjuryModel.restore(state.model);
+    (d as { model: InjuryModel }).model = m;
+    const s = state.director;
+    const shift = timeOrigin !== undefined ? timeOrigin - m.time : 0;
+    m.shiftTime(shift);
+    const map = (xs: readonly (readonly [number, number])[], into: Map<number, number>, t: boolean): void => { for (const [k, v] of xs) into.set(k, t ? v + shift : v); };
+    (d.opts as { reachDelay: number }).reachDelay = s.reachDelay;
+    d.busyL = s.busy[0]; d.busyR = s.busy[1];
+    for (const x of s.unreachable) d.unreachable.add(x);
+    for (const x of s.bothFailed) d.bothFailed.add(x);
+    for (const x of s.clutchDone) d.clutchDone.add(x);
+    map(s.failedHands, d.failedHands, false); map(s.retryRound, d.retryRound, false);
+    map(s.retryAt, d.retryAt, true); map(s.clutchEnd, d.clutchEnd, true); map(s.gutEnd, d.gutEnd, true); map(s.r2RetryAt, d.r2RetryAt, true);
+    d.painAtLetGo = s.painAtLetGo;
+    d.fallSide = s.fallSide;
+    d.restoreDown = s.down && d.opts.collapse === 'falls';
+    const find = (id: number): Wound | undefined => { for (const w of m.wounds) if (w.id === id) return w; return undefined; };
+    const canHold = d.opts.reach && !d.restoreDown && m.stage < STAGE_UNCONSCIOUS;
+    const hw = s.held ? find(s.held.wound) : undefined;
+    if (canHold && s.held && hw) {
+      // the hand goes back to the wound it held; the wound keeps its pressure while it travels ('reached' confirms it)
+      const press = (d.options.reachParams as { press?: number } | undefined)?.press ?? 0.6 + d.opts.reachVariation * (d.vary(hw.id) - 0.5);
+      d.reachLayer = character.behaviours.start(armReach, { speed: 1.6, ...(d.options.reachParams ?? {}), target: 'part', part: hw.part, x: hw.local[0], y: hw.local[1], z: hw.local[2], hand: s.held.hand, press, stack: s.held.stack } as never, { priority: PRIORITY.upperBody + 5 });
+      d.reachWound = hw.id; d.reachHand = s.held.hand; d.reachStack = s.held.stack; d.reachStart = m.time; d.reachReached = false; d.reachedMask = 0; d.reachResolved = '';
+    } else if (hw) m.setPressure(hw.id, false);
+    const sw = s.second ? find(s.second.wound) : undefined;
+    if (canHold && s.second && sw && d.reachLayer) {
+      const press = (d.options.reachParams as { press?: number } | undefined)?.press ?? 0.6 + d.opts.reachVariation * (d.vary(sw.id) - 0.5);
+      d.r2Layer = character.behaviours.start(armReach, { speed: 1.6, ...(d.options.reachParams ?? {}), press, target: 'part', part: sw.part, x: sw.local[0], y: sw.local[1], z: sw.local[2], hand: s.second.hand, trunk: 0 } as never, { priority: PRIORITY.upperBody + 5 });
+      d.r2Wound = sw.id; d.r2Hand = s.second.hand; d.r2Start = m.time; d.r2Reached = false;
+    } else if (sw) m.setPressure(sw.id, false);
+    m.pending.length = 0; // (a released pressure above: restoring is silent)
+    d.writeState();
+    return d;
   }
 
   /** Advance one fixed step (call after world.step()). */
@@ -433,7 +656,7 @@ export class InjuryDirector {
 
   private react(zone: Zone, side: number, kind: HitKind, impulse: number, d: readonly number[], point: readonly number[], severity: number): void {
     const c = this.character, rig = c.rig, st = c.sensors.states, V = this.V;
-    const I = clamp01(KIND_SPECS[kind].reaction * (0.25 + impulse / 40));
+    const I = clamp01(this.model.kinds[kind].reaction * (0.25 + impulse / 40));
     const chest = rig.chest;
     worldDirToPartRest(rig, st, chest, d, V);
     const dx = V[0]!, dy = V[1]!, dz = V[2]!;
@@ -448,7 +671,7 @@ export class InjuryDirector {
     V[3] = dx; V[4] = dy; V[5] = dz; V[6] = mx; V[7] = my; V[8] = mz;
     this.state.trigger(I, zone, side, V.subarray(3, 6), V.subarray(6, 9));
     const S = this.state.S;
-    const z = ZONE_SPECS[zone];
+    const z = this.model.zones[zone];
     if (zone === 'thigh' || zone === 'knee' || zone === 'shin' || zone === 'foot') {
       // (not the buttock, pelvis or lower back: their reactions are active hip / trunk moves a buckle would cancel)
       // pain inhibition: the leg gives under the load for a moment, more for a worse wound
@@ -802,7 +1025,7 @@ export class InjuryDirector {
     let active = false;
     for (let i = 0; i < m.wounds.length; i++) {
       const w = m.wounds[i]!;
-      if ((w.zone !== 'abdomen' && w.zone !== 'pelvis') || KIND_SPECS[w.kind].penetrating || this.pressWorthy(w) || w.severity < 0.3) continue;
+      if ((w.zone !== 'abdomen' && w.zone !== 'pelvis') || this.model.kinds[w.kind].penetrating || this.pressWorthy(w) || w.severity < 0.3) continue;
       let end = this.gutEnd.get(w.id);
       if (end === undefined) {
         if (m.stage >= STAGE_UNCONSCIOUS || this.fallLayer) continue;
@@ -845,6 +1068,7 @@ export class InjuryDirector {
       for (let i = 0; i < evs.length; i++) if (evs[i]!.type === 'balanceLost') { cause = 'balanceLost'; break; }
       if (cause === '' && m.stage >= STAGE_UNCONSCIOUS) cause = 'unconscious';
       if (cause === '' && m.stage >= STAGE_SINKING && this.sinkReady()) cause = 'descent';
+      if (cause === '' && this.restoreDown) cause = 'descent'; // restored from a state taken while down: down again
       if (this.opts.legGone) {
         const lg = this.legGoneStep(cause !== '');
         if (cause === '' && lg) cause = 'legGone';
@@ -858,13 +1082,14 @@ export class InjuryDirector {
         if (cause === 'descent' || cause === 'legGone') {
           // down over the good leg: legGone's other leg; a bleed-out descent the clearly stronger leg (Δ ≥ 0.1), else straight
           const ll = m.limb[2]!, lr = m.limb[3]!;
-          const side = cause === 'legGone' ? (this.legGoneSide === 2 ? 'right' : 'left') : ll - lr >= 0.1 ? 'left' : lr - ll >= 0.1 ? 'right' : 'none';
+          const side = this.restoreDown ? this.fallSide : cause === 'legGone' ? (this.legGoneSide === 2 ? 'right' : 'left') : ll - lr >= 0.1 ? 'left' : lr - ll >= 0.1 ? 'right' : 'none';
           this.fallSide = side;
           this.fallLayer = startDescent(c, { ...p, descendSide: side });
         } else this.fallLayer = startFall(c, p);
         this.fallJointCaps.fill(1);
         this.passJointCaps();
         this.fallCause = cause;
+        this.restoreDown = false;
         this.fallStrength = str; this.fallConsc = consc;
         if (this.reachLayer) { const w = this.reachWound; this.stopReach(); this.handEvent(w, this.reachHand, 'released'); }
       }

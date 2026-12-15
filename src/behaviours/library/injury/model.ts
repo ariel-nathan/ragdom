@@ -17,7 +17,7 @@
  *
  * Every number is a parameter (INJURY_DEFAULTS). Times scale with `timeScale` (bleed rates multiply by it).
  */
-import { ARTERIES, arteryAt, DAMAGE_TYPES, HIT_KINDS, JOINT_SLOTS, KIND_SPECS, LIMB_ARM_L, LIMB_LEG_L, limbOf, ZONE_JOINTS, ZONE_SPECS, ZONES, type Artery, type DamageType, type HitKind, type Zone } from './zones.js';
+import { ARTERIES, arteryAt, DAMAGE_TYPES, decodeTables, encodeTables, HIT_KINDS, JOINT_SLOTS, KIND_SPECS, LIMB_ARM_L, LIMB_LEG_L, limbOf, resolveKindTable, resolveZoneTable, ZONE_JOINTS, ZONES, type Artery, type DamageType, type EncodedTables, type HitKind, type InjuryTables, type KindSpec, type Zone, type ZoneSpec } from './zones.js';
 
 export const INJURY_STAGES = ['healthy', 'wounded', 'weakening', 'sinking', 'downed', 'unconscious', 'dead'] as const;
 export type InjuryStage = (typeof INJURY_STAGES)[number];
@@ -132,6 +132,49 @@ export interface ResolvedHit {
   readonly arterial?: boolean;
   /** Force the damage type (see DamageType); default: seeded from the zone, kind and severity (damageTypeOf). */
   readonly damageType?: DamageType;
+  /** false: this hit never knocks out (the stun is still added). Default: the zone's knockout threshold decides. */
+  readonly knockout?: boolean;
+  /** A knockout this hit causes lands this many seconds later (the reaction plays first). Default 0: at once. */
+  readonly knockoutDelay?: number;
+  /** A mortal wound: no instant kill (unless `lethal: true`), death `mortal` seconds later (cause 'mortal'), or after a
+   *  seeded delay in [min, max] (config `seed`, wound id). Cancelled by `stabilise()` or `heal({ closeWounds | revive })`. */
+  readonly mortal?: number | readonly [number, number];
+}
+
+/** Why a character died: an instant kill (zone threshold or `lethal: true`), blood loss, a host `kill()`, or a mortal
+ *  wound / scheduled death running out. */
+export type DeathCause = 'instant' | 'bloodLoss' | 'host' | 'mortal';
+
+/** What a hit would do (InjuryModel.describe / InjuryDirector.describeHit): nothing is changed. The seeded parts (an
+ *  artery in a region's edge band, the damage type, a seeded mortal delay) are exact for the NEXT hit only (they depend
+ *  on the next wound id). */
+export interface HitAssessment {
+  readonly zone: Zone;
+  readonly side: number;
+  readonly kind: HitKind;
+  /** Severity 0..1 (host damage, else impulse / reference impulse). */
+  readonly severity: number;
+  /** Instant kill (zone `lethal` threshold, `lethal`, instantKill config). */
+  readonly wouldKill: boolean;
+  /** Knockout (severity × kind stun ≥ zone `knockout`, unless `knockout: false`), its duration (s) and delay (s). */
+  readonly wouldKnockOut: boolean;
+  readonly knockoutDuration: number;
+  readonly knockoutDelay: number;
+  /** Seconds to a mortal death, or -1 (not mortal / an instant kill instead). */
+  readonly mortalDelay: number;
+  /** Initial bleed rate (L/s, timeScale included) and its class; the artery opened, or null. */
+  readonly bleedRate: number;
+  readonly bleedClass: BleedClass;
+  readonly arterial: Artery | null;
+  readonly damageType: DamageType;
+  /** Stun and pain added (0..1 scale), limb (LIMB_*, -1 none, -2 both legs) and the capability it loses. */
+  readonly stun: number;
+  readonly pain: number;
+  readonly limb: number;
+  readonly impair: number;
+  /** The thresholds used (this model's zone table). */
+  readonly lethalAt: number;
+  readonly knockoutAt: number;
 }
 
 export interface Wound {
@@ -184,7 +227,11 @@ export type InjuryEvent =
   | { type: 'stageChanged'; time: number; from: InjuryStage; to: InjuryStage; bloodLoss: number }
   | { type: 'unconscious'; time: number; cause: 'knockout' | 'bloodLoss' }
   | { type: 'conscious'; time: number }
-  | { type: 'dead'; time: number; cause: 'instant' | 'bloodLoss'; woundId: number }
+  | { type: 'dead'; time: number; cause: DeathCause; woundId: number }
+  /** A death was scheduled (a mortal wound, `scheduleDeath`, `kill({ reaction })`): it comes `delay` s from now. */
+  | { type: 'mortal'; time: number; woundId: number; delay: number; cause: DeathCause }
+  /** A scheduled death was cancelled (`stabilise()`, `heal({ closeWounds | revive })`). */
+  | { type: 'stabilised'; time: number; woundId: number }
   /** From the director (not the model): the hand going to / on / leaving a wound. state: 'start' (a hand sets off, or
    *  another hand takes over), 'reached' (on the wound, pressing), 'lost' (knocked off; it goes back), 'unreachable'
    *  (this hand cannot get there), 'timeout' (no reached / unreachable from the reach within reachTimeout: treated as
@@ -213,13 +260,31 @@ export interface InjurySnapshot {
   readonly deathCause: string;
   readonly stage: number;
   readonly frozen: boolean;
+  /** Scheduled death: seconds left, the wound and the cause (absent in older snapshots: none). */
+  readonly deathLeft?: number;
+  readonly deathWound?: number;
+  readonly deathNext?: DeathCause | '';
+  /** Delayed knockout: seconds left (0 none), its duration and wound. */
+  readonly koLeft?: number;
+  readonly koDuration?: number;
+  readonly koWound?: number;
+  /** Zone / kind table overrides (Infinity as null). */
+  readonly tables?: EncodedTables;
 }
 
 const clamp01 = (x: number): number => (x < 0 ? 0 : x > 1 ? 1 : x);
+/** knockout: false: the stun a hit leaves is capped here (consciousness stays ≥ 0.2 × hypoperfusion > unconsciousAt). */
+const NO_KO_STUN = 0.8;
 const smooth = (a: number, b: number, x: number): number => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
 
 export class InjuryModel {
   readonly config: InjuryConfig;
+  /** This model's zone and kind tables: ZONE_SPECS / KIND_SPECS deep-merged with the constructor's `tables` (the same
+   *  frozen objects when there are no overrides). */
+  readonly zones: Readonly<Record<Zone, ZoneSpec>>;
+  readonly kinds: Readonly<Record<HitKind, KindSpec>>;
+  /** The overrides given (for snapshots). */
+  private readonly tables: InjuryTables;
   /** Open wounds, in order of infliction. */
   readonly wounds: Wound[] = [];
   /** Events since the last `drain()`. */
@@ -248,29 +313,63 @@ export class InjuryModel {
   readonly jointLoose = new Float64Array(12);
   private nextId = 1;
   private wasUnconscious = false;
+  /** Scheduled death: pending, seconds left (counted down while not frozen), its wound and cause. */
+  private deathPending = false;
+  private deathLeft = 0;
+  private deathWound = -1;
+  private deathNext: DeathCause = 'mortal';
+  /** Delayed knockout: seconds left (0: none), duration, wound. */
+  private koLeft = 0;
+  private koDuration = 0;
+  private koWound = -1;
 
-  constructor(config: Partial<InjuryConfig> = {}) {
+  constructor(config: Partial<InjuryConfig> = {}, tables: InjuryTables = {}) {
     for (const k of Object.keys(config)) if (!(k in INJURY_DEFAULTS)) throw new Error(`InjuryModel: unknown config key '${k}'`);
     this.config = { ...INJURY_DEFAULTS, ...config };
+    this.zones = resolveZoneTable(tables.zones);
+    this.kinds = resolveKindTable(tables.kinds);
+    this.tables = decodeTables(encodeTables(tables)); // a private deep copy (the host may mutate its object)
   }
+
+  /** Seconds until a scheduled death, or -1 when none is scheduled. */
+  get deathIn(): number { return this.deathPending ? this.deathLeft : -1; }
+  /** Seconds until a delayed knockout lands, or -1. */
+  get knockoutIn(): number { return this.koLeft > 0 ? this.koLeft : -1; }
 
   get bloodLoss(): number { return this.bloodLost / this.config.bloodVolume; }
   get stageName(): InjuryStage { return INJURY_STAGES[this.stage]!; }
   /** Total current bleed rate (L/s). */
   get bleedRate(): number { let r = 0; for (const w of this.wounds) r += w.bleedRate; return r; }
 
-  /** Severity 0..1 of a hit (host damage, else impulse / kind reference). */
+  /** Severity 0..1 of a hit (host damage, else impulse / kind reference) with the default kind table. */
   static severityOf(hit: Pick<ResolvedHit, 'impulse' | 'kind' | 'damage'>): number {
     if (hit.damage !== undefined) return clamp01(hit.damage);
     return clamp01(hit.impulse / KIND_SPECS[hit.kind].refImpulse);
   }
 
-  /** Inflict a wound. Returns it; events go to `pending`. A dead character still records wounds (the host draws them) but nothing else changes. */
-  applyHit(hit: ResolvedHit, zone: Zone, side: number): Wound {
+  /** Severity 0..1 of a hit with this model's kind table. */
+  severityOf(hit: Pick<ResolvedHit, 'impulse' | 'kind' | 'damage'>): number {
+    if (hit.damage !== undefined) return clamp01(hit.damage);
+    return clamp01(hit.impulse / this.kinds[hit.kind].refImpulse);
+  }
+
+  /** What `hit` on `zone` would do now, without changing anything (see HitAssessment). */
+  describe(hit: ResolvedHit, zone: Zone, side: number): HitAssessment {
     if (!HIT_KINDS.includes(hit.kind)) throw new Error(`InjuryModel: unknown hit kind '${hit.kind}'`);
     if (!ZONES.includes(zone)) throw new Error(`InjuryModel: unknown zone '${zone}'`);
-    const c = this.config, z = ZONE_SPECS[zone], k = KIND_SPECS[hit.kind];
-    const sev = InjuryModel.severityOf(hit);
+    const a = this.assess(hit, zone, side), z = this.zones[zone];
+    return {
+      zone, side, kind: hit.kind, severity: a.sev, wouldKill: a.lethal, wouldKnockOut: a.knock, knockoutDuration: a.knock ? a.knockDur : 0,
+      knockoutDelay: a.knock ? Math.max(0, hit.knockoutDelay ?? 0) : 0, mortalDelay: a.lethal ? -1 : a.mortal,
+      bleedRate: a.rate0, bleedClass: this.classOf(a.rate0 < this.config.bleedStopRate ? 0 : a.rate0), arterial: a.artery, damageType: a.dtype,
+      stun: a.stunAdd, pain: z.pain * a.sev, limb: a.limb, impair: a.impair, lethalAt: z.lethal, knockoutAt: z.knockout,
+    };
+  }
+
+  /** The numbers of a hit (shared by applyHit and describe; pure: the seeded draws read the next wound id). */
+  private assess(hit: ResolvedHit, zone: Zone, side: number): { sev: number; limb: number; rate0: number; artery: Artery | null; dtype: DamageType; impair: number; stunAdd: number; knock: boolean; knockDur: number; lethal: boolean; mortal: number } {
+    const c = this.config, z = this.zones[zone], k = this.kinds[hit.kind];
+    const sev = this.severityOf(hit);
     const limb = limbOf(zone, side);
     // a blunt blow bleeds only when it splits the skin (severity ≥ bluntBleedMin); below that it is a bruise (pain, impairment)
     let rate0 = k.penetrating || sev >= c.bluntBleedMin ? z.bleed * k.bleed * sev * c.timeScale : 0;
@@ -282,14 +381,27 @@ export class InjuryModel {
       if (open) artery = at.artery;
     } else if (hit.arterial === true) artery = zone === 'neck' ? 'carotid' : zone === 'upperArm' || zone === 'shoulder' || zone === 'forearm' ? 'brachial' : 'femoral';
     if (artery) rate0 = Math.max(rate0, ARTERIES[artery] * Math.max(k.bleed, 0.5) * (0.5 + 0.5 * sev) * c.timeScale);
-    if (!k.penetrating) this.hasBruise = true;
     const dtype: DamageType = hit.damageType ?? this.damageTypeOf(zone, hit.kind, sev, hit.local);
     if (!DAMAGE_TYPES.includes(dtype)) throw new Error(`InjuryModel: unknown damage type '${String(dtype)}'`);
+    const knock = hit.knockout !== false && sev * k.stun >= z.knockout;
+    const mortal = hit.mortal === undefined ? -1 : typeof hit.mortal === 'number' ? Math.max(0, hit.mortal) : this.mortalDraw(hit.mortal[0], hit.mortal[1]);
+    const lethal = hit.lethal ?? (hit.mortal === undefined && c.instantKill && k.penetrating && sev >= z.lethal);
+    return { sev, limb, rate0, artery, dtype, impair: clamp01(z.impair * sev), stunAdd: z.stun * k.stun * sev, knock, knockDur: c.knockoutTime * Math.min(2, sev * k.stun / z.knockout), lethal, mortal };
+  }
+
+  /** Inflict a wound. Returns it; events go to `pending`. A dead character still records wounds (the host draws them) but nothing else changes. */
+  applyHit(hit: ResolvedHit, zone: Zone, side: number): Wound {
+    if (!HIT_KINDS.includes(hit.kind)) throw new Error(`InjuryModel: unknown hit kind '${hit.kind}'`);
+    if (!ZONES.includes(zone)) throw new Error(`InjuryModel: unknown zone '${zone}'`);
+    const c = this.config, z = this.zones[zone], k = this.kinds[hit.kind];
+    const a = this.assess(hit, zone, side);
+    const sev = a.sev, limb = a.limb, rate0 = a.rate0, artery = a.artery, dtype = a.dtype;
+    if (!k.penetrating) this.hasBruise = true;
     const w: Wound = {
       id: this.nextId++, time: this.time, part: hit.part, partIndex: hit.partIndex, zone, side, kind: hit.kind,
       local: [hit.local[0], hit.local[1], hit.local[2]], normal: [hit.normal[0], hit.normal[1], hit.normal[2]],
       impulse: hit.impulse, severity: sev, bleedRate0: rate0, bleedRate: this.dead ? 0 : rate0, bloodLost: 0,
-      pressure: false, bandaged: false, limb, impair: clamp01(z.impair * sev), bleeding: false, arterial: artery, bleedClass: 'none', pressureHands: 0, damageType: dtype,
+      pressure: false, bandaged: false, limb, impair: a.impair, bleeding: false, arterial: artery, bleedClass: 'none', pressureHands: 0, damageType: dtype,
     };
     w.bleedClass = this.classOf(this.dead || rate0 < c.bleedStopRate ? 0 : rate0);
     this.wounds.push(w);
@@ -311,22 +423,71 @@ export class InjuryModel {
     // pain
     this.pain = clamp01(this.pain + z.pain * sev);
     this.painFloorLevel = clamp01(this.painFloorLevel + z.pain * sev * c.painFloor);
-    // stun / knockout
-    const stunAdd = z.stun * k.stun * sev;
-    if (stunAdd > 0.02) {
-      this.stun = clamp01(this.stun + stunAdd);
+    // stun / knockout. A delayed knockout defers this hit's stun to when it lands (conscious meanwhile: the reaction
+    // plays); knockout: false caps the stun this hit leaves at NO_KO_STUN (a saturated stun would knock out by itself).
+    const stunAdd = a.stunAdd;
+    const kd = a.knock ? hit.knockoutDelay ?? 0 : 0;
+    if (stunAdd > 0.02 && !(kd > 0)) {
+      const s1 = clamp01(this.stun + stunAdd);
+      this.stun = hit.knockout === false ? Math.max(this.stun, Math.min(s1, NO_KO_STUN)) : s1;
       this.pending.push({ type: 'stun', time: t, level: this.stun, woundId: w.id });
     }
-    if (sev * k.stun >= z.knockout) {
-      this.knockoutLeft = Math.max(this.knockoutLeft, c.knockoutTime * Math.min(2, sev * k.stun / z.knockout));
-      this.stun = 1;
-      this.pending.push({ type: 'knockout', time: t, duration: this.knockoutLeft, woundId: w.id });
+    if (a.knock) {
+      if (kd > 0) {
+        // the reaction first: the knockout lands kd s later (the longer of two pending ones, the earlier landing)
+        if (this.koLeft === 0 || kd < this.koLeft) { this.koLeft = kd; this.koWound = w.id; }
+        this.koDuration = Math.max(this.koDuration, a.knockDur);
+      } else {
+        this.knockoutLeft = Math.max(this.knockoutLeft, a.knockDur);
+        this.stun = 1;
+        this.pending.push({ type: 'knockout', time: t, duration: this.knockoutLeft, woundId: w.id });
+      }
     }
-    // instant kill
-    const lethal = hit.lethal ?? (c.instantKill && k.penetrating && sev >= z.lethal);
-    if (lethal) this.kill('instant', w.id);
+    // instant kill, or a mortal wound (death later)
+    if (a.lethal) this.die('instant', w.id);
+    else if (a.mortal >= 0) this.scheduleDeath(a.mortal, { woundId: w.id, cause: 'mortal' });
     this.refresh();
     return w;
+  }
+
+  /** Host kill: dead now (cause 'host' unless given), one `dead` event. Does nothing for the dead. True when it killed. */
+  kill(options: { woundId?: number; cause?: DeathCause } = {}): boolean {
+    if (this.dead) return false;
+    this.die(options.cause ?? 'host', options.woundId ?? -1);
+    this.refresh();
+    return true;
+  }
+
+  /**
+   * Death in `delaySeconds` (model time, paused while frozen): a `mortal` event now, `dead` with `cause` (default
+   * 'mortal') when it runs out. A death already scheduled keeps the earlier time. delay ≤ 0: dead now. Cancelled by
+   * stabilise() or heal({ closeWounds | revive }); blood loss may kill first.
+   */
+  scheduleDeath(delaySeconds: number, options: { woundId?: number; cause?: DeathCause } = {}): void {
+    if (this.dead) return;
+    const wid = options.woundId ?? -1, cause = options.cause ?? 'mortal';
+    if (!(delaySeconds > 0)) { this.die(cause, wid); this.refresh(); return; }
+    if (this.deathPending && this.deathLeft <= delaySeconds) return;
+    this.deathPending = true; this.deathLeft = delaySeconds; this.deathWound = wid; this.deathNext = cause;
+    this.pending.push({ type: 'mortal', time: this.time, woundId: wid, delay: delaySeconds, cause });
+  }
+
+  /** Cancel a scheduled death (and a delayed knockout): a `stabilised` event. True when there was one. */
+  stabilise(): boolean {
+    this.koLeft = 0; this.koDuration = 0; this.koWound = -1;
+    if (!this.deathPending) return false;
+    this.deathPending = false; this.deathLeft = 0;
+    this.pending.push({ type: 'stabilised', time: this.time, woundId: this.deathWound });
+    this.deathWound = -1;
+    return true;
+  }
+
+  /** Shift the model clock (and every stored time) by `dt` s: a restored character on a host clock that moved on. The
+   *  wounds' ages are kept up to floating-point rounding (not bit-identical to an unshifted continuation). */
+  shiftTime(dt: number): void {
+    if (dt === 0) return;
+    this.time += dt;
+    for (const w of this.wounds) (w as { time: number }).time += dt;
   }
 
   /** Advance the physiology by dt seconds. */
@@ -336,12 +497,12 @@ export class InjuryModel {
     const c = this.config;
     for (let i = 0; i < this.wounds.length; i++) {
       const w = this.wounds[i]!;
-      const z = ZONE_SPECS[w.zone];
+      const z = this.zones[w.zone];
       const age = this.time - w.time;
       // clotting (an opened artery does not clot). (No Infinity in a phi here: it boxed a number every step.)
       let r = w.bleedRate0;
       if (w.arterial === null) {
-        const tau = KIND_SPECS[w.kind].penetrating ? z.clotTau : Math.min(z.clotTau, c.bluntClotTau);
+        const tau = this.kinds[w.kind].penetrating ? z.clotTau : Math.min(z.clotTau, c.bluntClotTau);
         if (tau - tau === 0) r *= Math.exp(-age / tau); // finite (Number.isFinite's call boxed tau every step)
       }
       if (w.pressure) r *= 1 - (w.pressureHands >= 2 ? c.pressureFactor2 : c.pressureFactor);
@@ -366,7 +527,9 @@ export class InjuryModel {
     this.pain = this.painFloorLevel + (this.pain - this.painFloorLevel) * Math.exp(-dt / c.painTau);
     if (this.knockoutLeft > 0) this.knockoutLeft = Math.max(0, this.knockoutLeft - dt);
     else this.stun *= Math.exp(-dt / c.stunTau);
-    if (this.bloodLost / c.bloodVolume >= c.deathLoss) this.kill('bloodLoss', -1); // (bloodLoss written out: the getter's double was boxed)
+    if (this.koLeft > 0) this.landKnockout(dt);
+    if (this.bloodLost / c.bloodVolume >= c.deathLoss) this.die('bloodLoss', -1); // (bloodLoss written out: the getter's double was boxed)
+    if (this.deathPending && !this.dead) { this.deathLeft -= dt; if (this.deathLeft <= 1e-9) { this.deathPending = false; this.deathLeft = 0; this.die(this.deathNext, this.deathWound); } }
     this.refresh();
   }
 
@@ -395,7 +558,7 @@ export class InjuryModel {
    */
   damageTypeOf(zone: Zone, kind: HitKind, sev: number, local: ArrayLike<number>): DamageType {
     const zj = ZONE_JOINTS[zone];
-    const pen = KIND_SPECS[kind].penetrating;
+    const pen = this.kinds[kind].penetrating;
     if (!zj) return pen ? 'muscle' : 'pain';
     const r = this.draw2(local);
     if (!pen) return zj.longBone && sev >= 0.8 && r < 0.5 ? 'bone' : 'pain';
@@ -442,6 +605,7 @@ export class InjuryModel {
    */
   heal(options: { blood?: number; closeWounds?: boolean; revive?: boolean; pain?: boolean } = {}): void {
     if (this.dead && !options.revive) return;
+    if (options.closeWounds || options.revive) this.stabilise(); // a scheduled death / delayed knockout is cancelled
     if (options.revive) { this.dead = false; this.deathCause = ''; this.stun = 0; this.knockoutLeft = 0; }
     if (options.blood) this.bloodLost = Math.max(0, this.bloodLost - options.blood);
     if (options.closeWounds) {
@@ -465,16 +629,20 @@ export class InjuryModel {
       version: 1, config: { ...this.config }, time: this.time, nextId: this.nextId, wounds: this.wounds.map((w) => ({ ...w })),
       bloodLost: this.bloodLost, pain: this.pain, painFloorLevel: this.painFloorLevel, stun: this.stun, knockoutLeft: this.knockoutLeft,
       dead: this.dead, deathCause: this.deathCause, stage: this.stage, frozen: this.frozen,
+      deathLeft: this.deathPending ? this.deathLeft : -1, deathWound: this.deathWound, deathNext: this.deathPending ? this.deathNext : '',
+      koLeft: this.koLeft, koDuration: this.koDuration, koWound: this.koWound, tables: encodeTables(this.tables),
     };
   }
 
   static restore(s: InjurySnapshot): InjuryModel {
     if (s.version !== 1) throw new Error(`InjuryModel.restore: unsupported version ${String(s.version)}`);
-    const m = new InjuryModel(s.config);
-    m.hasBruise = s.wounds.some((w) => !KIND_SPECS[w.kind].penetrating);
+    const m = new InjuryModel(s.config, decodeTables(s.tables));
+    m.hasBruise = s.wounds.some((w) => !m.kinds[w.kind].penetrating);
+    if (s.deathNext && (s.deathLeft ?? -1) >= 0) { m.deathPending = true; m.deathLeft = s.deathLeft!; m.deathNext = s.deathNext; m.deathWound = s.deathWound ?? -1; }
+    m.koLeft = s.koLeft ?? 0; m.koDuration = s.koDuration ?? 0; m.koWound = s.koWound ?? -1;
     m.time = s.time; m.nextId = s.nextId; m.bloodLost = s.bloodLost; m.pain = s.pain; m.painFloorLevel = s.painFloorLevel;
     m.stun = s.stun; m.knockoutLeft = s.knockoutLeft; m.dead = s.dead; m.deathCause = s.deathCause; m.stage = s.stage; m.frozen = s.frozen;
-    for (const w of s.wounds) m.wounds.push({ ...w, damageType: w.damageType ?? (KIND_SPECS[w.kind].penetrating ? 'muscle' : 'pain'), arterial: w.arterial ?? null, pressureHands: w.pressureHands ?? (w.pressure ? 1 : 0), bleedClass: w.bleedClass ?? m.classOf(w.bleeding ? w.bleedRate : 0) }); // (older snapshots: no class / artery)
+    for (const w of s.wounds) m.wounds.push({ ...w, damageType: w.damageType ?? (m.kinds[w.kind].penetrating ? 'muscle' : 'pain'), arterial: w.arterial ?? null, pressureHands: w.pressureHands ?? (w.pressure ? 1 : 0), bleedClass: w.bleedClass ?? m.classOf(w.bleeding ? w.bleedRate : 0) }); // (older snapshots: no class / artery)
     m.wasUnconscious = m.stage >= STAGE_UNCONSCIOUS;
     m.updateLimbs();
     m.derive();
@@ -483,12 +651,32 @@ export class InjuryModel {
 
   // ---- internals ----
 
-  private kill(cause: 'instant' | 'bloodLoss', woundId: number): void {
+  private die(cause: DeathCause, woundId: number): void {
     if (this.dead) return;
     this.dead = true;
     this.deathCause = cause;
+    this.deathPending = false; this.koLeft = 0;
     for (const w of this.wounds) w.bleedRate = 0;
     this.pending.push({ type: 'dead', time: this.time, cause, woundId });
+  }
+
+  /** Count a delayed knockout down; at 0 it lands like an immediate one. */
+  private landKnockout(dt: number): void {
+    this.koLeft -= dt;
+    if (this.koLeft > 1e-9) return;
+    this.koLeft = 0;
+    this.knockoutLeft = Math.max(this.knockoutLeft, this.koDuration);
+    this.stun = 1;
+    this.pending.push({ type: 'knockout', time: this.time, duration: this.knockoutLeft, woundId: this.koWound });
+    this.koDuration = 0; this.koWound = -1;
+  }
+
+  /** Seeded mortal delay in [a, b] (config seed, next wound id; another salt than the other draws). */
+  private mortalDraw(a: number, b: number): number {
+    let h = (Math.imul((this.config.seed | 0) ^ 0x27d4eb2f, 0x9e3779b1) ^ Math.imul(this.nextId + 7, 0x85ebca6b)) >>> 0;
+    h = Math.imul(h ^ (h >>> 16), 0x7feb352d) >>> 0; h = Math.imul(h ^ (h >>> 15), 0x846ca68b) >>> 0;
+    const u = ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+    return Math.max(0, a + (b - a) * u);
   }
 
   /** Limb (standing summary) and per-joint capabilities from the wounds. The limb rule is the original one (capability
@@ -501,7 +689,7 @@ export class InjuryModel {
     for (let i = 0; i < this.wounds.length; i++) {
       const w = this.wounds[i]!;
       if (w.limb === -1 || w.impair <= 0) continue;
-      const imp = KIND_SPECS[w.kind].penetrating ? w.impair : w.impair * (c.bruiseResidual + (1 - c.bruiseResidual) * Math.exp(-(this.time - w.time) / c.bruiseTau));
+      const imp = this.kinds[w.kind].penetrating ? w.impair : w.impair * (c.bruiseResidual + (1 - c.bruiseResidual) * Math.exp(-(this.time - w.time) / c.bruiseTau));
       if (w.limb === -2) { this.limb[LIMB_LEG_L] = Math.max(0, this.limb[LIMB_LEG_L]! - 0.5 * imp); this.limb[LIMB_LEG_L + 1] = Math.max(0, this.limb[LIMB_LEG_L + 1]! - 0.5 * imp); }
       else this.limb[w.limb] = Math.max(0, this.limb[w.limb]! - imp);
       const zj = ZONE_JOINTS[w.zone];
