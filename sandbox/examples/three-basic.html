@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>sinew: Three.js basic example</title>
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #1b1f26; font: 14px/1.4 system-ui, sans-serif; color: #dfe5ee; }
+      canvas { display: block; width: 100%; height: 100%; }
+      #help { position: fixed; left: 12px; top: 10px; padding: 8px 12px; background: rgba(20, 24, 30, 0.72); border-radius: 6px; pointer-events: none; }
+      #help b { color: #fff; }
+      #status { margin-top: 4px; color: #9fb0c7; }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <div id="help">
+      <b>Click</b> the character: shoot it &nbsp; <b>P</b>: shove it &nbsp; <b>W</b>: walk / stop &nbsp; <b>R</b>: reset &nbsp; <b>D</b>: debug view
+      <div id="status"></div>
+    </div>
+    <script type="module" src="./three-basic.ts"></script>
+  </body>
+</html>

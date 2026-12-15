@@ -4,7 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 import type { Plugin } from 'vite';
 
-const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const here = dirname(fileURLToPath(import.meta.url));
+const repoRoot = resolve(here, '..');
 const reportsDir = resolve(repoRoot, 'reports');
 
 /** Dev only: serve <repo>/reports/** at /reports/** so `?replay=/reports/scenarios/x.rec` works. */
@@ -32,5 +33,15 @@ function serveReports(): Plugin {
 export default defineConfig({
   plugins: [serveReports()],
   server: { fs: { allow: ['..'] } },
-  build: { target: 'es2022', chunkSizeWarningLimit: 2000 },
+  build: {
+    target: 'es2022',
+    chunkSizeWarningLimit: 2000,
+    // the playground and the examples (pages that use only the public Three.js binding)
+    rollupOptions: {
+      input: {
+        main: resolve(here, 'index.html'),
+        'three-basic': resolve(here, 'examples/three-basic.html'),
+      },
+    },
+  },
 });

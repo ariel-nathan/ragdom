@@ -13,5 +13,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src", "sandbox/src", "scripts", "tests"]
+  "include": ["src", "sandbox/src", "sandbox/examples", "scripts", "tests"]
 }
