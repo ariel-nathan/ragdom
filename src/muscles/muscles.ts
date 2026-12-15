@@ -99,6 +99,10 @@ export function createMuscleSystem(
   const pairPre = new Float64Array(npair * 4), pairPost = new Float64Array(npair * 4);
   const qa = new Float64Array(4), qb = new Float64Array(4);
   const pairLast = new Float64Array(npair * 4); // last follower target sent (held while the leader's angle moves less than 1e-3 rad)
+  const pairTop = new Int32Array(npair); // the follower's child (top body of the pair)
+  for (let i = 0; i < npair; i++) pairTop[i] = rig.jointChild[pairF[i]!]!;
+  const pairShift = new Float64Array(npair * 3); // last leader target shift sent (rotation vector, held while it moves less than 1e-3 rad)
+  const rvA = new Float64Array(6), rvB = new Float64Array(6);
   for (let i = 0; i < npair; i++) {
     const l = pairL[i]!, f = pairF[i]!;
     pairPC[i] = rig.jointChild[l]!;
@@ -124,6 +128,7 @@ export function createMuscleSystem(
     for (let i = 0; i < npair; i++) {
       const l = pairL[i]!, f = pairF[i]!;
       if (drives[3 * l]! === 0) continue;
+      compensateLeader(states, i);
       const a = pairPP[i]! * STATE_STRIDE + 3, b = pairPC[i]! * STATE_STRIDE + 3;
       // q = Rp⁻¹ · Rc (measured leader relative rotation)
       const px = -states[a]!, py = -states[a + 1]!, pz = -states[a + 2]!, pw = states[a + 3]!;
@@ -154,6 +159,46 @@ export function createMuscleSystem(
       drives[3 * f + 1] = 2 * FOLLOW_DAMPING * Math.sqrt(kS * rig.jointChainInertia[f]!);
       drives[3 * f + 2] = rig.jointMaxTorque[f]!;
     }
+  }
+
+  /**
+   * Leader compensation of the pair model. The follower tracks the leader's measured angle one step late and through its
+   * own (stiff, heavily damped) drive, so in a fast load (a push, the landing of a crossover step) it lags the leader by
+   * a few degrees for a few steps. Meanwhile the leader, sized for an equal split (2× today's stiffness on half the target,
+   * 2× today's damping coefficient on half the speed), gives 2 k θ_l + 2 c ω_l instead of today's k (θ_l + θ_f) + c (ω_l + ω_f):
+   * the lagging pair is stiffer and twice as damped as today's joint, it bends less into a landing and returns slower
+   * (push-090-75: lumbar −9° at the landing where today's joint bends −12.6°, the pelvis pitched back −7.5° vs −4.5°).
+   * The leader's target is shifted by r = ½ (θ_l − θ_f) + c_l / (2 k_l) · (ω_l − ω_f) (measured rotation vectors / relative
+   * angular velocities, leader in the pelvis-side body's frame, follower in the middle body's frame), so at the start of
+   * each step the leader's drive gives k_l (θ_cmd / 2 + r − θ_l) − c_l ω_l = k (θ_cmd − θ_l − θ_f) − c (ω_l + ω_f): today's
+   * joint law on the pair's total. Zero when the halves move together (static bends unchanged). The shift is held while it
+   * moves less than 1e-3 rad, like the follower target: a changed motor target wakes the bodies, so without the hold a body
+   * at rest (a toned statue the engine may put to sleep) could never sleep. Allocation-free.
+   */
+  function compensateLeader(states: Float32Array, i: number): void {
+    const l = pairL[i]!;
+    relRotation(states, pairPP[i]!, pairPC[i]!, rvA);
+    relRotation(states, pairPC[i]!, pairTop[i]!, rvB);
+    const g = drives[3 * l + 1]! / (2 * drives[3 * l]!);
+    let rx = 0.5 * (rvA[0]! - rvB[0]!) + g * (rvA[3]! - rvB[3]!);
+    let ry = 0.5 * (rvA[1]! - rvB[1]!) + g * (rvA[4]! - rvB[4]!);
+    let rz = 0.5 * (rvA[2]! - rvB[2]!) + g * (rvA[5]! - rvB[5]!);
+    const o3 = 3 * i;
+    if (hypot3(rx - pairShift[o3]!, ry - pairShift[o3 + 1]!, rz - pairShift[o3 + 2]!) < 1e-3) {
+      rx = pairShift[o3]!; ry = pairShift[o3 + 1]!; rz = pairShift[o3 + 2]!;
+    } else {
+      pairShift[o3] = rx; pairShift[o3 + 1] = ry; pairShift[o3 + 2] = rz;
+    }
+    const ang = hypot3(rx, ry, rz);
+    if (!(ang > 1e-9)) return;
+    // the spine bodies rest axis-aligned (identity rest rotations), so a joint target is the relative rotation in the parent
+    // frame and the shift composes on the left
+    const s = Math.sin(0.5 * ang) / ang, ex = rx * s, ey = ry * s, ez = rz * s, ew = Math.cos(0.5 * ang);
+    const k4 = 4 * l, qx = targets[k4]!, qy = targets[k4 + 1]!, qz = targets[k4 + 2]!, qw = targets[k4 + 3]!;
+    let x = ew * qx + ex * qw + ey * qz - ez * qy, y = ew * qy - ex * qz + ey * qw + ez * qx;
+    let z = ew * qz + ex * qy - ey * qx + ez * qw, w = ew * qw - ex * qx - ey * qy - ez * qz;
+    if (w < 0) { x = -x; y = -y; z = -z; w = -w; }
+    targets[k4] = x; targets[k4 + 1] = y; targets[k4 + 2] = z; targets[k4 + 3] = w;
   }
 
   function setFriction(): void {
@@ -352,6 +397,28 @@ const FOLLOW_STIFFNESS = 16;
 const FOLLOW_DAMPING = 2;
 /** cos of half the angle (1e-3 rad) below which a follower target change is not sent. */
 const SLAVE_DEADBAND = Math.cos(0.5e-3);
+
+/**
+ * Body states (stride STATE_STRIDE): rotation vector (rad) of part c's orientation relative to part p's, in p's frame, into
+ * out[0..2], and c's angular velocity relative to p's (rad/s), in p's frame, into out[3..5].
+ */
+function relRotation(states: Float32Array, p: number, c: number, out: Float64Array): void {
+  const a = p * STATE_STRIDE + 3, b = c * STATE_STRIDE + 3;
+  // q = conj(Rp) · Rc
+  const px = -states[a]!, py = -states[a + 1]!, pz = -states[a + 2]!, pw = states[a + 3]!;
+  const cx = states[b]!, cy = states[b + 1]!, cz = states[b + 2]!, cw = states[b + 3]!;
+  let x = pw * cx + px * cw + py * cz - pz * cy, y = pw * cy - px * cz + py * cw + pz * cx;
+  let z = pw * cz + px * cy - py * cx + pz * cw, w = pw * cw - px * cx - py * cy - pz * cz;
+  if (w < 0) { x = -x; y = -y; z = -z; w = -w; }
+  const sn = hypot3(x, y, z), k = sn > 1e-12 ? (2 * Math.atan2(sn, w)) / sn : 2;
+  out[0] = x * k; out[1] = y * k; out[2] = z * k;
+  // ω_c − ω_p (world) rotated into p's frame: v' = v + 2 pw (p × v) + 2 p × (p × v) with p = conj(Rp)
+  const wx = states[b + 7]! - states[a + 7]!, wy = states[b + 8]! - states[a + 8]!, wz = states[b + 9]! - states[a + 9]!;
+  const tx = 2 * (py * wz - pz * wy), ty = 2 * (pz * wx - px * wz), tz = 2 * (px * wy - py * wx);
+  out[3] = wx + pw * tx + (py * tz - pz * ty);
+  out[4] = wy + pw * ty + (pz * tx - px * tz);
+  out[5] = wz + pw * tz + (px * ty - py * tx);
+}
 
 /** out[o..o+3] = a[ai..ai+3] · (bx, by, bz, bw) (xyzw). `out` may not alias `a` at the same offset. */
 function qmulInto(a: ArrayLike<number>, ai: number, bx: number, by: number, bz: number, bw: number, out: Float64Array, o: number): void {

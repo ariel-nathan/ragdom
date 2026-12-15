@@ -43,7 +43,10 @@
  *    bend equally and the pair behaves like today's joint seen from outside: bend = M / k on the pair's total angle, the
  *    leader yields at today's peak torque, and both halves reach their half limits together (today's full range).
  *    With independent springs the lower joint, which carries the larger moment under a push or a landing, hit its half
- *    limit and its cap first and the pair bent less than today's joint. Gravity feed-forward at a leader joint
+ *    limit and its cap first and the pair bent less than today's joint. The slaved follower lags its leader for a few steps in
+ *    a fast load; meanwhile the leader's target is shifted by half the measured angle / damping-weighted speed difference of
+ *    the halves (muscles.ts compensateLeader), so its drive gives today's joint law on the pair's total angle and speed
+ *    (without it the lagging pair is stiffer and twice as damped as today's joint). Gravity feed-forward at a leader joint
  *    (balance2/dynamics addGravityS / addGravityA) adds the follower's own gravity torque.
  *
  * Selecting it: `world.spawnCharacter({ definition: createHumanoid({ spineSegments: 4 }) })`, or process-wide
