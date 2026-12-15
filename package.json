@@ -4,6 +4,10 @@
   "private": true,
   "description": "Physically simulated, behaviour-driven humanoid characters for browser games (working name).",
   "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./three": "./src/three/index.ts"
+  },
   "scripts": {
     "dev": "vite sandbox --port 5173",
     "build:sandbox": "vite build sandbox",
@@ -18,12 +22,24 @@
     "phase3:report": "tsx scripts/phase3-report.ts",
     "phase5:report": "tsx scripts/phase5-report.ts",
     "phase4:report": "tsx scripts/phase4-report.ts",
+    "freefall:report": "tsx scripts/freefall-report.ts",
     "locomotion:report": "tsx scripts/locomotion-report.ts",
     "walking:report": "tsx scripts/walking-report.ts",
-    "anim:report": "tsx scripts/anim-report.ts"
+    "anim:report": "tsx scripts/anim-report.ts",
+    "grab:report": "tsx scripts/grab-report.ts",
+    "movehit:report": "tsx scripts/movehit-report.ts",
+    "movehit:calibrate": "tsx scripts/movehit-calibrate.ts"
   },
   "dependencies": {
     "jolt-physics": "1.1.2"
+  },
+  "peerDependencies": {
+    "three": ">=0.187.0"
+  },
+  "peerDependenciesMeta": {
+    "three": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

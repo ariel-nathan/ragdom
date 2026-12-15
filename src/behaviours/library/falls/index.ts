@@ -28,6 +28,7 @@ import { PRIORITY, type LayerHandle } from '../../types.js';
 import type { Character } from '../../../world/types.js';
 import { createBodyFall, type BodyFall, type FallParams } from './fall.js';
 import { FALL_PARAMS } from './params.js';
+import { bodyBalanceB } from '../balance2/index.js';
 
 /** Priority of the fall layer: above reactions (30-40), below overrides (limp / death, 100). */
 export const FALL_PRIORITY = 45;
@@ -162,6 +163,30 @@ export function startDescent(character: Character, params: Partial<FallParams> =
   return startFall(character, { ...params, start: 'descend' });
 }
 
+/** Fade of the fall layer and fade-in of the balance at an air recovery (s). */
+export const RECOVER_FADE = 0.1;
+
+/**
+ * Air recovery hand-back (airRecover): call after each step. When a running bodyFall layer emitted 'airRecovered' this step
+ * (a small feet-first landing that stood back up), it is stopped (RECOVER_FADE) and bodyBalanceB is started at
+ * PRIORITY.balance with warmStart (the body is moving: no settling window, a foot in the air is stepped down at once) plus the
+ * given balance params (default: the library defaults). Returns the new balance layer, or null when there was nothing to do.
+ * A host that starts falls with airRecover must call this (or do the same); later balanceLost events from the new balance
+ * layer are ordinary: hand them to startFall again.
+ */
+export function recoverFromAir(character: Character, balanceParams: Record<string, unknown> = {}): LayerHandle | null {
+  if (!character.behaviours.events.some((e) => e.type === 'airRecovered')) return null;
+  let found = false;
+  for (const l of character.behaviours.layers) {
+    if (l.behaviour !== 'bodyFall' || l.status !== 'running') continue;
+    l.stop(RECOVER_FADE);
+    found = true;
+  }
+  if (!found) return null;
+  return character.behaviours.start(bodyBalanceB, { ...balanceParams, warmStart: true } as never, { priority: PRIORITY.balance, fadeIn: RECOVER_FADE });
+}
+
+export { AirborneStage, AIR_FLIGHT, AIR_LAND } from './airborne.js';
 export { FALL_PARAMS } from './params.js';
 export { BodyFall, createBodyFall, measurePose, FALL_CLASSES, PHASE_IMPACT, PHASE_PROTECT, PHASE_REST, PHASE_ROLL, PHASE_SETTLE, type FallClass, type FallDebug, type FallParams } from './fall.js';
 export { describeRest, type RestDescription } from './rest.js';

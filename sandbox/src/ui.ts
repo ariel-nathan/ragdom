@@ -58,6 +58,8 @@ export interface UiHandlers {
   onTire(on: boolean): void;
   onGetUp(on: boolean): void;
   onWalk(speed: number): void;
+  /** Lift the selected character `h` m and let go. */
+  onDrop(h: number): void;
 }
 
 export interface HudData {
@@ -211,6 +213,7 @@ export class Ui {
     guChk.addEventListener('change', () => { save({ getUp: guChk.checked }); handlers.onGetUp(guChk.checked); guChk.blur(); });
     this.walkBtns = Array.from(el('walk').querySelectorAll('button'));
     for (const b of this.walkBtns) b.addEventListener('click', () => { const v = Number(b.dataset.walk); if (v > 0) this.walkSpeed = v; handlers.onWalk(v); b.blur(); });
+    for (const b of el('drop').querySelectorAll<HTMLButtonElement>('button')) b.addEventListener('click', () => { handlers.onDrop(Number(b.dataset.drop)); b.blur(); });
     const falls = el<HTMLSelectElement>('sel-falls');
     falls.addEventListener('change', () => { save({ falls: falls.value }); handlers.onFalls(falls.value); falls.blur(); });
     const bal = el<HTMLSelectElement>('sel-balance');

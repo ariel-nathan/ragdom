@@ -119,6 +119,10 @@ export class AnimPoseSolver {
   private readonly bPel = new Float64Array(7);
   /** Additive pose hook (flinch), applied after the legs, before the spine split. */
   additive: ((pose: PoseArray, qh: Float64Array) => void) | null = null;
+  /** Extra root velocity (world x, z; m/s) added to the source's root motion this step (a stagger), and an extra pelvis
+   *  drop (m; a buckling leg, a limp): the planted feet stay where they are, the legs follow by IK. 0 = off. */
+  readonly rootOffset = new Float64Array(2);
+  extraDrop = 0;
 
   constructor(rig: RigInfo, private readonly world: GroundQuery, private readonly params: AnimParams) {
     this.rig = rig;
@@ -314,7 +318,7 @@ export class AnimPoseSolver {
     this.setHeading();
     const qh = this.qh;
     rotateInto(this.t3, 0, qh, 0, s.rootVelocity, 0);
-    root[0] = root[0]! + this.t3[0]! * dt; root[1] = root[1]! + this.t3[2]! * dt;
+    root[0] = root[0]! + (this.t3[0]! + this.rootOffset[0]!) * dt; root[1] = root[1]! + (this.t3[2]! + this.rootOffset[1]!) * dt;
     this.clipFeet(s);
     const gr = this.gref[0]!;
     // ---- feet ----
@@ -471,6 +475,10 @@ export class AnimPoseSolver {
       pp[0] = b[0]! + (pp[0]! - b[0]!) * u; pp[1] = b[1]! + (pp[1]! - b[1]!) * u; pp[2] = b[2]! + (pp[2]! - b[2]!) * u;
       slerpInto(pq, 0, b, 3, pq, 0, u);
     }
+    // the host's extra drop first (a buckling knee): the reach below measures the legs from the lowered pelvis (added on
+    // top of a reach drop computed without it, both lowered the pelvis for the same over-extension, and the reach drop's
+    // fast filter swung back when that foot lifted: a 0.55 m/s step in the pelvis velocity, measured)
+    pp[1] = pp[1]! - this.extraDrop;
     // reach: lower the pelvis where a planted leg would over-extend
     let drop = 0;
     for (let k = 0; k < 2; k++) {

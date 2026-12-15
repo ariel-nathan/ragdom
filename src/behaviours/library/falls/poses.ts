@@ -240,3 +240,57 @@ export const REST_VARIANTS: readonly RestVariants[] = [
 export const DESCEND_SIT_SIDE_RIGHT = mirrorSpec(DESCEND_SIT_SIDE_LEFT);
 export const DESCEND_FOREARM_SIDE_RIGHT = mirrorSpec(DESCEND_FOREARM_SIDE_LEFT);
 export const DESCEND_FOREARM_LIE_RIGHT = mirrorSpec(DESCEND_FOREARM_LIE_LEFT);
+
+/** Airborne stage (airborne.ts), flight: legs down and a little bent, arms out to the sides (the flail is added on top). */
+export const AIR_READY: FallPoseSpec = SYM({
+  lumbar: [5], neck: [10], head: [5],
+  shoulder_: [30, 40, 0], elbow_: [30], wrist_: [0],
+  hip_: [20, 5], knee_: [30], ankle_: [-5],
+});
+/** Airborne, tuck (speeds a rotation up): knees to the chest, back rounded, arms in, chin tucked. */
+export const AIR_TUCK: FallPoseSpec = SYM({
+  lumbar: [30], thoracic: [20], neck: [30], head: [15],
+  shoulder_: [60, 10, 0], elbow_: [100], wrist_: [0],
+  hip_: [110, 5], knee_: [125], ankle_: [10],
+});
+/** Airborne, layout (slows a rotation down): body straight, arms up. */
+export const AIR_LAYOUT: FallPoseSpec = SYM({
+  lumbar: [0], neck: [5],
+  shoulder_: [150, 25, 0], elbow_: [10], wrist_: [0],
+  hip_: [0, 5], knee_: [5], ankle_: [0],
+});
+/** Airborne, last airBraceTime before a feet-first landing: legs reach down with bent knees, arms forward and out, chin in. */
+export const AIR_BRACE: FallPoseSpec = SYM({
+  lumbar: [10], neck: [25], head: [10],
+  shoulder_: [45, 35, 0], elbow_: [35], wrist_: [0],
+  hip_: [30, 8], knee_: [35], ankle_: [5],
+});
+/** Feet-first landing: absorb (knees and hips give, trunk forward over the feet, arms forward). */
+export const AIR_ABSORB: FallPoseSpec = SYM({
+  lumbar: [10], thoracic: [5], neck: [20], head: [5],
+  shoulder_: [60, 25, 0], elbow_: [40], wrist_: [0],
+  hip_: [45, 8], knee_: [80], ankle_: [25],
+});
+/** Small landing, rising: a slight crouch (the capture-point feedback is added on ankles and hips). */
+export const AIR_STAND: FallPoseSpec = SYM({
+  lumbar: [3], neck: [5],
+  shoulder_: [15, 15, 0], elbow_: [20], wrist_: [0],
+  hip_: [8, 5], knee_: [12], ankle_: [3],
+});
+/** High landing: crumple (legs fold fully, ankles plantarflexed so the body sits back off its feet, trunk forward, chin
+ *  tucked); arms from AIR_GUARD_ARMS. */
+export const AIR_CRUMPLE: FallPoseSpec = SYM({
+  lumbar: [35], thoracic: [25], neck: [35], head: [20],
+  hip_: [90, 10], knee_: [130], ankle_: [-15],
+});
+/** Long drop: forearms up beside the head (head guard), chin tucked (used for the arms and neck only). */
+export const AIR_GUARD_ARMS: FallPoseSpec = SYM({
+  neck: [30], head: [15],
+  clavicle_: [10, 15], shoulder_: [100, -5, 40], elbow_: [120], wrist_: [0],
+});
+/** Small landing (to stand up from): knees and ankles give, the trunk stays near upright over the feet. */
+export const AIR_SOFT: FallPoseSpec = SYM({
+  lumbar: [5], neck: [10],
+  shoulder_: [40, 25, 0], elbow_: [30], wrist_: [0],
+  hip_: [40, 8], knee_: [65], ankle_: [22],
+});

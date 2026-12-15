@@ -36,6 +36,9 @@ import { JOINT_SLOT_RIG, KIND_SPECS, LIMB_ARM_L, LIMB_ARM_R, zoneOf, ZONE_SPECS,
  *  import locomotion): the condition it walks with. */
 export interface InjuryLocomotionHandle {
   setCondition(c: { strength?: number; favourLeft?: number; favourRight?: number; holding?: boolean }): void;
+  /** Optional, once per step after setCondition: the legs' capabilities (0..1, 1 = sound) before the favour rules (an
+   *  animated walker limps on them). */
+  setLegs?(left: number, right: number): void;
   /** Optional: a wound the hand will go to was just made. An animation-driven walker hands the body to physics here
    *  (a kinematic arm cannot reach); a physical walker needs nothing. */
   onWound?(): void;
@@ -1055,6 +1058,7 @@ export class InjuryDirector {
       const k = this.locoCond;
       k.strength = m.strength; k.favourLeft = fl; k.favourRight = fr; k.holding = this.reachWound >= 0;
       this.loco.setCondition(k);
+      this.loco.setLegs?.(on ? m.limb[2]! : 1, on ? m.limb[3]! : 1);
     }
     if (fl === this.favourCmdL && fr === this.favourCmdR) return;
     const bal = this.runningBalance();

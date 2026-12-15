@@ -44,6 +44,7 @@ import { ArmSolver, ARM_DOFS } from '../../ik/armSolver.js';
 import type { QueryHit } from '../../../backend/types.js';
 import { hypot2 } from '../../../core/math.js';
 import { easeModes, easePose } from './ease.js';
+import { AirborneStage } from './airborne.js';
 
 const DEG = Math.PI / 180;
 const STRIDE = 13;
@@ -73,6 +74,9 @@ export interface FallParams {
   impactBraceTone: number; impactBraceTime: number; yieldRamp: number;
   injuredArmL: boolean; injuredArmR: boolean; injuredLegL: boolean; injuredLegR: boolean;
   capArmL: number; capArmR: number; capLegL: number; capLegR: number; impairedTone: number; impairedDamping: number;
+  air: boolean; airDelay: number; airMinFlight: number; airLongFlight: number; airFadeIn: number; airFlail: number; airFlailFreq: number; airBraceTime: number; airLead: number; airLegTone: number;
+  airSmallSpeed: number; airHighSpeed: number; airRecover: boolean; airRecoverSpeed: number; airStandTime: number; airQuietSpeed: number; airQuietTime: number; airLandTone: number; airLandDamping: number;
+  airAbsorbTone: number; airHipTone: number; airAbsorbTime: number; airCrumpleTone: number;
 }
 
 /** Live, read-only view of the fall state (for tools and tests). */
@@ -223,6 +227,8 @@ export class BodyFall {
   /** Host hook, called once when the fall takes the body (descent: at the end of the wait): stops the body-owning layers
    * below (set by startFall / startDescent; null when the host manages the layers itself). */
   hostRelease: (() => void) | null = null;
+  /** The airborne stage (airborne.ts; air* params): flight, orientation, brace and landing before the first impact. */
+  readonly air: AirborneStage;
   private dcS1 = 0;
   private dcS2 = 0;
   private dcHold = 0;
@@ -354,6 +360,7 @@ export class BodyFall {
     this.spU = rig.partNames.indexOf('spine_upper');
     this.spX = rig.partNames.indexOf('spine_lumbar');
     this.spY = rig.partNames.indexOf('spine_thoracic');
+    this.air = new AirborneStage(rig, params);
     this.debug = { phase: PHASE_PROTECT, weights: this.w, dominant: 4, magnitude: 0, timeToImpact: Infinity, impactAt: Number.NaN, restClass: -1, restPick: new Int8Array(6).fill(-1) };
   }
 
@@ -384,6 +391,7 @@ export class BodyFall {
     this.lowered = 0; this.rollLow = 0; this.rollDone = 0; this.assistOn = 0;
     this.stallT = 0;
     this.stallAt = -1;
+    this.air.reset();
     {
       const st = ctx.sensors.states, fl = this.feet[0]! * STRIDE, fr = this.feet[1]! * STRIDE;
       this.rayO[0] = 0.5 * (st[fl]! + st[fr]!); this.rayO[1] = Math.max(st[fl + 1]!, st[fr + 1]!) + 0.3; this.rayO[2] = 0.5 * (st[fl + 2]! + st[fr + 2]!);
@@ -787,7 +795,10 @@ export class BodyFall {
     if (phase === PHASE_PROTECT && p.reach > 0 && this.dc === 0) this.reachUpdate(ctx);
     else if (this.dc > 0 && phase < PHASE_REST && this.armK > 0) this.descentReach(ctx);
     if (p.descendArmYield > 0) this.armYieldUpdate(ctx, phase);
+    // airborne stage (before the first impact; not in a staged descent or knocked out): blended over the protective pose
+    if (this.dc === 0 && this.ko === 0) this.air.update(ctx, phase, S[12]!, S[13]!, S[1] === S[1]);
     this.write(ctx, phase);
+    if (this.air.weight > 0 && this.dc === 0 && this.ko === 0) this.air.write(ctx, this.capB, Math.min(1, Math.max(0, p.consciousness)), Math.min(1, Math.max(0, p.strength)));
     // knocked out (koRelease): no extra substeps either, the body is a plain ragdoll (measured: with the fall's substeps a
     // seated knockout left a hand creeping on the floor in 1/10 seeds and settled up to 5.3 s; without, 3.0 s like the ragdoll)
     ctx.out.minSubsteps = phase < PHASE_SETTLE && this.ko === 0 ? p.fallSubsteps : 0;
