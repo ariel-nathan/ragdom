@@ -31,8 +31,14 @@ export function qaxis(ax: number, ay: number, az: number, angle: number): Q {
 }
 /** Angle (rad) between two rotations. */
 export function qangle(a: ArrayLike<number>, b: ArrayLike<number>): number {
-  const d = Math.abs(a[0]! * b[0]! + a[1]! * b[1]! + a[2]! * b[2]! + a[3]! * b[3]!);
-  return 2 * Math.acos(Math.min(1, d));
+  // from the relative rotation conj(b) * a: 2 atan2(|vector part|, |w|). (2 acos(|a . b|) has a noise floor of about
+  // 1e-3 rad from rounding in the dot product near 1: with the arms' 3 deg rest abduction a float32 bone rotation read 5.3e-4
+  // where the true difference is far below it.)
+  const w = b[3]! * a[3]! + b[0]! * a[0]! + b[1]! * a[1]! + b[2]! * a[2]!;
+  const x = b[3]! * a[0]! - b[0]! * a[3]! - b[1]! * a[2]! + b[2]! * a[1]!;
+  const y = b[3]! * a[1]! - b[1]! * a[3]! - b[2]! * a[0]! + b[0]! * a[2]!;
+  const z = b[3]! * a[2]! - b[2]! * a[3]! - b[0]! * a[1]! + b[1]! * a[0]!;
+  return 2 * Math.atan2(Math.hypot(x, y, z), Math.abs(w));
 }
 
 /** Seeded pseudo random numbers for test poses. */
