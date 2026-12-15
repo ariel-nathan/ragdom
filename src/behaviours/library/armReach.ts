@@ -656,8 +656,9 @@ export const armReach = defineBehaviour({
     // palm square on, inside the limits). Re-solved for the shoulder joints 0.38 m apart (scripts/dev/present-solve.ts:
     // FK clearance to the trunk; the candidates then run on the real-physics reach table of the arm sites, both bodies): 60/-20/40/100, solved on 0.46 m
     // shoulders with the upper arm resting on the chest (0.2 mm in), drove it 21 mm into the chest here and the other
-    // hand missed the elbow (arm sites 44/50); 75/-8/50/100 lies on the chest as before (2 mm off) and reaches 50/50.
-    const PRESENT_HIGH = Float64Array.of(75 * DEG, -8 * DEG, 50 * DEG, 100 * DEG);
+    // hand missed the elbow (arm sites 44/50); 75/-10/50/100 lies on the chest as before (2 mm in) and reaches 50/50, also
+    // at 20 velocity iterations (full reach table 220/220; -8 left the right shoulder lying on the side and standing balanced).
+    const PRESENT_HIGH = Float64Array.of(75 * DEG, -10 * DEG, 50 * DEG, 100 * DEG);
     // for the upper arm the arm comes out to the side and a little forward with the elbow half bent:
     // the front-outer face opens to the other hand and the forearm points forward, out of the way
     // (held across the chest, as for the shoulder, the forearm and hand caught the reaching hand
