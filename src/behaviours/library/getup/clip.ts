@@ -65,8 +65,15 @@ export interface GetUpPoseSource {
   readonly endsStanding: boolean;
   /** True when this source is the mirror image of an authored one (informative). */
   readonly mirrored?: boolean;
+  /** What the clip asks of the body (selection, select.ts): 'fit' only for a strong uninjured character, 'tired' is
+   * preferred by a weakened one; default 'normal'. */
+  readonly demand?: GetUpDemand;
+  /** Steepest ground (deg) the clip is played on (selection; default: any). */
+  readonly maxSlope?: number;
   sample(t: number, out: GetUpSample): void;
 }
+
+export type GetUpDemand = 'fit' | 'normal' | 'tired';
 
 export function createGetUpSample(rig: RigInfo): GetUpSample {
   const J = rig.jointCount;
@@ -101,6 +108,8 @@ export interface KeyframeClipInfo {
   readonly supportArm: 'l' | 'r' | 'both' | 'none';
   readonly standTime: number;
   readonly endsStanding: boolean;
+  readonly demand?: GetUpDemand;
+  readonly maxSlope?: number;
 }
 
 /** A clip sampled from dense baked frames (linear root position, slerped rotations; contacts and stage of the frame). */
@@ -114,6 +123,8 @@ export class KeyframeClip implements GetUpPoseSource {
   readonly standTime: number;
   readonly endsStanding: boolean;
   readonly mirrored = false;
+  readonly demand: GetUpDemand;
+  readonly maxSlope: number;
   readonly frames: BakedFrames;
   private readonly J: number;
 
@@ -125,6 +136,8 @@ export class KeyframeClip implements GetUpPoseSource {
     this.supportArm = info.supportArm;
     this.standTime = info.standTime;
     this.endsStanding = info.endsStanding;
+    this.demand = info.demand ?? 'normal';
+    this.maxSlope = info.maxSlope ?? 90;
     this.frames = frames;
     this.J = jointCount;
     this.duration = (frames.count - 1) / frames.rate;
@@ -164,6 +177,8 @@ export function mirrorGetUpSource(rig: RigInfo, src: GetUpPoseSource): GetUpPose
     standTime: src.standTime,
     endsStanding: src.endsStanding,
     mirrored: !src.mirrored,
+    demand: src.demand,
+    maxSlope: src.maxSlope,
     sample(t: number, out: GetUpSample): void {
       src.sample(t, tmp);
       mirrorPose(rig, tmp.pose, out.pose);

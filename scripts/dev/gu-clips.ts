@@ -1,6 +1,7 @@
 // Dev: build the built-in get-up clips, print the validation numbers per key and per bake, and write an HTML page of
-// side / front / top views of every key and of frames every 0.2 s (SVG), for looking at them.
-//   npx tsx scripts/dev/gu-clips.ts [outDir] [clipName]     (SINEW_SPINE=4 for the 21-part rig)
+// side views of every key and of frames every 0.25 s (SVG; GU_FRONT=1 adds front and top views of the keys), and a
+// contact sheet (sheet-<parts>.html: one row per clip, 10 side views at even times with the stage and the planted contacts).
+//   npx tsx scripts/dev/gu-clips.ts [outDir] [clipName,...]     (SINEW_SPINE=4 for the 21-part rig)
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createRigInfo } from '../../src/rig/rigInfo.js';
@@ -28,8 +29,7 @@ function rotv(q: ArrayLike<number>, o: number, v: number[]): number[] {
 }
 
 /** SVG of the body in states st: view 'side' (z right, y up), 'front' (x left→ drawn mirrored: -x right), 'top' (z up, -x right). */
-function svgBody(view: 'side' | 'front' | 'top', contacts: number[], label: string): string {
-  const W = 150, H = 125, s = 62;
+function svgBody(view: 'side' | 'front' | 'top', contacts: number[], label: string, W = 150, H = 125, s = 62): string {
   const proj = (p: number[]): [number, number] => {
     if (view === 'side') return [W / 2 + s * p[2]!, H - 12 - s * p[1]!];
     if (view === 'front') return [W / 2 - s * p[0]!, H - 12 - s * p[1]!];
@@ -83,9 +83,12 @@ function svgBody(view: 'side' | 'front' | 'top', contacts: number[], label: stri
 }
 
 mkdirSync(outDir, { recursive: true });
+const CN = ['hL', 'hR', 'kL', 'kR', 'fL', 'fR'];
+const sheet: string[] = [`<html><head><title>get-up contact sheet (${rig.partCount} parts)</title></head><body style="font-family:sans-serif;margin:4px">`,
+  `<h2 style="font-size:14px">Get-up clips, ${rig.partCount}-part body: side view (z right, y up; blue = left limbs, red = right, green dot = COM projected to the ground). 10 even times per clip; label: time, stage, planted contacts.</h2><table style="border-collapse:collapse">`];
 const html: string[] = ['<html><body style="font-family:sans-serif;margin:2px"><style>svg{margin:1px!important}h3{font-size:11px;margin:2px}</style>'];
 for (const spec of BUILTIN_CLIPS) {
-  if (only && spec.name !== only) continue;
+  if (only && !only.split(',').includes(spec.name)) continue;
   const t0 = performance.now();
   const b = buildClip(rig, spec);
   const ms = performance.now() - t0;
@@ -105,9 +108,23 @@ for (const spec of BUILTIN_CLIPS) {
     const nm = ['hL', 'hR', 'kL', 'kR', 'fL', 'fR', 'com'];
     console.log('      ' + nm.map((n, c) => `${n}(${kp[3 * c]!.toFixed(2)},${kp[3 * c + 1]!.toFixed(2)},${kp[3 * c + 2]!.toFixed(2)})`).join(' '));
     html.push(svgBody('side', [], `k${i} ${ks.stage ?? ''}`));
+    if (process.env.GU_FRONT) html.push(svgBody('front', [], `k${i}`), svgBody('top', [], `k${i}`));
   });
   html.push('</div><div>');
   const smp = createGetUpSample(rig);
+  {
+    const row: string[] = [`<tr><td style="font-size:11px;vertical-align:top;width:90px"><b>${spec.name}</b><br>${b.clip.duration.toFixed(2)} s<br>from ${spec.startPose}<br>step ${spec.stepLeg ?? 'both'}, arms ${spec.supportArm}</td>`];
+    for (let k = 0; k < 10; k++) {
+      const t = (k / 9) * b.clip.duration;
+      b.clip.sample(t, smp);
+      forwardKinematics(rig, smp.pose, smp.rootPosition, smp.rootRotation, st, PS);
+      const c: string[] = [];
+      for (let q = 0; q < 6; q++) if (smp.contact[q]! > 0.5) c.push(CN[q]!);
+      const stg = b.clip.stages[smp.stage]?.name ?? '';
+      row.push(`<td>${svgBody('side', [], `${t.toFixed(2)}s ${stg} [${c.join(' ')}]`, 130, 110, 54).replace(' side c:', '')}</td>`);
+    }
+    sheet.push(row.join('') + '</tr>');
+  }
   for (let t = 0; t <= b.clip.duration + 1e-6; t += 0.25) {
     b.clip.sample(t, smp);
     forwardKinematics(rig, smp.pose, smp.rootPosition, smp.rootRotation, st, PS);
@@ -118,5 +135,8 @@ for (const spec of BUILTIN_CLIPS) {
   html.push('</div>');
 }
 html.push('</body></html>');
+sheet.push('</table></body></html>');
+writeFileSync(join(outDir, `sheet-${rig.partCount}.html`), sheet.join('\n'));
+console.log(`wrote ${join(outDir, `sheet-${rig.partCount}.html`)}`);
 writeFileSync(join(outDir, `clips-${rig.partCount}.html`), html.join('\n'));
 console.log(`\nwrote ${join(outDir, `clips-${rig.partCount}.html`)}`);

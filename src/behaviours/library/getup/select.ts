@@ -7,8 +7,16 @@
  *  - Alignment: the heading that best turns the clip's first pelvis rotation onto the measured one (the twist about the
  *    vertical of q_measured · q_clip⁻¹), and the origin that puts the clip's first pelvis over the measured pelvis.
  *  - Cost: residual pelvis rotation after the alignment (rad) + 0.3 · mean joint angle difference (rad, weighted) + 0.8 if
- *    the clip's start class is not the measured one; injuries add: the stepping leg is the disabled one +5, a disabled arm
- *    that the clip leans on +0.5.
+ *    the clip's start class is not the measured one; injuries add: the stepping leg is the disabled one +5 (a clip that
+ *    rises on both legs, stepLeg null, too), a disabled arm that the clip leans on +0.5; a 'fit' clip for a character
+ *    below FIT_VIGOUR (strength or a limb's capability) +5.
+ *  - Variety (varyOrder): every clip within VARY_MARGIN of the best cost may play. One is drawn at random (seeded by the
+ *    caller, so deterministic) with weight exp(-(cost - best) / VARY_TEMP), × REPEAT_WEIGHT for the clip played last time
+ *    (either mirror image), × the demand weight ('tired' clips: TIRED_WEIGHT_WEAK for a weakened character, else
+ *    TIRED_WEIGHT_FIT); the rest follow by the same draw, then the others by cost. The host can exclude clips by name and
+ *    force them: a forced clip goes first when its cost is within FORCE_MARGIN of the best (it matches the way the body
+ *    lies; a forced clip that does not is ignored, never played from a wrong start). The caller may turn the draw off
+ *    (AnimatedGetUp: on ground steeper than 5 deg, where the clips were judged in cost order).
  *  - Room (sweepClip): the aligned clip sampled every sweepDt s; every part swept (sphere cast) from its previous sample
  *    and from the pelvis to it, against the world's static and prop bodies; a hit on a surface steeper than walkable
  *    (normal y < groundCos) blocks the clip at that time, with that part. The ground itself never blocks.
@@ -66,6 +74,82 @@ export interface SelectOptions {
   /** -1 none, 0 left, 1 right. */
   disabledLeg: number;
   disabledArm: number;
+  /** The weakest of strength and the four limb capabilities, 0..1 (default 1: healthy). */
+  vigour?: number;
+}
+
+/** Below this vigour a 'fit' clip is ranked out; at or above it a 'tired' clip is less likely. */
+export const FIT_VIGOUR = 0.9;
+export const VARY_MARGIN = 0.3;
+export const VARY_TEMP = 0.15;
+export const REPEAT_WEIGHT = 0.25;
+export const TIRED_WEIGHT_WEAK = 3;
+export const TIRED_WEIGHT_FIT = 0.5;
+export const FORCE_MARGIN = 0.6;
+
+export interface VarietyOptions {
+  /** Any 32-bit integer; the same seed and ranking give the same order. */
+  seed: number;
+  /** Name of the clip played last time ('' = none; a mirror image counts as the same clip). */
+  last: string;
+  vigour: number;
+  /** Clip names to play first when they fit (an authored name covers its mirror image too: 'supineSit' = 'supineSit~m'). */
+  force?: readonly string[];
+  /** Clip names never to play (same naming). */
+  exclude?: readonly string[];
+  /** False: no draw, the cost order (force and exclude still apply). Default true. */
+  draw?: boolean;
+}
+
+/** An authored clip's name for a source (its mirror image's '~m' dropped). */
+export const baseClipName = (name: string): string => (name.endsWith('~m') ? name.slice(0, -2) : name);
+const named = (list: readonly string[] | undefined, name: string): boolean => !!list && (list.includes(name) || list.includes(baseClipName(name)));
+
+/** mulberry32: a small deterministic PRNG in [0, 1). */
+function rng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * The order in which to try the ranked candidates (see the file comment): forced ones that fit, then the varied draw
+ * among those near the best, then the rest by cost; excluded ones dropped. `ranked` is rank()'s output (best first).
+ * Each entry keeps its index in `ranked` (the cost rank). Allocates (once per attempt).
+ */
+export function varyOrder(ranked: readonly GetUpCandidate[], opt: VarietyOptions): { cand: GetUpCandidate; costRank: number; how: 'forced' | 'drawn' | 'next' }[] {
+  const out: { cand: GetUpCandidate; costRank: number; how: 'forced' | 'drawn' | 'next' }[] = [];
+  const pool = ranked.map((cand, costRank) => ({ cand, costRank })).filter((e) => !named(opt.exclude, e.cand.source.name));
+  if (pool.length === 0) return out;
+  const best = pool[0]!.cand.cost;
+  const used = new Set<number>();
+  for (const e of pool) {
+    if (named(opt.force, e.cand.source.name) && e.cand.cost <= best + FORCE_MARGIN) { out.push({ ...e, how: 'forced' }); used.add(e.costRank); }
+  }
+  const near = opt.draw === false ? [] : pool.filter((e) => !used.has(e.costRank) && e.cand.cost <= best + VARY_MARGIN);
+  const w = near.map((e) => {
+    let x = Math.exp(-(e.cand.cost - best) / VARY_TEMP);
+    if (opt.last && baseClipName(e.cand.source.name) === baseClipName(opt.last)) x *= REPEAT_WEIGHT;
+    if (e.cand.source.demand === 'tired') x *= opt.vigour < FIT_VIGOUR ? TIRED_WEIGHT_WEAK : TIRED_WEIGHT_FIT;
+    return x;
+  });
+  const r = rng(opt.seed);
+  while (near.length > 0) {
+    let sum = 0;
+    for (const x of w) sum += x;
+    let u = r() * sum, k = 0;
+    while (k < near.length - 1 && u >= w[k]!) { u -= w[k]!; k++; }
+    out.push({ ...near[k]!, how: 'drawn' });
+    used.add(near[k]!.costRank);
+    near.splice(k, 1); w.splice(k, 1);
+  }
+  for (const e of pool) if (!used.has(e.costRank)) out.push({ ...e, how: 'next' });
+  return out;
 }
 
 /** Joint weights for the start-pose distance (by name prefix). */
@@ -127,7 +211,8 @@ export class GetUpSelector {
       }
       const jointErr = jw > 0 ? js / jw : 0;
       let cost = rootErr + 0.3 * jointErr + (src.startPose === this.pose ? 0 : 0.8);
-      if (opt.disabledLeg >= 0 && src.stepLeg === (opt.disabledLeg === 0 ? 'l' : 'r')) cost += 5;
+      if (opt.disabledLeg >= 0 && (src.stepLeg === null || src.stepLeg === (opt.disabledLeg === 0 ? 'l' : 'r'))) cost += 5;
+      if (src.demand === 'fit' && (opt.vigour ?? 1) < FIT_VIGOUR) cost += 5;
       if (opt.disabledArm >= 0 && (src.supportArm === 'both' || src.supportArm === (opt.disabledArm === 0 ? 'l' : 'r'))) cost += 0.5;
       // origin: the clip's first pelvis over the measured pelvis
       const cp = this.smp.rootPosition, c = Math.cos(yaw), s = Math.sin(yaw);
