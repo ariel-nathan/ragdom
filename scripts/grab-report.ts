@@ -1,7 +1,7 @@
 /**
  * Hands report (grab / hang / brace / ledge catch).
  *   npm run grab:report -- [--family grab,hang,brace,ledge] [--filter substr] [--seeds 1,...,10] [--jobs N] [--name x] [--no-determinism]
- * SINEW_SPINE=4 runs the 21-part body. Writes reports/grab-<name>/summary.json and report.md.
+ * RAGDOM_SPINE=4 runs the 21-part body. Writes reports/grab-<name>/summary.json and report.md.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -27,7 +27,7 @@ const selected = HANDS_SCENARIOS.filter((s) => (!fams || fams.includes(s.family)
 const seeds = values.seeds ? values.seeds.split(',').map(Number) : [...HANDS_SEEDS];
 const jobs = Math.min(8, values.jobs ? Number(values.jobs) : defaultJobs());
 const tasks = selected.flatMap((s) => seeds.map((seed) => ({ scenario: s.name, seed })));
-const body = process.env.SINEW_SPINE === '4' ? 'spine4 (21 parts)' : 'default (19 parts)';
+const body = process.env.RAGDOM_SPINE === '4' ? 'spine4 (21 parts)' : 'default (19 parts)';
 const outDir = resolve(root, `reports/grab-${values.name}`);
 mkdirSync(outDir, { recursive: true });
 const workerFile = new URL('./grab-worker.ts', import.meta.url);

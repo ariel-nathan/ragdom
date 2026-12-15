@@ -24,7 +24,7 @@ const require = createRequire(import.meta.url);
 /** Inline SVG of the wordmark (the same stroke font as the OG image). */
 function wordmarkSvg(word: string, cls: string): string {
   const { lines, dots, width } = wordStrokes(word);
-  const pad = 0.16, top = 1.62, bottom = -0.16;
+  const pad = 0.16, top = 1.62, bottom = -0.66; // room for the d's ascender and the g's descender
   const vbW = width + pad * 2, vbH = top - bottom;
   const fmt = (n: number): string => n.toFixed(3);
   const d = lines.map((l) => 'M' + l.map((p) => `${fmt(p[0] + pad)} ${fmt(top - p[1])}`).join('L')).join('');
@@ -102,11 +102,11 @@ function measure(bundle: OutputBundle): { shell: { raw: number; gz: number }; de
 
 function sitePlugin(): Plugin {
   return {
-    name: 'sinew-site',
+    name: 'ragdom-site',
     transformIndexHtml: {
       order: 'post',
       handler(html, ctx) {
-        html = html.replace(/<!--WORDMARK:([a-z-]+)-->/g, (_, cls: string) => wordmarkSvg('sinew', cls));
+        html = html.replace(/<!--WORDMARK:([a-z-]+)-->/g, (_, cls: string) => wordmarkSvg('ragdom', cls));
         html = html.replace(/<pre([^>]*)><code class="lang-(ts|sh)">([\s\S]*?)<\/code><\/pre>/g, (_, attrs: string, lang: string, body: string) =>
           `<pre${attrs}><code class="lang-${lang}">${highlight(unescapeHtml(body), lang)}</code></pre>`);
         if (ctx.bundle) {

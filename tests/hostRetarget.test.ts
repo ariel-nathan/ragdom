@@ -2,7 +2,7 @@
  * docs/HOSTS.md: the retargeting recipe for a host with its own skeleton. The function in the guide is read out of the
  * markdown and run here, against a real world, so the text cannot drift from what works.
  *
- *  - a toy host built at sinew's own proportions: every driven bone must land on the simulated joint (this needs the
+ *  - a toy host built at ragdom's own proportions: every driven bone must land on the simulated joint (this needs the
  *    rest-orientation term: the clavicles have a 90 degree rest orientation);
  *  - the same host at 1.2x proportions: every segment keeps the host's own length, whatever the pose;
  *  - blend and follow bones;
@@ -72,7 +72,7 @@ async function standingAndPushed(def?: ReturnType<typeof createHumanoid>): Promi
 describe.each([['19 parts', undefined], ['21 parts', createHumanoid({ spineSegments: 4 })]])('docs/HOSTS.md retarget, %s', (_n, def) => {
   const { retarget, qmul, qrot } = loadRetarget();
 
-  it('at sinew proportions every driven bone lands on the simulated joint', async () => {
+  it('at ragdom proportions every driven bone lands on the simulated joint', async () => {
     const { world, c, poses } = await standingAndPushed(def);
     const rig = c.rig;
     const host = toyHost(rig, 1);
@@ -157,7 +157,7 @@ describe('docs/HOSTS.md axis conversion', () => {
   const { qrot } = loadRetarget();
   const axisAngle = (axis: V3, a: number): Q4 => { const l = len(axis), s = Math.sin(a / 2) / l; return [axis[0] * s, axis[1] * s, axis[2] * s, Math.cos(a / 2)]; };
 
-  // B: columns are where sinew's +X, +Y, +Z land. Each case: rotate a vector in sinew, convert; or convert, rotate in host.
+  // B: columns are where ragdom's +X, +Y, +Z land. Each case: rotate a vector in ragdom, convert; or convert, rotate in host.
   const cases: [string, number[][]][] = [
     ['facing -Z, Y up', [[-1, 0, 0], [0, 1, 0], [0, 0, -1]]],
     ['Z up, facing +Y, left at -X', [[-1, 0, 0], [0, 0, 1], [0, 1, 0]]],
@@ -165,9 +165,9 @@ describe('docs/HOSTS.md axis conversion', () => {
   ];
   it.each(cases)('%s: converting the rotation turns the converted vectors the same way', (_n, B) => {
     const q = axisAngle([0.3, -0.8, 0.5], 1.1), v: V3 = [0.4, -1.2, 0.7];
-    const viaSinew = mul(B, qrot(q, v));                 // rotate in sinew, then convert the result
+    const viaRagdom = mul(B, qrot(q, v));                 // rotate in ragdom, then convert the result
     const viaHost = qrot(convertQuat(B, q), mul(B, v));  // convert both, rotate in the host
-    for (let k = 0; k < 3; k++) expect(viaHost[k]!).toBeCloseTo(viaSinew[k]!, 12);
+    for (let k = 0; k < 3; k++) expect(viaHost[k]!).toBeCloseTo(viaRagdom[k]!, 12);
   });
   it('the documented examples have the documented determinants', () => {
     expect(det(cases[0]![1])).toBe(1);

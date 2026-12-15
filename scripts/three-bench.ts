@@ -9,7 +9,7 @@
  */
 import v8 from 'node:v8';
 import { FIXED_DT } from '../src/core/types.js';
-import { SinewDebugView, SinewSim, SinewSkin, addGround } from '../src/three/index.js';
+import { RagdomDebugView, RagdomSim, RagdomSkin, addGround } from '../src/three/index.js';
 
 const arg = (name: string, def: string): string => { const i = process.argv.indexOf(`--${name}`); return i >= 0 ? process.argv[i + 1]! : def; };
 const frames = Number(arg('frames', '600'));
@@ -23,13 +23,13 @@ function stat(samples: number[], bytes: number): Stat {
 }
 
 async function run(n: number, mode: 'step' | 'skin' | 'debug'): Promise<{ frame: Stat; view: Stat }> {
-  const sim = await SinewSim.create({ seed: 1 });
+  const sim = await RagdomSim.create({ seed: 1 });
   addGround(sim.world);
   const views: { update(f: Float32Array): void }[] = [];
   for (let i = 0; i < n; i++) {
     const c = sim.spawn({ position: [(i % 5) * 1.5, 0, Math.floor(i / 5) * 1.5] });
-    if (mode === 'skin') views.push(SinewSkin.create(c));
-    if (mode === 'debug') views.push(new SinewDebugView(c));
+    if (mode === 'skin') views.push(RagdomSkin.create(c));
+    if (mode === 'debug') views.push(new RagdomDebugView(c));
   }
   // views attach themselves to the character (updated inside sim.update); time them alone as well
   for (let i = 0; i < 120; i++) sim.update(FIXED_DT); // settle and warm the JIT

@@ -1,7 +1,7 @@
 /**
  * The four-segment spine variant (21 parts, src/rig/variants.ts) on the real world (Jolt): it stands on bodyBalanceB
  * through a chest push, and a chest shot gets the two-hand stacked hold the 19-part body gets. The full judges run
- * with SINEW_SPINE=4 (phase2:decide --spine 4, phase3/phase4/locomotion reports with the variable set).
+ * with RAGDOM_SPINE=4 (phase2:decide --spine 4, phase3/phase4/locomotion reports with the variable set).
  */
 import { describe, expect, it } from 'vitest';
 import { createWorld } from '../../../src/world/index.js';

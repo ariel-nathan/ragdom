@@ -34,7 +34,7 @@ describe('spine4 variant', () => {
   it('is off by default: createHumanoid() and defaultHumanoid() are HUMANOID (19 parts, no split)', () => {
     expect(createHumanoid()).toBe(HUMANOID);
     expect(createHumanoid({ spineSegments: 2 })).toBe(HUMANOID);
-    if (process.env.SINEW_SPINE !== '4') expect(defaultHumanoid()).toBe(HUMANOID);
+    if (process.env.RAGDOM_SPINE !== '4') expect(defaultHumanoid()).toBe(HUMANOID);
     expect(spineSplitOf(HUMANOID)).toBeUndefined();
     expect(trunkPartNames(HUMANOID)).toEqual(['spine_lower', 'spine_upper']);
     expect(legacyBodiesOf(HUMANOID, 'spine_upper')).toEqual(['spine_upper']);

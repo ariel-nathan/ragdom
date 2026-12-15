@@ -9,7 +9,7 @@
 import * as THREE from 'three';
 import { POSE_STRIDE } from '../core/types.js';
 import { partPointToWorld, partRestDirToWorld, partRestToWorld } from '../behaviours/bodyFrame.js';
-import type { SinewCharacter, SinewView } from './character.js';
+import type { RagdomCharacter, RagdomView } from './character.js';
 
 export interface DebugViewOptions {
   /** Added to this parent right away (usually the scene). */
@@ -51,7 +51,7 @@ function shapeGeometry(shape: import('../core/types.js').ShapeDesc): THREE.Buffe
   }
 }
 
-export class SinewDebugView implements SinewView {
+export class RagdomDebugView implements RagdomView {
   readonly object = new THREE.Group();
   /** Show / hide each layer at any time. */
   showShapes: boolean;
@@ -69,12 +69,12 @@ export class SinewDebugView implements SinewView {
   private readonly tmpB = new Float64Array(3);
   private disposed = false;
 
-  constructor(readonly character: SinewCharacter, options: DebugViewOptions = {}) {
+  constructor(readonly character: RagdomCharacter, options: DebugViewOptions = {}) {
     this.showShapes = options.shapes ?? true;
     this.showJoints = options.joints ?? true;
     this.showWounds = options.wounds ?? true;
     this.axisLength = options.axisLength ?? 0.07;
-    this.object.name = 'sinew-debug';
+    this.object.name = 'ragdom-debug';
     const def = character.rig.def;
     for (const part of def.parts) {
       const side = part.name.endsWith('_l') ? 'l' : part.name.endsWith('_r') ? 'r' : 'c';

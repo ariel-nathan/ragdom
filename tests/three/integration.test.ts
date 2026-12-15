@@ -1,5 +1,5 @@
 /**
- * Headless integration of the binding: a real world (Jolt) stepped through SinewSim, skins and debug view attached, no
+ * Headless integration of the binding: a real world (Jolt) stepped through RagdomSim, skins and debug view attached, no
  * renderer. The skeleton must match the body transforms, interpolation must sit between steps, runs must be deterministic.
  */
 import * as THREE from 'three';
@@ -7,23 +7,23 @@ import { describe, expect, it, vi } from 'vitest';
 import { FIXED_DT } from '../../src/core/types.js';
 import { createHumanoid } from '../../src/rig/variants.js';
 import {
-  CharacterPicker, SinewDebugView, SinewSim, SinewSkin, SinewSkinSource, addGround, enableGetUp, enableWalking, shoot,
+  CharacterPicker, RagdomDebugView, RagdomSim, RagdomSkin, RagdomSkinSource, addGround, enableGetUp, enableWalking, shoot,
 } from '../../src/three/index.js';
-import type { SinewCharacter, SinewEventType } from '../../src/three/index.js';
+import type { RagdomCharacter, RagdomEventType } from '../../src/three/index.js';
 import { HASH0, hashFloats, mixamoToy, qangle, qconj, qmul, qrot } from './helpers.js';
 import type { Q } from './helpers.js';
 
 // Several of these simulate seconds of physics; on a loaded machine the default 5 s is too tight.
 vi.setConfig({ testTimeout: 120000 });
 
-async function makeSim(seed = 1): Promise<SinewSim> {
-  const sim = await SinewSim.create({ seed });
+async function makeSim(seed = 1): Promise<RagdomSim> {
+  const sim = await RagdomSim.create({ seed });
   addGround(sim.world);
   return sim;
 }
 
 /** Bone world matrix (decomposed) of bone `b` of a skin. */
-function boneTransform(skin: SinewSkin, b: number): { pos: number[]; rot: Q } {
+function boneTransform(skin: RagdomSkin, b: number): { pos: number[]; rot: Q } {
   const e = skin.bones[b]!.matrixWorld.elements;
   const m = new THREE.Matrix4().fromArray(e);
   const p = new THREE.Vector3(), q = new THREE.Quaternion(), s = new THREE.Vector3();
@@ -35,8 +35,8 @@ describe.each([['19 parts', undefined], ['21 parts', 4 as const]])('skin follows
   it('every part bone equals the physics body motion times its fitted rest offset, after the character was pushed around', async () => {
     const sim = await makeSim();
     const hero = sim.spawn({ position: [0, 0, 0], ...(spine ? { spineSegments: spine } : {}) });
-    const skin = SinewSkin.create(hero);
-    const debug = new SinewDebugView(hero);
+    const skin = RagdomSkin.create(hero);
+    const debug = new RagdomDebugView(hero);
     expect(hero.partCount).toBe(spine ? 21 : 19);
     for (let i = 0; i < 45; i++) sim.update(FIXED_DT);
     shoot(new CharacterPicker(sim).pickRay([0.05, 1.3, 3], [0, 0, -1])!, { kind: 'blunt', impulse: 60 });
@@ -78,7 +78,7 @@ describe('a loaded model through the binding', () => {
     const sim = await makeSim();
     const hero = sim.spawn({ position: [0, 0, 0] });
     const toy = mixamoToy();
-    const source = SinewSkinSource.fromModel(toy.root, hero.rig.def);
+    const source = RagdomSkinSource.fromModel(toy.root, hero.rig.def);
     expect(source.report).toMatch(/driven by parts/);
     const skin = source.instantiate(hero);
     expect(skin.meshes.length).toBe(1);
@@ -155,9 +155,9 @@ async function runScene(seed: number, frames: readonly number[]): Promise<{ hash
   const sim = await makeSim(seed);
   const a = sim.spawn({ position: [0, 0, 0] });
   const b = sim.spawn({ position: [1.4, 0, 0.3], spineSegments: 4 });
-  const sa = SinewSkin.create(a), sb = SinewSkin.create(b);
+  const sa = RagdomSkin.create(a), sb = RagdomSkin.create(b);
   const events: string[] = [];
-  for (const type of ['wound', 'balanceLost', 'fallStart', 'stage'] as SinewEventType[]) sim.on(type, (e) => events.push(`${e.character.id}:${type}@${e.time.toFixed(4)}`));
+  for (const type of ['wound', 'balanceLost', 'fallStart', 'stage'] as RagdomEventType[]) sim.on(type, (e) => events.push(`${e.character.id}:${type}@${e.time.toFixed(4)}`));
   const picker = new CharacterPicker(sim);
   let stepAt = 0;
   const run = (seconds: number): void => {
@@ -173,7 +173,7 @@ async function runScene(seed: number, frames: readonly number[]): Promise<{ hash
   run(1.5);
   sim.step(); // land on a whole step so frame = state
   let h = HASH0;
-  for (const c of [a, b] as SinewCharacter[]) h = hashFloats(h, c.poseCurr);
+  for (const c of [a, b] as RagdomCharacter[]) h = hashFloats(h, c.poseCurr);
   for (const s of [sa, sb]) h = hashFloats(h, s.fit.boneWorld);
   void stepAt;
   const out = { hash: h, steps: sim.steps, bones: sa.bones.length + sb.bones.length, events };
@@ -204,7 +204,7 @@ describe('events', () => {
     const sim = await makeSim();
     const hero = sim.spawn({ position: [0, 0, 0], injury: { timeScale: 10 } });
     const seen: string[] = [];
-    for (const t of ['hit', 'wound', 'bleedStart', 'stage', 'death', 'unconscious', 'fallStart', 'balanceLost'] as SinewEventType[]) hero.on(t, () => seen.push(t));
+    for (const t of ['hit', 'wound', 'bleedStart', 'stage', 'death', 'unconscious', 'fallStart', 'balanceLost'] as RagdomEventType[]) hero.on(t, () => seen.push(t));
     for (let i = 0; i < 30; i++) sim.update(FIXED_DT);
     const h = new CharacterPicker(sim).pickRay([0.02, 1.35, 3], [0, 0, -1])!;
     expect(h.character).toBe(hero);
@@ -223,7 +223,7 @@ describe('events', () => {
     const sim = await makeSim();
     const hero = sim.spawn({ position: [0, 0, 0] });
     const seen: string[] = [];
-    for (const t of ['balanceLost', 'fallStart', 'fallSettled'] as SinewEventType[]) sim.on(t, (e) => seen.push(`${t}:${e.character.id}`));
+    for (const t of ['balanceLost', 'fallStart', 'fallSettled'] as RagdomEventType[]) sim.on(t, (e) => seen.push(`${t}:${e.character.id}`));
     for (let i = 0; i < 30; i++) sim.update(FIXED_DT);
     hero.push('spine_upper', [0, 0, 700]);
     for (let i = 0; i < 60 * 6; i++) sim.update(FIXED_DT);
@@ -293,7 +293,7 @@ describe('lifecycle', () => {
     const sim = await makeSim();
     const a = sim.spawn({ position: [0, 0, 0] }), b = sim.spawn({ position: [2, 0, 0] });
     expect(sim.driver).toBe(a);
-    const skin = SinewSkin.create(b);
+    const skin = RagdomSkin.create(b);
     a.update(FIXED_DT); // the driver steps the sim
     expect(sim.steps).toBe(1);
     b.update(FIXED_DT); // not the driver: no step

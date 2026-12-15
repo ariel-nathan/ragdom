@@ -1,7 +1,7 @@
 // Dev: build the built-in get-up clips, print the validation numbers per key and per bake, and write an HTML page of
 // side views of every key and of frames every 0.25 s (SVG; GU_FRONT=1 adds front and top views of the keys), and a
 // contact sheet (sheet-<parts>.html: one row per clip, 10 side views at even times with the stage and the planted contacts).
-//   npx tsx scripts/dev/gu-clips.ts [outDir] [clipName,...]     (SINEW_SPINE=4 for the 21-part rig)
+//   npx tsx scripts/dev/gu-clips.ts [outDir] [clipName,...]     (RAGDOM_SPINE=4 for the 21-part rig)
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createRigInfo } from '../../src/rig/rigInfo.js';

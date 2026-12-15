@@ -16,7 +16,7 @@ import type { LiveSession } from './liveWorld';
 
 export type HandsMode = 'off' | 'brace' | 'grab';
 export type PropMode = 'none' | 'wall' | 'bar';
-const KEY = 'sinew.sandbox.hands';
+const KEY = 'ragdom.sandbox.hands';
 const WALL_DIST = 0.55, BAR_Y = 2.0, BAR_Z = 0.05;
 
 interface Stored { mode?: HandsMode; prop?: PropMode }

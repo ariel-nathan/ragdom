@@ -3,7 +3,7 @@
  * function of (name, seed) that builds its own world, runs it and returns an analysis; `handsChecks` turns that into
  * pass/fail checks. Seeds vary the setup deterministically (push time ±0.1 s, push direction ±5 deg, wall distance
  * ±2 cm, target point ±1.5 cm, spawn heading ±3 deg) so ten seeds are ten different runs. The rig is the default
- * humanoid (SINEW_SPINE=4 selects the 21-part body).
+ * humanoid (RAGDOM_SPINE=4 selects the 21-part body).
  *
  * Families:
  *   grab-<L|R>-<x>-<y>-<z>   stand (bodyBalanceB), reach a static knob (r 2.5 cm) with armReach, attach, hold 1 s, release

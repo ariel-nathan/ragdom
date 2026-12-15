@@ -1,6 +1,6 @@
 // @ts-nocheck
 // Search protective phase 3 runs that end seated and propped on straight loaded arms with P3_FALL (default restUnload off),
-// and runs whose end pose has joints at limits without the rest ease. Usage: [SINEW_SPINE=4] npx tsx scripts/dev/s4-propsearch.ts <regex> [nSeeds] [mode prop|ease]
+// and runs whose end pose has joints at limits without the rest ease. Usage: [RAGDOM_SPINE=4] npx tsx scripts/dev/s4-propsearch.ts <regex> [nSeeds] [mode prop|ease]
 import { runScenario } from '../../src/harness/runner.js';
 import { PHASE3_SCENARIOS } from '../../src/harness/scenarios/phase3/index.js';
 import { createWorld } from '../../src/world/index.js';

@@ -11,7 +11,7 @@ import type { RigDefinition } from '../../src/rig/types.js';
 import { SkeletonFit } from '../../src/skeleton/fit.js';
 import { buildMannequin } from '../../src/skeleton/mannequin.js';
 import { m4Decompose } from '../../src/skeleton/math.js';
-import { SinewSkinSource } from '../../src/three/skin.js';
+import { RagdomSkinSource } from '../../src/three/skin.js';
 import { buildBoneMap } from '../../src/three/boneMap.js';
 import { lcg, mixamoToy, qaxis, qangle, qconj, qmul, qrot } from './helpers.js';
 import type { Q } from './helpers.js';
@@ -114,7 +114,7 @@ describe('a model skeleton (Mixamo names, T-pose) fitted to the rig', () => {
   for (const [name, rig] of RIGS) {
     it(`${name}: joints land on the rig anchors, the mesh is scaled to the rig, limbs follow their bodies`, () => {
       const toy = mixamoToy();
-      const src = SinewSkinSource.fromModel(toy.root, rig);
+      const src = RagdomSkinSource.fromModel(toy.root, rig);
       expect(src.boneMap!.missingParts).toEqual([]);
       const fit = src.makeFit();
       rig.parts.forEach((part, p) => {
@@ -156,10 +156,10 @@ describe('a model skeleton (Mixamo names, T-pose) fitted to the rig', () => {
   });
 });
 
-describe('SinewSkin bones against the fit (Three.js layer)', () => {
+describe('RagdomSkin bones against the fit (Three.js layer)', () => {
   it('the skinned vertices of a mannequin part move with their body', () => {
     const rig = HUMANOID;
-    const src = SinewSkinSource.mannequin(rig);
+    const src = RagdomSkinSource.mannequin(rig);
     const fit = src.makeFit();
     const rnd = lcg(3);
     const frame = frameOf(rig, (pos, rot) => {

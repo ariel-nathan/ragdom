@@ -23,7 +23,7 @@ import { defaultHumanoid, spineSplitOf } from '../../../src/rig/variants.js';
 
 // The rest-ease and rest-unload tests need a phase 3 run that ends in the state they act on (joints at their limits /
 // seated on locked straight arms). Which run does that depends on the body: today's 19-part rig and the four-segment
-// spine variant (SINEW_SPINE=4) end those runs differently, so each body has its own case. The checks are the same.
+// spine variant (RAGDOM_SPINE=4) end those runs differently, so each body has its own case. The checks are the same.
 const SPLIT = spineSplitOf(defaultHumanoid()) !== undefined;
 const EASE_CASE = SPLIT ? { name: 'p3-push100-315@protective', seed: 1 } : { name: 'p3-push100-315@protective', seed: 9 };
 const PROP_CASE = SPLIT ? { name: 'p3-ledge-backward@protective', seed: 1 } : { name: 'p3-slope-up-backward@protective', seed: 2 };

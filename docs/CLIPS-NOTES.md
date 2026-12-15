@@ -1,6 +1,6 @@
 # Clips: baked animation for the animated mode
 
-Real animation clips (Quaternius Universal Animation Library, Standard tier, CC0) fitted to sinew's body, and a pose
+Real animation clips (Quaternius Universal Animation Library, Standard tier, CC0) fitted to ragdom's body, and a pose
 source that plays them (`createClipGait`), interchangeable with the procedural stand-in (`createAnimatedGait`). The
 procedural source stays the library default (see "Default" below); the playground uses the clips.
 
@@ -29,7 +29,7 @@ const smp = new ClipSampler(rig, clips.get('Walk_Loop')!);  // either body varia
 const fr = createClipFrame(rig);                        // reusable output
 smp.sample(time, fr, mirror?);   // loops wrap (root motion composed across loops), one-shots clamp
 smp.samplePhase(phase, fr, mirror?);
-// fr.pose: joint deltas (rig.jointCount × 4, xyzw, sinew's D convention) — targets for the pose solver
+// fr.pose: joint deltas (rig.jointCount × 4, xyzw, ragdom's D convention) — targets for the pose solver
 // fr.pelvisPos (heading frame: x left, y up = height above ground, z forward), fr.pelvisRot
 // fr.rootVel (heading frame), fr.yawRate, fr.root (x, z, yaw integrated from time 0)
 // fr.contact[0|1] (left, right: 1 = planted), fr.phase (0..1; 0 = left touchdown for the loops)
@@ -62,27 +62,27 @@ Conventions, verified from the data (rest FK of the skin):
 - Faces +Z: toe − ankle = (0, −0.088, +0.228) on both feet.
 - Left = +X: `thigh_l` at x +0.089, `thigh_r` at −0.089.
 - Right-handed, quaternions xyzw (glTF). SI metres.
-- So the same axes as sinew: no axis conversion. Root motion: the RM root bone moves along +Z (walk: 1.30 m in 1.333 s);
+- So the same axes as ragdom: no axis conversion. Root motion: the RM root bone moves along +Z (walk: 1.30 m in 1.333 s);
   the in-place file's root stays put.
 
-Scale: legs by the leg-length ratio k = sinew hip height / source hip height = 0.9434 / 0.932 = 1.0121, applied to root
+Scale: legs by the leg-length ratio k = ragdom hip height / source hip height = 0.9434 / 0.932 = 1.0121, applied to root
 motion, pelvis translation and sole positions.
 
-Bone map (source → sinew joint, child part):
+Bone map (source → ragdom joint, child part):
 
-| sinew part | source bone(s) | rest offset |
+| ragdom part | source bone(s) | rest offset |
 |---|---|---|
 | pelvis (root) | pelvis | identity (14.5° rest direction mismatch = anatomy) |
 | spine_lower | slerp(spine_01, spine_02, ½) | identity |
 | spine_upper | spine_03 | identity |
 | neck / head | neck_01 / Head | identity |
-| upperarm, forearm, hand (l/r) | upperarm, lowerarm, hand | shortest rotation (T-pose arms vs sinew's hanging arms: 90°), then the upper arm twisted about its own axis (below) |
+| upperarm, forearm, hand (l/r) | upperarm, lowerarm, hand | shortest rotation (T-pose arms vs ragdom's hanging arms: 90°), then the upper arm twisted about its own axis (below) |
 | clavicle | not driven (identity) | the 38.5° mismatch would need retraction past the ±25° limit |
 | thigh, shin, foot (l/r) | thigh, calf, foot | legs re-solved by IK to the source soles (below) |
-| fingers, toes (`ball`), twist bones, IK bones | dropped | sinew has none |
+| fingers, toes (`ball`), twist bones, IK bones | dropped | ragdom has none |
 
-Steps per clip: sample at 60 Hz; source FK; world deltas Δ per sinew part; joint delta D = Δparent⁻¹ Δchild; upper arm
-twisted about its own axis so that the sinew elbow hinge axis is perpendicular to the source's upper arm / forearm plane
+Steps per clip: sample at 60 Hz; source FK; world deltas Δ per ragdom part; joint delta D = Δparent⁻¹ Δchild; upper arm
+twisted about its own axis so that the ragdom elbow hinge axis is perpendicular to the source's upper arm / forearm plane
 (read from the rig's elbow axis and rest arm; weighted by how bent the elbow is, full above ~20°): without it the shortest
 rest rotation leaves the hinge axis up to 45° off the bend plane in the jog / sprint, the hinge projection then bends
 the forearm in the wrong plane (forearm direction error 17.5° mean / 45° max, elbows flared out, forearms not crossing
@@ -96,14 +96,14 @@ correction (stance: lowest corner to 0; swing: never below); root velocity / yaw
 
 Per clip (bake report, measured):
 
-| clip | frames | natural speed on sinew (m/s) | src root / in-place stance | duty | clamping | slip before → after lock (mean / max m/s) |
+| clip | frames | natural speed on ragdom (m/s) | src root / in-place stance | duty | clamping | slip before → after lock (mean / max m/s) |
 |---|---|---|---|---|---|---|
 | Idle_Loop | 150 | 0 | – | 1 | none (elbow off-axis 3°, moved to wrist) | – |
 | Walk_Loop | 80 | 0.987 | 0.975 / 0.946 | 0.662 | wrist ≤ 2.5° (mean 0.35°) | 0.153 / 0.81 → 0.0088 / 0.369 |
 | Jog_Fwd_Loop | 56 | 5.42 | 5.36 / 5.97 | 0.161 | hip ≤ 11.3° (mean 1.4°, 21 % of frames > 1°), ankle ≤ 3.9°, thoracic ≤ 3.6° | 0.80 / 1.39 → 0.197 / 0.574 |
 | Sprint_Loop | 40 | 8.35 | 8.25 / 9.01 | 0.125 | small | 0.77 / 1.08 → 0.004 / 0.01 |
 | Crouch_Idle_Loop | 176 | 0 | – | 1 | ankle_r ~11° throughout, thoracic 3.5° | → 0.009 |
-| Crouch_Fwd_Loop | 120 | 0.759 | – / 0.602 | 0.775 / 0.70 | **ankle up to 53° (mean 25°)**: sinew's 25° dorsiflexion limit | 0.25 / 1.5 → 0.16 / 0.70 |
+| Crouch_Fwd_Loop | 120 | 0.759 | – / 0.602 | 0.775 / 0.70 | **ankle up to 53° (mean 25°)**: ragdom's 25° dorsiflexion limit | 0.25 / 1.5 → 0.16 / 0.70 |
 
 Notes:
 
@@ -111,9 +111,9 @@ Notes:
   source is like that, not a scale bug. Their contact duty is short (0.16 / 0.13).
 - The source walk's stance foot slides ~4.7 cm forward at the other foot's heel strike and its toe dips 1.2 cm under the
   ground (source artifacts; the lock and ground pass remove them).
-- Crouch on sinew is poor: the feet cannot stay flat at the crouch depth within the ankle limit (stance sole up to 13 cm
-  off the ground in the crouch walk). A limit question (sinew dorsiflexion 25°), not hidden.
-- Stance corner height after the bake: walk ≤ 2.9 cm, jog ≤ 3.3 cm (the rigid sinew foot cannot follow the toe break).
+- Crouch on ragdom is poor: the feet cannot stay flat at the crouch depth within the ankle limit (stance sole up to 13 cm
+  off the ground in the crouch walk). A limit question (ragdom dorsiflexion 25°), not hidden.
+- Stance corner height after the bake: walk ≤ 2.9 cm, jog ≤ 3.3 cm (the rigid ragdom foot cannot follow the toe break).
 
 ## The clip gait
 

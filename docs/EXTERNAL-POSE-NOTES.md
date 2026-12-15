@@ -24,7 +24,7 @@ The full field-by-field contract is the doc comment of `src/behaviours/library/l
 
 - **Heading frame**: x = character's left, y = up, z = forward; heading 0 faces world +Z, positive turns toward +X;
   world = R_y(heading) · local. Metres, radians, seconds, m/s, rad/s; quaternions (x, y, z, w).
-- **pose** (4 per joint): the joint rotation D_j in sinew's convention R_child = R_parent · R0_parent⁻¹ · D_j · R0_child
+- **pose** (4 per joint): the joint rotation D_j in ragdom's convention R_child = R_parent · R0_parent⁻¹ · D_j · R0_child
   (R0 = rest part rotation; equivalently, with rest-relative world rotations W = R · R0⁻¹, D_j = W_parent⁻¹ · W_child).
   Identity = the rest pose. **weight** per joint: 0 = the solver uses identity for that joint.
 - **pelvisRotation**: the pelvis' absolute rotation (R0 included) in the heading frame.
@@ -34,7 +34,7 @@ The full field-by-field contract is the doc comment of `src/behaviours/library/l
   (no integration of rootVelocity); NaN = not given (the root integrates rootVelocity / yawRate as before).
 - **rootVelocity** (heading frame) and **yawRate**: what the root moves by when there is no anchor; also the velocity
   the body has when it is handed to physics.
-- **contact** [left, right]: 1 = the foot is meant to be down. With planting (the default for sinew's own gaits) a foot
+- **contact** [left, right]: 1 = the foot is meant to be down. With planting (the default for ragdom's own gaits) a foot
   is planted when its flag is 1 and the clip's lowest sole corner is within 8 mm of the ground; a released foot is not
   re-planted until its flag drops to 0 and rises again.
 - **plantFeet** (source property, new): `false` = the animated mode does no planting and no leg IK; the body is the
@@ -46,7 +46,7 @@ The full field-by-field contract is the doc comment of `src/behaviours/library/l
 ```ts
 const src = createExternalPoseSource(character.rig, {
   clock: world,                   // required: the step being prepared ends at world.time + FIXED_DT
-  boneRest?: quat | 'rig' | { [part]: quat },   // the host bone's world rotation in sinew's rest pose at heading 0
+  boneRest?: quat | 'rig' | { [part]: quat },   // the host bone's world rotation in ragdom's rest pose at heading 0
   pelvisAnchor?: 'hips' | 'com' | offset,       // what setPelvisPosition gives (default the hip joints' midpoint)
   derive?: { [part]: { between: [a, b], t } | { copy: part } | 'parent' },
   plantFeet?: false, maxPredict?: 0.1, maxGap?: 0.25, minSpan?: 0.012, teleportSpeed?: 25, contactHeight?: 0.03,
@@ -54,7 +54,7 @@ const src = createExternalPoseSource(character.rig, {
 const anim = new AnimatedLocomotion(world, character, { source: src });
 anim.enable();
 // per rendered frame, after the host animated its skeleton for the time it will draw:
-src.setRotation('thigh_l', boneWorldQuat);   // for each bone that stands for a sinew part (name or index)
+src.setRotation('thigh_l', boneWorldQuat);   // for each bone that stands for a ragdom part (name or index)
 src.setPelvisPosition(x, y, z);              // host coordinates
 src.setHeading(h); src.setFootContact(l, r); // optional
 src.commit(renderTime);                      // world.time's clock
@@ -69,9 +69,9 @@ Exported from `src/behaviours/library/locomotion/animated/index.ts` (`createExte
 export there makes it public in the bundle).
 
 **Rest mapping.** The host's bone rotation Q is mapped to the rest-relative W = Q · boneRest⁻¹. `boneRest` is what the
-host's bone reports when the character stands in sinew's rest pose (upright, arms hanging, facing +Z): one quaternion
+host's bone reports when the character stands in ragdom's rest pose (upright, arms hanging, facing +Z): one quaternion
 for all bones (a skeleton whose bones rest turned 180° about Y passes that one rotation), per part, or `'rig'` (the host
-passes sinew's own part rotations, e.g. read back from `readStates`). Tested: the same pose given with a global and a
+passes ragdom's own part rotations, e.g. read back from `readStates`). Tested: the same pose given with a global and a
 per-part 180° rest gives the same shadow to 1e-5 rad.
 
 **Derived parts** (when the host does not set them in a frame; `derive` overrides per part):
@@ -96,7 +96,7 @@ before the jump carries on (measured: without it the step after the jump moved t
 step; with it the shadow's pelvis never exceeds 1.6 m/s while walking at 1.0 m/s through a rebase and a 6 m teleport).
 
 **plantFeet: false** (default): the solver's follow mode: root at the anchor, every joint from the sample, no planting,
-no IK, no stagger offset. `true`: sinew plants the feet and solves the legs (the legs then leave the host pose; see the
+no IK, no stagger offset. `true`: ragdom plants the feet and solves the legs (the legs then leave the host pose; see the
 table).
 
 **Allocation.** No array per part or per frame; the history is a 16-frame ring. A few tens of bytes per frame remain
@@ -105,7 +105,7 @@ over 700 B). The animated-locomotion step allocation test (< 2 kB per step) stil
 
 ### Measured: shadow vs host part positions
 
-Synthetic host (`tests/behaviours/externalHost.ts`): sinew's clip gait played by a "host" that integrates its own root,
+Synthetic host (`tests/behaviours/externalHost.ts`): ragdom's clip gait played by a "host" that integrates its own root,
 recorded at 1440 Hz, rendered at 30 / 60 / 144 Hz, pushed with `boneRest: 'rig'`, `pelvisAnchor: 'com'`. Error = the
 largest distance of any part's centre of mass from the host's at the end of every 60 Hz step in animated mode (cm;
 mean / p95 / max over the window). Standing 1.0-2.4 s, walking 1.4 m/s 4.5-7 s, walking while turning 0.4 rad/s 7.5-10 s.

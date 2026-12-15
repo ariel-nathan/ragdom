@@ -1,6 +1,6 @@
 // @ts-nocheck
 // Per seed of one phase 4 scenario: pass, failing checks (value), and the hand-to-wound distance every EVERY steps (cm).
-// Usage: [SINEW_SPINE=4] npx tsx scripts/dev/s4-p4.ts <scenario> [seeds 1,2,..] [track]
+// Usage: [RAGDOM_SPINE=4] npx tsx scripts/dev/s4-p4.ts <scenario> [seeds 1,2,..] [track]
 import { runScenario } from '../../src/harness/index.js';
 import { PHASE4_SCENARIOS } from '../../src/harness/scenarios/phase4/index.js';
 import { createWorld } from '../../src/world/index.js';

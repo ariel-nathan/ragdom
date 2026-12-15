@@ -1,6 +1,6 @@
 # Hosts without Three.js
 
-How to drive sinew from a game that has its own renderer and its own model format (plain ES modules, WebGPU, a custom
+How to drive ragdom from a game that has its own renderer and its own model format (plain ES modules, WebGPU, a custom
 engine). Everything here is checked against the code at this commit; where something was measured or tested the test is
 named, and what was not verified is said so. API reference: [API.md](API.md). Three.js hosts: [INTEGRATION.md](INTEGRATION.md).
 
@@ -10,29 +10,29 @@ named, and what was not verified is said so. API reference: [API.md](API.md). Th
 
 | file | what | raw / gzip | use when |
 |---|---|---|---|
-| `dist/sinew.js` | the whole renderer-free API, minified ES module, the Jolt WASM inlined (base64) | 4,936 / 1,308 kB | default: one file, no other request, no bundler, no import map |
-| `dist/sinew-wasm.js` + `dist/jolt-physics.wasm.wasm` | the same, WASM as a separate file | 2,285 + 1,980 / 512 + 736 kB | you want the browser to compile the WASM while it downloads, or to cache it apart from the code. The `.wasm` must sit next to the `.js` (the module finds it relative to its own URL; the loader takes no option to move it). Serve it as `application/wasm`; with another type the browser falls back to a slower path |
-| `dist/sinew-three.js` | the Three.js binding, plus a re-export of everything in `sinew.js`. It imports `./sinew.js` (same folder) and `three` | 31 / 11 kB | Three.js hosts. Load it **together with** `dist/sinew.js`; `three` comes from an import map or a bundler |
+| `dist/ragdom.js` | the whole renderer-free API, minified ES module, the Jolt WASM inlined (base64) | 4,936 / 1,308 kB | default: one file, no other request, no bundler, no import map |
+| `dist/ragdom-wasm.js` + `dist/jolt-physics.wasm.wasm` | the same, WASM as a separate file | 2,285 + 1,980 / 512 + 736 kB | you want the browser to compile the WASM while it downloads, or to cache it apart from the code. The `.wasm` must sit next to the `.js` (the module finds it relative to its own URL; the loader takes no option to move it). Serve it as `application/wasm`; with another type the browser falls back to a slower path |
+| `dist/ragdom-three.js` | the Three.js binding, plus a re-export of everything in `ragdom.js`. It imports `./ragdom.js` (same folder) and `three` | 31 / 11 kB | Three.js hosts. Load it **together with** `dist/ragdom.js`; `three` comes from an import map or a bundler |
 | `dist/types/**/*.d.ts` | declarations (`tsc`, declarations only; entries `dist/types/index.d.ts` and `dist/types/three/index.d.ts`), self-contained (Jolt's own declarations are copied to `dist/types/vendor/jolt-physics`) | | TypeScript hosts |
 
-On npm (package name not final), the same files are the package entries: `.` is `dist/sinew.js`, `./three` is
-`dist/sinew-three.js`, `./wasm` is `dist/sinew-wasm.js`. In a checkout, `package.json` `exports` point at the same files, so
+On npm (package name not final), the same files are the package entries: `.` is `dist/ragdom.js`, `./three` is
+`dist/ragdom-three.js`, `./wasm` is `dist/ragdom-wasm.js`. In a checkout, `package.json` `exports` point at the same files, so
 `npm run build:lib` first. Nothing in this repository imports itself by package name; tests and the sandbox use relative
 paths into `src/`.
 
 ```js
-import { createWorld, FIXED_DT, POSE_STRIDE } from './sinew.js';
+import { createWorld, FIXED_DT, POSE_STRIDE } from './ragdom.js';
 const world = await createWorld({ seed: 1 });   // instantiates Jolt (once per loaded copy of the module)
 ```
 
-One copy of the engine per page. `sinew.js` and `sinew-three.js` share it (`sinew-three.js` imports `./sinew.js`; it holds
-no engine code of its own), so a page using both entries has one engine and one Jolt. Do not also load `sinew-wasm.js` in
+One copy of the engine per page. `ragdom.js` and `ragdom-three.js` share it (`ragdom-three.js` imports `./ragdom.js`; it holds
+no engine code of its own), so a page using both entries has one engine and one Jolt. Do not also load `ragdom-wasm.js` in
 the same page: it carries its own copy of the engine, and two copies do not share state (bodies of one are unknown to the other).
-`sinew.js` contains no import specifier at all (tests/lib-bundle.test.ts scans for them and loads the file in node);
-`sinew-three.js` imports only `./sinew.js` and `three`. In a browser Jolt's loader never runs its node-only branch.
+`ragdom.js` contains no import specifier at all (tests/lib-bundle.test.ts scans for them and loads the file in node);
+`ragdom-three.js` imports only `./ragdom.js` and `three`. In a browser Jolt's loader never runs its node-only branch.
 
 Sizes (this commit, minified): the table above. Jolt is about two thirds of the 4.9 MB (its WASM alone is 2.0 MB
-before base64); the clip packs (walk, get-up) are about 150 kB of the roughly 0.9 MB of sinew's own code, so they are not
+before base64); the clip packs (walk, get-up) are about 150 kB of the roughly 0.9 MB of ragdom's own code, so they are not
 worth splitting out.
 
 The exported names are the list in `src/index.ts` (guarded by `tests/public-api.test.ts`). Nothing needs a deep import.
@@ -44,11 +44,11 @@ resolve `jolt-physics` (its default entry already has the WASM inlined).
 The physics runs in fixed steps of `FIXED_DT` = 1/60 s. Behaviours are tuned for it: do not change it. Rendering runs at
 the display rate, so the host keeps an accumulator.
 
-### Option A: `SinewSim` (renderer-free, in the same bundle)
+### Option A: `RagdomSim` (renderer-free, in the same bundle)
 
 ```js
-import { SinewSim } from './sinew.js';
-const sim = await SinewSim.create({ seed: 1 });
+import { RagdomSim } from './ragdom.js';
+const sim = await RagdomSim.create({ seed: 1 });
 sim.world.addStatic({ shape: { kind: 'box', halfExtents: [50, 0.5, 50] }, position: [0, -0.5, 0] });
 const hero = sim.spawn({ position: [0, 0, 0], heading: 0 });   // balance, arms, injury director and falls are wired
 hero.addView({ update(frame, character) { /* frame: POSE_STRIDE floats per part, interpolated */ }, dispose() {} });
@@ -59,7 +59,7 @@ function frame(nowMs) {                       // every rendered frame, once
 }
 ```
 
-`SinewSim.update(frameDt)` adds the frame time to an accumulator (a 60 Hz display with frames of exactly 1/60 s gives
+`RagdomSim.update(frameDt)` adds the frame time to an accumulator (a 60 Hz display with frames of exactly 1/60 s gives
 exactly one step: 1e-6 s tolerance), runs the whole steps that fit (cap: `maxFrame` 0.25 s and `maxSteps` 5 per call; the
 rest is dropped, so a hidden tab does not spiral), and hands every character's views the pose interpolated by `alpha`
 between the last two steps. The drawn pose lags the simulation by up to one step. A pelvis jump of more than 1 m between
@@ -71,14 +71,14 @@ two steps (a reset, a teleport) is shown as is, not interpolated. Per fixed step
 ### Option B: the world and your own loop
 
 ```js
-import { createWorld, bodyBalanceB, FixedStepper, POSE_STRIDE, lerpPoseFrame } from './sinew.js';
+import { createWorld, bodyBalanceB, FixedStepper, POSE_STRIDE, lerpPoseFrame } from './ragdom.js';
 const world = await createWorld({ seed: 1 });
 world.addStatic({ shape: { kind: 'box', halfExtents: [50, 0.5, 50] }, position: [0, -0.5, 0] });
 const c = world.spawnCharacter({ position: [0, 0, 0], heading: 0 });
 c.behaviours.start(bodyBalanceB);                       // the standing balance; nothing runs on a character until you start it
 const prev = new Float32Array(POSE_STRIDE * c.rig.partCount), curr = prev.slice(), draw = prev.slice();
 world.backend.readPoses(c.bodies, curr);
-const stepper = new FixedStepper();                     // the accumulator of SinewSim: 1/60 s, at most 5 steps and 0.25 s per call
+const stepper = new FixedStepper();                     // the accumulator of RagdomSim: 1/60 s, at most 5 steps and 0.25 s per call
 
 function frame(dt) {                                    // seconds of real time since the last frame
   const n = stepper.advance(dt);                        // whole fixed steps that fit; the rest of a long stall is dropped
@@ -117,7 +117,7 @@ character use `world.backend.readPoses(character.bodies, out)`: `POSE_STRIDE` (7
 - `spawnCharacter({ position })` is the point between the feet (y = ground height). Each body's position is its centre of
   mass.
 
-**A host whose axes differ.** Pick the 3x3 matrix `B` that takes sinew's axes to yours (columns: where sinew's +X, +Y, +Z
+**A host whose axes differ.** Pick the 3x3 matrix `B` that takes ragdom's axes to yours (columns: where ragdom's +X, +Y, +Z
 land), and convert at the boundary only:
 
 ```
@@ -128,7 +128,7 @@ quaternion:  (x, y, z, w) -> (s * B (x, y, z), w)   with s = det(B)  (+1 for a p
 Examples: facing -Z with Y up (a 180 degree turn about Y): `B = diag(-1, 1, -1)`. Z up and the character facing +Y, left
 at -X: `B` maps (x, y, z) to (-x, z, y), det +1. A mirror such as `diag(-1, 1, 1)` has det -1, so the rotation's vector part
 changes sign again. The headings follow from the forward direction `B (sin h, 0, cos h)`. For inputs going the other way
-(a hit from your world into sinew) apply `B` inverse. tests/hostRetarget.test.ts checks that this rule turns a rotation
+(a hit from your world into ragdom) apply `B` inverse. tests/hostRetarget.test.ts checks that this rule turns a rotation
 the way the rotated vectors say it should.
 
 ## 4. The rig data a host reads
@@ -161,13 +161,13 @@ M_i = q_i * conj(partRestRotation_i)        (world rotation that takes the rest 
 
 and it is independent of how the part's own frame is oriented (that is why the clavicles need no special case).
 
-## 5. Retargeting: the host model follows sinew
+## 5. Retargeting: the host model follows ragdom
 
-You have a mesh with its own skeleton, probably with different proportions. Sinew's parts are 19 rigid bodies, not bones.
+You have a mesh with its own skeleton, probably with different proportions. Ragdom's parts are 19 rigid bodies, not bones.
 What carries over is **rotation**; positions come from your own bone offsets.
 
-Why not copy part positions onto bones: a part position is where sinew's own segment (its length, its limb ratio, its
-shoulder width) is. If your forearm is longer than sinew's, bones placed at sinew's positions stretch or detach limbs at
+Why not copy part positions onto bones: a part position is where ragdom's own segment (its length, its limb ratio, its
+shoulder width) is. If your forearm is longer than ragdom's, bones placed at ragdom's positions stretch or detach limbs at
 every joint. Rotating your own bones down your
 own hierarchy keeps every segment rigid and every joint exactly where you modelled it, whatever the proportions.
 
@@ -175,15 +175,15 @@ The recipe, per frame, parents first:
 
 1. `M_i` for every part (above).
 2. A host bone driven by part i gets the world rotation `M_i * rest_b`, where `rest_b` is the bone's world rotation when your
-   model stands in **sinew's rest pose** (standing, arms hanging by the sides, facing +Z). If your bind pose is a T-pose
+   model stands in **ragdom's rest pose** (standing, arms hanging by the sides, facing +Z). If your bind pose is a T-pose
    or A-pose, pose the model once into the rest pose (the shortest-arc turn of each limb onto its hanging direction is
    what `SkeletonFit` does) and read the world rotations there. For a model already bound standing, `rest_b` is identity.
 3. A bone's world position is its parent's world position plus the parent's world rotation applied to the bone's own
-   local offset (the translation in your file, scaled to your units). The only position taken from sinew is the root's:
+   local offset (the translation in your file, scaled to your units). The only position taken from ragdom is the root's:
    the pelvis part's position plus `M_pelvis` applied to the vector from the pelvis body origin to your root bone in the
    rest pose (for a hip-centred root: the midpoint of the two thigh `joint.anchor`s minus `partRestPosition[pelvis]`,
    times your scale).
-4. Bones sinew has no part for: **blend** (a middle spine bone, a twist bone): the short-arc interpolation of the motions
+4. Bones ragdom has no part for: **blend** (a middle spine bone, a twist bone): the short-arc interpolation of the motions
    of the two parts around it; **follow** (fingers, toes, end bones, props): the parent's motion, so the bone keeps its
    rest pose relative to its parent.
 
@@ -209,7 +209,7 @@ const qnlerp = (a, b, t) => {                    // short-arc, normalised: fine 
  * bones: parents first. Each bone: { parent: index in bones or -1, offset: [x, y, z], rest: [x, y, z, w], and one of
  *   part: part index | blend: [partA, partB, t] | follow: true }
  *   offset = this bone's origin minus its parent's origin, in the parent's local frame (your units);
- *   rest   = this bone's world rotation with the model in sinew's rest pose.
+ *   rest   = this bone's world rotation with the model in ragdom's rest pose.
  * rootOffset: from the pelvis body origin to your root bone in the rest pose (your units).
  * poses: Float32Array(7 * partCount) from world.backend.readPoses(character.bodies, poses).
  * out: one { pos, rot, motion } per bone, written in place.
@@ -237,20 +237,20 @@ function retarget(rig, poses, bones, rootOffset, out) {
 }
 ```
 
-`out[k].pos` and `out[k].rot` are the world transform of host bone k, in sinew's axes; apply the conversion of section 3
+`out[k].pos` and `out[k].rot` are the world transform of host bone k, in ragdom's axes; apply the conversion of section 3
 to both before using them. If your bones are skinned with matrices, `bone world * inverse(bone bind world)` as usual.
-tests/hostRetarget.test.ts runs this exact function (it is read out of this file): with a host built at sinew's own
+tests/hostRetarget.test.ts runs this exact function (it is read out of this file): with a host built at ragdom's own
 proportions, every driven bone lands on the simulated joint to within the joint separation; at other proportions the
 segments keep your lengths.
 
 Notes and limits:
 
 - `SkeletonFit` (exported, no engine dependency) is the other route: it takes your bind skeleton as flat arrays, stretches
-  the bones and re-binds the mesh so that your joints coincide with sinew's, and per frame fills bone matrices
+  the bones and re-binds the mesh so that your joints coincide with ragdom's, and per frame fills bone matrices
   (`SkeletonFit.update`). That changes your mesh's proportions; the recipe above keeps them. `buildBoneMap` /
   `autoDrives` map bone names (Mixamo, VRM, Unreal tables) to parts.
-- Feet and ground: with your own proportions the soles will not sit exactly where sinew's do. Scaling the root's height
-  above the ground by your leg length over sinew's, or lowering the root until the lower sole touches the ground, is up to
+- Feet and ground: with your own proportions the soles will not sit exactly where ragdom's do. Scaling the root's height
+  above the ground by your leg length over ragdom's, or lowering the root until the lower sole touches the ground, is up to
   the host; neither was tried here.
 - Not carried over, in any route: morph targets, cloth, hair, anything attached to a bone (attach it to your bone).
 
@@ -297,7 +297,7 @@ and 20 km rows as limits): the largest distance between the two ends of a joint
 | 200 km | 130 to 160 mm and the body collapses |
 
 So keep the active characters within about 1 km of the physics origin and rebase before they leave it. The host keeps the
-true position in doubles: `origin` (double) and everything it hands to sinew is `trueWorld - origin`; everything it reads
+true position in doubles: `origin` (double) and everything it hands to ragdom is `trueWorld - origin`; everything it reads
 back gets `origin` added. That applies to every position argument: `spawnCharacter`, `addStatic`, `addProp`, `moveProp`,
 `raycast` origins, `applyImpulse` points, `applyHit` points, `Hands` targets and edges, ground queries, and to `poses`.
 Rotations, velocities and impulses are unaffected.

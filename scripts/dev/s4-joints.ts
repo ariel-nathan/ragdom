@@ -1,6 +1,6 @@
 // @ts-nocheck
 // Per physical spine joint: measured relative rotation vector (deg, parent frame: x flexion axis, z lateral, y twist) and the
-// commanded per-joint target from the final control frame (after the split). Usage: [SINEW_SPINE=4] npx tsx scripts/dev/s4-joints.ts <scenario> [seed] [t0] [t1] [every]
+// commanded per-joint target from the final control frame (after the split). Usage: [RAGDOM_SPINE=4] npx tsx scripts/dev/s4-joints.ts <scenario> [seed] [t0] [t1] [every]
 import { runScenario } from '../../src/harness/runner.js';
 import { PHASE3_SCENARIOS } from '../../src/harness/scenarios/phase3/index.js';
 import { PHASE2_SCENARIOS } from '../../src/harness/scenarios/phase2/index.js';

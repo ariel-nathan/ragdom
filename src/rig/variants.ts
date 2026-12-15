@@ -50,7 +50,7 @@
  *    (balance2/dynamics addGravityS / addGravityA) adds the follower's own gravity torque.
  *
  * Selecting it: `world.spawnCharacter({ definition: createHumanoid({ spineSegments: 4 }) })`, or process-wide
- * for tools and harness workers: SINEW_SPINE=4 in the environment makes `defaultHumanoid()` (what
+ * for tools and harness workers: RAGDOM_SPINE=4 in the environment makes `defaultHumanoid()` (what
  * World.spawnCharacter uses when no definition is given) return the variant. Unset = HUMANOID.
  */
 import type { Vec3 } from '../core/types.js';
@@ -287,9 +287,9 @@ function envVar(name: string): string | undefined {
   return p?.env?.[name];
 }
 
-/** The humanoid selected by SINEW_SPINE (2|4); HUMANOID when unset. */
+/** The humanoid selected by RAGDOM_SPINE (2|4); HUMANOID when unset. */
 export function defaultHumanoid(): RigDefinition {
-  return createHumanoid({ spineSegments: envVar('SINEW_SPINE') === '4' ? 4 : 2 });
+  return createHumanoid({ spineSegments: envVar('RAGDOM_SPINE') === '4' ? 4 : 2 });
 }
 
 /**

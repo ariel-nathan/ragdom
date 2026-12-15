@@ -1,8 +1,8 @@
 import './tune.js';
 /**
  * Early-run trace of one official scenario (dev tool, measurement only): mode, capture point vs reference, COP command, foot
- * contacts, sole tilt and corner clearances. Run with SINEW_BACKEND to compare solver settings:
- *   SINEW_BACKEND='{"penetrationSlop":0.0005}' npx tsx tests/integration/balance2/contacttrace.ts --scen rough-quiet --seed 1 --t1 2
+ * contacts, sole tilt and corner clearances. Run with RAGDOM_BACKEND to compare solver settings:
+ *   RAGDOM_BACKEND='{"penetrationSlop":0.0005}' npx tsx tests/integration/balance2/contacttrace.ts --scen rough-quiet --seed 1 --t1 2
  */
 import { runOfficial } from './official.js';
 

@@ -48,10 +48,10 @@ const head = c.rig.def.parts?.length ?? c.bodies.length;
 const out = { coreExports: Object.keys(core).length, parts: head, steps: world.stepCount, hash };
 
 if (three) {
-  for (const name of ['SinewSim', 'SinewSkin', 'addGround', 'CharacterPicker', 'shoot']) {
+  for (const name of ['RagdomSim', 'RagdomSkin', 'addGround', 'CharacterPicker', 'shoot']) {
     if (three[name] === undefined) throw new Error(`three entry has no export ${name}`);
   }
-  const sim = await three.SinewSim.create({ seed: 1 });
+  const sim = await three.RagdomSim.create({ seed: 1 });
   three.addGround(sim.world);
   sim.spawn({ position: [0, 0, 0] });
   for (let i = 0; i < 120; i++) sim.update(core.FIXED_DT);

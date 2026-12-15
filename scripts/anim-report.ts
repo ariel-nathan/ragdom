@@ -19,7 +19,7 @@ const { values } = parseArgs({ options: { seeds: { type: 'string' }, useeds: { t
 const seeds = values.seeds ? values.seeds.split(',').map(Number) : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 const useeds = values.useeds ? values.useeds.split(',').map(Number) : [1, 2, 3];
 const jobs = Math.max(1, Math.min(6, values.jobs ? Number(values.jobs) : 6));
-const spine = Number(values.spine ?? process.env.SINEW_SPINE ?? 2) === 4 ? 4 : 2;
+const spine = Number(values.spine ?? process.env.RAGDOM_SPINE ?? 2) === 4 ? 4 : 2;
 const source: 'clip' | 'procedural' = values.source === 'clip' ? 'clip' : 'procedural';
 const outDir = resolve(root, values.out!);
 const selected = ANIM_SCENARIOS.filter((s) => !values.filter || values.filter.some((f) => s.name.includes(f)));

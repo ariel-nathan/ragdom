@@ -1,6 +1,6 @@
 // @ts-nocheck
 // After the knockout mark: every 0.25 s the fastest part (linear) and the fastest-rotating part, plus their speeds.
-// Usage: [SINEW_SPINE=4] npx tsx scripts/dev/s4-ko.ts <scenario> [seed]
+// Usage: [RAGDOM_SPINE=4] npx tsx scripts/dev/s4-ko.ts <scenario> [seed]
 import { runScenario } from '../../src/harness/runner.js';
 import { PHASE3_SCENARIOS } from '../../src/harness/scenarios/phase3/index.js';
 import { createWorld } from '../../src/world/index.js';

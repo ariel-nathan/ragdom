@@ -1,5 +1,5 @@
 /**
- * Brand assets drawn from code at build time (no fonts, no images): the "sinew" wordmark as a monoline stroke font,
+ * Brand assets drawn from code at build time (no fonts, no images): the "ragdom" wordmark as a monoline stroke font,
  * and a chronophotograph (overlaid frames) of a recorded fall. Writes og.png (1200x630), apple-touch-icon.png (180x180)
  * and favicon.svg. A tiny SDF rasteriser and a PNG encoder (node:zlib) keep it dependency-free.
  */
@@ -19,6 +19,13 @@ const GLYPHS: Record<string, Glyph> = {
   i: { width: 0, paths: [[{ m: [0, 0] }, { l: [0, 1] }]], dot: [0, 1.42] },
   n: { width: 0.7, paths: [[{ m: [0, 0] }, { l: [0, 1] }], [{ m: [0, 0.58] }, { c: [[0, 1.06], [0.7, 1.06], [0.7, 0.58]] }, { l: [0.7, 0] }]] },
   e: { width: 0.78, paths: [[{ m: [0.02, 0.5] }, { l: [0.76, 0.5] }, { c: [[0.76, 1.04], [0.02, 1.04], [0.02, 0.5]] }, { c: [[0.02, -0.04], [0.62, -0.06], [0.76, 0.16]] }]] },
+  // ragdom: a, d and g share the o's bowl with a stem at its right edge; the o carries the red dot (a joint)
+  r: { width: 0.5, paths: [[{ m: [0, 0] }, { l: [0, 1] }], [{ m: [0, 0.56] }, { c: [[0, 0.92], [0.28, 1.06], [0.5, 0.95]] }]] },
+  a: { width: 0.76, paths: [[{ m: [0.39, 1.02] }, { c: [[-0.1, 1.02], [-0.1, -0.02], [0.39, -0.02]] }, { c: [[0.88, -0.02], [0.88, 1.02], [0.39, 1.02]] }], [{ m: [0.76, 1] }, { l: [0.76, 0] }]] },
+  g: { width: 0.76, paths: [[{ m: [0.39, 1.02] }, { c: [[-0.1, 1.02], [-0.1, -0.02], [0.39, -0.02]] }, { c: [[0.88, -0.02], [0.88, 1.02], [0.39, 1.02]] }], [{ m: [0.76, 1] }, { l: [0.76, -0.2] }, { c: [[0.76, -0.52], [0.2, -0.54], [0.06, -0.34]] }]] },
+  d: { width: 0.76, paths: [[{ m: [0.39, 1.02] }, { c: [[-0.1, 1.02], [-0.1, -0.02], [0.39, -0.02]] }, { c: [[0.88, -0.02], [0.88, 1.02], [0.39, 1.02]] }], [{ m: [0.76, 1.45] }, { l: [0.76, 0] }]] },
+  o: { width: 0.78, paths: [[{ m: [0.39, 1.02] }, { c: [[-0.1, 1.02], [-0.1, -0.02], [0.39, -0.02]] }, { c: [[0.88, -0.02], [0.88, 1.02], [0.39, 1.02]] }]], dot: [0.39, 0.5] },
+  m: { width: 1.1, paths: [[{ m: [0, 0] }, { l: [0, 1] }], [{ m: [0, 0.58] }, { c: [[0, 1.06], [0.55, 1.06], [0.55, 0.58]] }, { l: [0.55, 0] }], [{ m: [0.55, 0.58] }, { c: [[0.55, 1.06], [1.1, 1.06], [1.1, 0.58]] }, { l: [1.1, 0] }]] },
   w: { width: 1.04, paths: [[{ m: [0, 1] }, { l: [0.24, 0] }, { l: [0.52, 0.78] }, { l: [0.8, 0] }, { l: [1.04, 1] }]] },
 };
 const TRACK = 0.3;
@@ -201,28 +208,28 @@ export function renderBrandAssets(
       return [IVORY[0] * s, IVORY[1] * s, IVORY[2] * s];
     }, alpha);
   });
-  drawWord(og, 'sinew', 86, 318, 112, 9.5);
+  drawWord(og, 'ragdom', 86, 318, 112, 9.5);
   writeFileSync(resolve(publicDir, 'og.png'), og.png());
 
-  // ---- apple-touch-icon.png: the "s" with its red dot, on ink ----
+  // ---- apple-touch-icon.png: the "r" with a red dot, on ink ----
   const icon = new Raster(180, 180);
   background(icon, 90, 70);
   {
-    const { lines } = wordStrokes('s');
-    const xh = 92, sx = 90 - 0.36 * xh, base = 90 + xh / 2;
+    const { lines } = wordStrokes('r');
+    const xh = 92, sx = 90 - 0.42 * xh, base = 90 + xh / 2;
     const caps: { a: Pt; b: Pt; r: number }[] = [];
     for (const l of lines) for (let i = 1; i < l.length; i++) caps.push({ a: [sx + l[i - 1]![0] * xh, base - l[i - 1]![1] * xh], b: [sx + l[i]![0] * xh, base - l[i]![1] * xh], r: 9 });
     icon.paint(icon.mask(caps), IVORY);
-    icon.paint(icon.mask([{ a: [sx + 0.94 * xh, base - 1.18 * xh], b: [sx + 0.94 * xh, base - 1.18 * xh], r: 11 }]), RED);
+    icon.paint(icon.mask([{ a: [sx + 0.8 * xh, base - 0.12 * xh], b: [sx + 0.8 * xh, base - 0.12 * xh], r: 11 }]), RED);
   }
   writeFileSync(resolve(publicDir, 'apple-touch-icon.png'), icon.png());
 
   // ---- favicon.svg ----
   {
-    const { lines } = wordStrokes('s');
-    const xh = 17, sx = 16 - 0.36 * xh, base = 16 + xh / 2;
+    const { lines } = wordStrokes('r');
+    const xh = 17, sx = 16 - 0.42 * xh, base = 16 + xh / 2;
     const d = lines.map((l) => 'M' + l.filter((_, i) => i % 3 === 0 || i === l.length - 1).map((p) => `${(sx + p[0] * xh).toFixed(2)} ${(base - p[1] * xh).toFixed(2)}`).join(' L')).join(' ');
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#0c0b0a"/><path d="${d}" fill="none" stroke="#eedcc0" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="${(sx + 0.94 * xh).toFixed(2)}" cy="${(base - 1.18 * xh).toFixed(2)}" r="2.3" fill="#e5484d"/></svg>\n`;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#0c0b0a"/><path d="${d}" fill="none" stroke="#eedcc0" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="${(sx + 0.8 * xh).toFixed(2)}" cy="${(base - 0.12 * xh).toFixed(2)}" r="2.3" fill="#e5484d"/></svg>\n`;
     writeFileSync(resolve(publicDir, 'favicon.svg'), svg);
   }
   console.log('[brand] og.png, apple-touch-icon.png, favicon.svg');

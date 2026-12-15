@@ -28,7 +28,7 @@ const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 // run npm through node when its CLI script is next to the node binary (avoids a shell on Windows)
 const npmCli = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
 const npm = existsSync(npmCli) ? npmCli : process.platform === 'win32' ? 'npm.cmd' : 'npm';
-const tmp = mkdtempSync(join(tmpdir(), 'sinew-pack-'));
+const tmp = mkdtempSync(join(tmpdir(), 'ragdom-pack-'));
 const problems = [];
 
 function run(cmd, cmdArgs, cwd, quiet = false) {
@@ -108,12 +108,22 @@ if (existsSync(tsx)) {
   const pick = (o) => { try { const j = JSON.parse(o.trim()); return [j.hash, j.threeHash, j.steps, j.parts].join(); } catch { return o; } };
   if (fromSrc.status !== 0 || pick(fromSrc.stdout) !== pick(fromPkg.stdout)) problems.push('hash from the tarball differs from the hash from src/');
 } else console.log('(tsx not found, skipping the comparison with src/)');
+// the same smoke test under Bun, when it is installed (Bun reads the same "exports"; the hash must match Node's)
+{
+  const bun = process.platform === 'win32' ? 'bun.exe' : 'bun';
+  if (spawnSync(bun, ['--version'], { encoding: 'utf8' }).status === 0) {
+    const fromBun = run(bun, [smoke, pkg.name, `${pkg.name}/three`], consumer);
+    console.log('bun: ' + fromBun.stdout.trim());
+    const pick = (o) => { try { const j = JSON.parse(o.trim()); return [j.hash, j.threeHash, j.steps, j.parts].join(); } catch { return o; } };
+    if (fromBun.status !== 0 || pick(fromBun.stdout) !== pick(fromPkg.stdout)) problems.push('smoke test under Bun failed or gave another hash than Node');
+  } else console.log('(bun not found, skipping the Bun smoke test)');
+}
 
 // 5. bundlers (the ones this repo already has): a browser build of an app that imports both entries
 section('bundlers (browser build)');
 writeFileSync(join(consumer, 'app.js'), `import { createWorld, HUMANOID } from '${pkg.name}';
-import { SinewSim, addGround } from '${pkg.name}/three';
-console.log(typeof createWorld, HUMANOID.stature, typeof SinewSim, typeof addGround);
+import { RagdomSim, addGround } from '${pkg.name}/three';
+console.log(typeof createWorld, HUMANOID.stature, typeof RagdomSim, typeof addGround);
 `);
 writeFileSync(join(consumer, 'index.html'), '<!doctype html><html><body><script type="module" src="./app.js"></script></body></html>\n');
 const esbuild = join(root, 'node_modules', 'esbuild', 'bin', 'esbuild');
@@ -134,11 +144,11 @@ if (existsSync(vite)) {
 section('types (skipLibCheck off)');
 writeFileSync(join(consumer, 'check.ts'), `
 import { createWorld, HUMANOID, FIXED_DT, type World } from '${pkg.name}';
-import { SinewSim, SinewSkin, addGround } from '${pkg.name}/three';
+import { RagdomSim, RagdomSkin, addGround } from '${pkg.name}/three';
 const w: Promise<World> = createWorld({ seed: 1 });
 const n: number = HUMANOID.parts.length + FIXED_DT;
-const s: Promise<SinewSim> = SinewSim.create({ seed: 1 });
-void [w, n, s, SinewSkin, addGround];
+const s: Promise<RagdomSim> = RagdomSim.create({ seed: 1 });
+void [w, n, s, RagdomSkin, addGround];
 `);
 const tsc = join(root, 'node_modules', 'typescript', 'bin', 'tsc');
 for (const [label, moduleResolution, module] of [['bundler', 'bundler', 'esnext'], ['node16', 'node16', 'node16']]) {

@@ -45,7 +45,7 @@ code, kbd, pre { font-family: var(--mono); }
 .skip:focus { top: 12px; }
 
 /* ---- wordmark ---- */
-.wm { height: 26px; width: auto; color: var(--ivory); overflow: visible; }
+.wm { height: 33px; width: auto; color: var(--ivory); overflow: visible; }
 .wm-dot { fill: var(--red); }
 
 /* ---- masthead ---- */

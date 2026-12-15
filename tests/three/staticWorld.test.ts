@@ -3,12 +3,12 @@ import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { FIXED_DT } from '../../src/core/types.js';
 import { HUMANOID } from '../../src/rig/humanoid.js';
-import { SinewSim, addBoxCollider, addGround, addPlaneCollider, addStaticMeshes, addTrimeshCollider } from '../../src/three/index.js';
+import { RagdomSim, addBoxCollider, addGround, addPlaneCollider, addStaticMeshes, addTrimeshCollider } from '../../src/three/index.js';
 
 const PELVIS_REST_Y = HUMANOID.parts[0]!.position[1];
 
-async function standOn(build: (sim: SinewSim) => void, spawnY: number, x = 0, z = 0): Promise<number> {
-  const sim = await SinewSim.create({ seed: 1 });
+async function standOn(build: (sim: RagdomSim) => void, spawnY: number, x = 0, z = 0): Promise<number> {
+  const sim = await RagdomSim.create({ seed: 1 });
   build(sim);
   const hero = sim.spawn({ position: [x, spawnY, z] });
   for (let i = 0; i < 90; i++) sim.update(FIXED_DT);
@@ -19,7 +19,7 @@ async function standOn(build: (sim: SinewSim) => void, spawnY: number, x = 0, z 
 
 describe('colliders from meshes', () => {
   it('a rotated, scaled box mesh becomes an oriented box collider (checked through the world)', async () => {
-    const sim = await SinewSim.create({ seed: 1 });
+    const sim = await RagdomSim.create({ seed: 1 });
     const crate = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial());
     crate.scale.set(4, 0.5, 2);
     crate.position.set(3, 0.25, -1);
@@ -84,8 +84,8 @@ describe('colliders from meshes', () => {
     }
   });
 
-  it('a whole scene graph: the mode follows the geometry type, userData.sinew and the filter', async () => {
-    const sim = await SinewSim.create({ seed: 1 });
+  it('a whole scene graph: the mode follows the geometry type, userData.ragdom and the filter', async () => {
+    const sim = await RagdomSim.create({ seed: 1 });
     const root = new THREE.Group();
     const floor = new THREE.Mesh(new THREE.PlaneGeometry(50, 50), new THREE.MeshBasicMaterial());
     floor.rotation.x = -Math.PI / 2;
@@ -94,7 +94,7 @@ describe('colliders from meshes', () => {
     const rock = new THREE.Mesh(new THREE.IcosahedronGeometry(1), new THREE.MeshBasicMaterial());
     rock.position.set(-4, 1, 0);
     const decoration = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial());
-    decoration.userData.sinew = 'ignore';
+    decoration.userData.ragdom = 'ignore';
     const hidden = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial());
     hidden.visible = false;
     root.add(floor, crate, rock, decoration, hidden);

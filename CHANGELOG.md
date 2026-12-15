@@ -32,8 +32,8 @@ how to use it in a game.
   hit or blocked. Both are opt-in.
 - **Hands and grabbing (opt-in).** A finger pose layer, a grip budget, grab and hang, wall brace and ledge catch, off
   unless the host creates `Hands`.
-- **Three.js binding (`/three`).** `SinewSim` (loads Jolt, owns the world and the fixed-step clock, render
-  interpolation), `SinewCharacter` with events, skeleton retargeting for any `SkinnedMesh` (`SinewSkin`, bone-name
+- **Three.js binding (`/three`).** `RagdomSim` (loads Jolt, owns the world and the fixed-step clock, render
+  interpolation), `RagdomCharacter` with events, skeleton retargeting for any `SkinnedMesh` (`RagdomSkin`, bone-name
   tables, a built-in mannequin), a debug view, pointer picking and `shoot`/`push` helpers, colliders from meshes
   (`addGround`, `addBoxCollider`, `addTrimeshCollider`, `addStaticMeshes`), and `enableWalking` / `enableGetUp`.
   `three` (0.187 or newer) is an optional peer dependency.
@@ -45,4 +45,4 @@ how to use it in a game.
 
 - Pre-1.0: the API is not frozen. Behaviour tuning (gains, thresholds) may change between minor versions.
 
-[0.1.0]: https://github.com/ariel-nathan/sinew/releases/tag/v0.1.0
+[0.1.0]: https://github.com/ariel-nathan/ragdom/releases/tag/v0.1.0

@@ -1,4 +1,4 @@
-# sinew
+# ragdom
 
 Physically simulated humanoid characters for browser games. The body is a ragdoll of rigid parts and joints
 ([Jolt Physics](https://github.com/jrouwe/JoltPhysics.js), WebAssembly) whose joints are driven by muscles (PD
@@ -9,8 +9,8 @@ model from the bodies and adds hit picking, colliders from meshes and a debug vi
 **Demo and playground: <https://sinew.arielnathan.com>**
 
 > **Status: pre-1.0, source-first.** The API will change without notice between commits. There is no stable release
-> yet, and the package entry points currently point at the TypeScript sources (see [Install](#install)). "sinew" is
-> the project's name; the npm package is named `ragdom` (not published yet).
+> yet, and the package entry points currently point at the TypeScript sources (see [Install](#install)). The npm package
+> `ragdom` is not published yet.
 
 ## What it does today
 
@@ -56,7 +56,7 @@ that compiles TypeScript (Vite does). Physics comes from `jolt-physics` (a depen
 dependency, needed only for the Three.js binding, and is built and tested against 0.187.
 
 ```sh
-git clone <this repository> sinew && cd sinew
+git clone <this repository> ragdom && cd ragdom
 npm ci                     # installs from the lockfile
 ```
 
@@ -67,7 +67,7 @@ straight from `src/three/index`.
 
 ```ts
 import * as THREE from 'three';
-import { SinewSim, SinewSkin, addGround, CharacterPicker, shoot, enableWalking } from 'ragdom/three';
+import { RagdomSim, RagdomSkin, addGround, CharacterPicker, shoot, enableWalking } from 'ragdom/three';
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.1, 100);
@@ -76,10 +76,10 @@ const renderer = new THREE.WebGLRenderer({ antialias: true });
 document.body.append(renderer.domElement);
 scene.add(new THREE.HemisphereLight(0xffffff, 0x303642, 2));
 
-const sim = await SinewSim.create({ seed: 1 });         // loads Jolt, owns the world and the fixed-step clock
+const sim = await RagdomSim.create({ seed: 1 });         // loads Jolt, owns the world and the fixed-step clock
 addGround(sim.world);                                   // a flat collider at y = 0 (draw your own floor)
 const hero = sim.spawn({ position: [0, 0, 0] });        // standing, balancing, injury model on
-const skin = SinewSkin.create(hero, undefined, { parent: scene });  // mannequin; pass a loaded model to use yours
+const skin = RagdomSkin.create(hero, undefined, { parent: scene });  // mannequin; pass a loaded model to use yours
 const walker = enableWalking(hero);                     // opt-in: animated walking, physics takes over on a hit
 hero.on('fallSettled', () => console.log('down'));
 

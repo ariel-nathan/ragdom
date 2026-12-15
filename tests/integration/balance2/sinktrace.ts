@@ -1,7 +1,7 @@
 import './tune.js';
 /**
  * Foot embedding over one official scenario (dev tool, measurement only): per 0.25 s window the deepest sole corner below the
- * local ground (mm) per foot and the largest sole tilt (rad). Compare solver settings with SINEW_BACKEND.
+ * local ground (mm) per foot and the largest sole tilt (rad). Compare solver settings with RAGDOM_BACKEND.
  *   npx tsx tests/integration/balance2/sinktrace.ts --scen push-090-75 --seed 4
  */
 import { runOfficial } from './official.js';

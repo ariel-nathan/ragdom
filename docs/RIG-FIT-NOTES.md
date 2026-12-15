@@ -158,4 +158,4 @@ the injury director's limp and bleed-out on a fitted rig.
 
 The default path is unchanged bit for bit: a hash sample of 45 runs (all of phase 5 at seed 1, every 9th phase 4
 scenario, three walks), run in this tree and in an export of the base commit, gave identical hashes, both with the
-19-part rig and with `SINEW_SPINE=4`. The full suites were then run once; see the change's report for the numbers.
+19-part rig and with `RAGDOM_SPINE=4`. The full suites were then run once; see the change's report for the numbers.

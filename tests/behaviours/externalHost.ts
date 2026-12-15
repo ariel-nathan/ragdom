@@ -1,5 +1,5 @@
 /**
- * A synthetic "host animation" for the external pose source tests: one of sinew's own gaits (the clip gait by default,
+ * A synthetic "host animation" for the external pose source tests: one of ragdom's own gaits (the clip gait by default,
  * or the procedural createAnimatedGait) standing, starting, walking and turning, played by a host that integrates its
  * own root, sampled on a fine clock (HOST_HZ) so that the true pose is known at every time a 30 / 60 / 144 Hz renderer
  * or a 60 Hz physics step asks for.

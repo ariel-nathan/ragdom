@@ -1,5 +1,5 @@
 /**
- * Input helpers: turn a pointer / ray on the screen into a sinew hit, shot or push, as the playground does.
+ * Input helpers: turn a pointer / ray on the screen into a ragdom hit, shot or push, as the playground does.
  *
  *   const picker = new CharacterPicker(sim);
  *   canvas.addEventListener('pointerdown', (e) => {
@@ -18,13 +18,13 @@ import type { ShapeDesc, Vec3 } from '../core/types.js';
 import { POSE_STRIDE } from '../core/types.js';
 import { KIND_SPECS } from '../behaviours/library/injury/index.js';
 import type { HitKind, Wound } from '../behaviours/library/injury/index.js';
-import type { SinewCharacter } from './character.js';
-import type { SinewSim } from './sim.js';
-import type { SinewSkin } from './skin.js';
+import type { RagdomCharacter } from './character.js';
+import type { RagdomSim } from './sim.js';
+import type { RagdomSkin } from './skin.js';
 
 /** What a pick found: the character part under the ray and where. Reused by the picker's next pick. */
 export interface CharacterHit {
-  character: SinewCharacter;
+  character: RagdomCharacter;
   /** Rig part index and name. */
   part: number;
   partName: string;
@@ -69,9 +69,9 @@ export class CharacterPicker {
   private readonly d3: [number, number, number] = [0, 0, 1];
   private readonly meshHits: THREE.Intersection[] = [];
 
-  constructor(readonly sim: SinewSim, options: PickerOptions = {}) {
+  constructor(readonly sim: RagdomSim, options: PickerOptions = {}) {
     this.maxDistance = options.maxDistance ?? 100;
-    this.hit = { character: undefined as unknown as SinewCharacter, part: -1, partName: '', point: [0, 0, 0], direction: [0, 0, 1], distance: 0 };
+    this.hit = { character: undefined as unknown as RagdomCharacter, part: -1, partName: '', point: [0, 0, 0], direction: [0, 0, 1], distance: 0 };
   }
 
   /** The first thing a world ray meets, if it is a character part. `direction` need not be unit. */
@@ -121,7 +121,7 @@ export class CharacterPicker {
    */
   resolvePoint(point: ArrayLike<number>, direction: ArrayLike<number> = [0, 0, 1], maxDistance = 0.15): CharacterHit | null {
     const px = point[0]!, py = point[1]!, pz = point[2]!;
-    let best = maxDistance, bc: SinewCharacter | undefined, bp = -1;
+    let best = maxDistance, bc: RagdomCharacter | undefined, bp = -1;
     const chars = this.sim.characters;
     for (let c = 0; c < chars.length; c++) {
       const ch = chars[c]!, f = ch.frame, parts = ch.rig.def.parts;
@@ -152,7 +152,7 @@ export class CharacterPicker {
    * Pick on the drawn skins: cast a Three.js raycaster against their meshes (posed bounds refreshed first), take the
    * nearest face and map it to the nearest part with `resolvePoint`. `raycaster` is yours (set it from the camera).
    */
-  pickSkin(raycaster: THREE.Raycaster, skins: readonly SinewSkin[]): CharacterHit | null {
+  pickSkin(raycaster: THREE.Raycaster, skins: readonly RagdomSkin[]): CharacterHit | null {
     const hits = this.meshHits;
     hits.length = 0;
     for (const s of skins) {
@@ -238,7 +238,7 @@ export const AIM_SLOP_PX = 6;
  */
 export class DragAim {
   /** The pick the gesture started on (copied: the picker may be reused meanwhile). */
-  readonly hit: CharacterHit = { character: undefined as unknown as SinewCharacter, part: -1, partName: '', point: [0, 0, 0], direction: [0, 0, 1], distance: 0 };
+  readonly hit: CharacterHit = { character: undefined as unknown as RagdomCharacter, part: -1, partName: '', point: [0, 0, 0], direction: [0, 0, 1], distance: 0 };
   /** Unit world direction: the camera ray until the drag starts, then the drag in the camera plane. */
   readonly direction: [number, number, number] = [0, 0, 1];
   /** Drag strength 0..1 (0 until the drag starts). */

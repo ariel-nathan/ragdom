@@ -1,5 +1,5 @@
 /**
- * Animated walking and get-up as opt-in plugins of a SinewCharacter. They live in their own module so a game that does
+ * Animated walking and get-up as opt-in plugins of a RagdomCharacter. They live in their own module so a game that does
  * not use them does not bundle the baked animation clips (about 140 kB of source).
  *
  *   const walker = enableWalking(hero);       // animation poses the body; a hit hands it to physics, it blends back
@@ -16,7 +16,7 @@ import { AnimatedLocomotion, createClipGait } from '../behaviours/library/locomo
 import type { AnimatedLocomotionOptions, AnimMode } from '../behaviours/library/locomotion/animated/index.js';
 import { AnimatedGetUp } from '../behaviours/library/getup/index.js';
 import type { AnimatedGetUpOptions } from '../behaviours/library/getup/index.js';
-import type { SinewCharacter, SinewPlugin } from './character.js';
+import type { RagdomCharacter, RagdomPlugin } from './character.js';
 
 export interface WalkingOptions {
   /** Pose source: 'clip' (default: baked Quaternius clips fitted to the rig) or 'procedural' (the library's stand-in gait). */
@@ -29,7 +29,7 @@ export interface WalkingOptions {
   readonly locomotion?: Omit<AnimatedLocomotionOptions, 'handleFalls'>;
 }
 
-export class SinewWalker implements SinewPlugin {
+export class RagdomWalker implements RagdomPlugin {
   /** The core controller (modes, params, playClip ...). Replaced on reset: do not keep a reference across resets. */
   loco!: AnimatedLocomotion;
   private heading = 0;
@@ -39,7 +39,7 @@ export class SinewWalker implements SinewPlugin {
   private readonly startDelay: number;
   private readonly resumeAfter: number;
 
-  constructor(readonly character: SinewCharacter, private readonly options: WalkingOptions = {}) {
+  constructor(readonly character: RagdomCharacter, private readonly options: WalkingOptions = {}) {
     this.startDelay = options.startDelay ?? 0.5;
     this.resumeAfter = options.resumeAfter ?? 1.5;
     this.create();
@@ -108,22 +108,22 @@ export class SinewWalker implements SinewPlugin {
 }
 
 /** Make a character walk with animation (physics takes over on a hit). Returns the walker to command. */
-export function enableWalking(character: SinewCharacter, options: WalkingOptions = {}): SinewWalker {
-  const w = new SinewWalker(character, options);
+export function enableWalking(character: RagdomCharacter, options: WalkingOptions = {}): RagdomWalker {
+  const w = new RagdomWalker(character, options);
   character.use(w);
   return w;
 }
 
 export interface GetUpOptions extends Omit<AnimatedGetUpOptions, 'anim' | 'condition' | 'handleFalls'> {
   /** The character's walker: the get-up then ends in the walk animation. Without it the get-up ends on the balance. */
-  readonly walker?: SinewWalker;
+  readonly walker?: RagdomWalker;
 }
 
-export class SinewGetUp implements SinewPlugin {
+export class RagdomGetUp implements RagdomPlugin {
   /** The core get-up controller. Replaced on reset. */
   getUp!: AnimatedGetUp;
 
-  constructor(readonly character: SinewCharacter, private readonly options: GetUpOptions = {}) {
+  constructor(readonly character: RagdomCharacter, private readonly options: GetUpOptions = {}) {
     this.create();
   }
 
@@ -157,8 +157,8 @@ export class SinewGetUp implements SinewPlugin {
 }
 
 /** A fallen character that has come to rest gets up (the clip matching how it lies). Enable walking first when both are wanted. */
-export function enableGetUp(character: SinewCharacter, options: GetUpOptions = {}): SinewGetUp {
-  const g = new SinewGetUp(character, options);
+export function enableGetUp(character: RagdomCharacter, options: GetUpOptions = {}): RagdomGetUp {
+  const g = new RagdomGetUp(character, options);
   character.use(g);
   return g;
 }

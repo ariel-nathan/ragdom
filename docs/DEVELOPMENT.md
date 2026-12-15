@@ -1,6 +1,6 @@
 # Development guide
 
-Everything a new contributor needs to build, test and measure sinew. For the shape of the code see
+Everything a new contributor needs to build, test and measure ragdom. For the shape of the code see
 [ARCHITECTURE.md](ARCHITECTURE.md); for contribution rules see [../CONTRIBUTING.md](../CONTRIBUTING.md).
 
 The commands below were run while writing this guide, on Windows 11, Node 26.13.0, npm 11.20, a 16-thread desktop CPU.
@@ -67,7 +67,7 @@ expected failures, 3 skipped.**
   allocation tests are sensitive to machine load: if the suite is run next to something heavy, one can fail
   spuriously; re-run it alone before reporting a failure. (One binding allocation test retries for this reason.)
 - `tests/behaviours/clips.test.ts` has one test, skipped without the raw animation GLB (it is not in the repository; see
-  [CLIPS-NOTES.md](CLIPS-NOTES.md); `SINEW_UAL1_GLB` can point at it), that re-bakes the clips and compares them with the
+  [CLIPS-NOTES.md](CLIPS-NOTES.md); `RAGDOM_UAL1_GLB` can point at it), that re-bakes the clips and compares them with the
   committed data. That is why a clone without the GLB shows one more skip.
 
 ## The judges
@@ -78,7 +78,7 @@ project's acceptance criteria. They write under `reports/` (git-ignored; do not 
 `npm test` or pull request CI.
 
 All are `npm run <name> -- <options>`. Most take `--jobs N` (worker threads), `--seeds 1,2,3`, and a family or filter
-option for quick subsets; `SINEW_SPINE=4` in the environment runs the 21-part four-segment-spine body instead of the
+option for quick subsets; `RAGDOM_SPINE=4` in the environment runs the 21-part four-segment-spine body instead of the
 default 19-part one. Re-running seed 1 of every scenario and comparing a hash of the poses is part of every judge
 (the determinism check, `--no-determinism` skips it).
 

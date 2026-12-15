@@ -1,5 +1,5 @@
 // Dev: the getupClips test's numbers for every built-in clip at once (raw bake and a flat-ground play from its own start,
-// with the time and part of the fastest step).  npx tsx scripts/dev/gu-check.ts [clip,...]   (SINEW_SPINE=4: 21 parts)
+// with the time and part of the fastest step).  npx tsx scripts/dev/gu-check.ts [clip,...]   (RAGDOM_SPINE=4: 21 parts)
 import { createRigInfo } from '../../src/rig/rigInfo.js';
 import { defaultHumanoid } from '../../src/rig/variants.js';
 import { buildClip } from '../../src/behaviours/library/getup/author.js';

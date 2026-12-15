@@ -19,7 +19,7 @@ function el<T extends HTMLElement>(id: string): T {
   return e as T;
 }
 
-const STORE_KEY = 'sinew.playground';
+const STORE_KEY = 'ragdom.playground';
 interface Stored { arms?: string; falls?: string; walking?: boolean; tire?: boolean; getUp?: boolean; dev?: boolean; overlays?: Partial<OverlayFlags & { steps: boolean }>; pushed?: boolean }
 function load(): Stored {
   try { return JSON.parse(localStorage.getItem(STORE_KEY) ?? '{}') as Stored; } catch { return {}; }

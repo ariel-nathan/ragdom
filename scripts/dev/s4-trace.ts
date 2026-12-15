@@ -1,6 +1,6 @@
 // @ts-nocheck
 // Frame trace of one phase 3 run: events, layer list, heights, per-body up-axis lean (x = toward the left), spine tones.
-// Usage: [SINEW_SPINE=4] npx tsx scripts/dev/s4-trace.ts <scenario> [seed] [t0] [t1] [every]
+// Usage: [RAGDOM_SPINE=4] npx tsx scripts/dev/s4-trace.ts <scenario> [seed] [t0] [t1] [every]
 import { runScenario } from '../../src/harness/runner.js';
 import { PHASE3_SCENARIOS, analyseFall, phase3HeightAt } from '../../src/harness/scenarios/phase3/index.js';
 import { createWorld } from '../../src/world/index.js';

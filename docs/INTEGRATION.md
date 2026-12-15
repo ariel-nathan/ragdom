@@ -1,22 +1,22 @@
 # Integration guide
 
-How to put sinew characters into a game. Written for the Three.js binding; the conventions and the timestep rules
+How to put ragdom characters into a game. Written for the Three.js binding; the conventions and the timestep rules
 apply to any engine. API reference: [API.md](API.md). A host with its own renderer and no Three.js: [HOSTS.md](HOSTS.md).
 
 ## Without a bundler
 
-`npm run build:lib` writes `dist/sinew.js` (the core, Jolt inlined, no imports) and `dist/sinew-three.js` (this binding; it
-imports `./sinew.js` and `three`, so the two files go together). A page loads it with an import map for `three`:
+`npm run build:lib` writes `dist/ragdom.js` (the core, Jolt inlined, no imports) and `dist/ragdom-three.js` (this binding; it
+imports `./ragdom.js` and `three`, so the two files go together). A page loads it with an import map for `three`:
 
 ```html
 <script type="importmap">{ "imports": { "three": "./node_modules/three/build/three.module.js" } }</script>
 <script type="module">
   import * as THREE from 'three';
-  import { SinewSim, SinewSkin, addGround } from './dist/sinew-three.js';
+  import { RagdomSim, RagdomSkin, addGround } from './dist/ragdom-three.js';
 </script>
 ```
 
-The prebuilt file always contains the baked clips (about 150 kB of the 4.9 MB `sinew.js`); the note under "Assets and licensing" about
+The prebuilt file always contains the baked clips (about 150 kB of the 4.9 MB `ragdom.js`); the note under "Assets and licensing" about
 leaving them out applies to builds from source. One copy of the engine serves both files. Sizes and what is verified: docs/HOSTS.md.
 
 ## Conventions
@@ -35,7 +35,7 @@ leaving them out applies to builds from source. One copy of the engine serves bo
 
 ## Fixed timestep and interpolation
 
-The simulation advances in fixed 1/60 s steps; rendering runs at the display rate. `SinewSim.update(frameDt)` does the
+The simulation advances in fixed 1/60 s steps; rendering runs at the display rate. `RagdomSim.update(frameDt)` does the
 bridge:
 
 1. it adds the frame time to an accumulator and runs as many fixed steps as fit (0 on a 144 Hz frame, 1 on 60 Hz, 2 on
@@ -47,7 +47,7 @@ bridge:
 4. a pelvis jump of more than 1 m between two steps (a reset or teleport) is not interpolated.
 
 Call `sim.update` (or the driver character's `update`) exactly once per rendered frame with the real frame time.
-Never call `world.step()` yourself on a world a `SinewSim` drives, except through `sim.step()` in tests.
+Never call `world.step()` yourself on a world a `RagdomSim` drives, except through `sim.step()` in tests.
 
 Game logic that should line up with the physics (a hit, a command) runs between updates; effects of a hit appear on
 the next step. Event listeners run inside `update`, right after the step that produced the event.
@@ -55,7 +55,7 @@ the next step. Event listeners run inside `update`, right after the step that pr
 ## Determinism and seeds
 
 `createWorld({ seed })` seeds all randomness (get-up clip choice, variation, injury rolls). Same seed plus the same
-inputs at the same steps gives the same simulation; `SinewSim.create({ seed })` passes it on. In this repository that is
+inputs at the same steps gives the same simulation; `RagdomSim.create({ seed })` passes it on. In this repository that is
 checked through the binding: a scripted scene (two characters, a shot, a push) hashed after 2.5 s gives the same
 result on repeated runs and when the frames arrive at 30, 60 and 120 Hz or in a mixed pattern, because only the number
 of fixed steps matters (`tests/three/integration.test.ts`).
@@ -70,7 +70,7 @@ matters: spawning, hits and pushes in a different order give a different result.
 ```ts
 const gltf = await new GLTFLoader().loadAsync('hero.glb');      // your asset
 scene.add(gltf.scene);                                         // optional: the original is not used for drawing
-const source = SinewSkinSource.fromModel(gltf.scene, hero.rig.def, { boneMap: { table: 'mixamo' } });
+const source = RagdomSkinSource.fromModel(gltf.scene, hero.rig.def, { boneMap: { table: 'mixamo' } });
 console.log(source.report);                                    // what was mapped
 const skin = source.instantiate(hero, { parent: scene });      // a baked copy, driven by the bodies
 gltf.scene.visible = false;                                    // hide the original (or do not add it)
@@ -95,11 +95,11 @@ baked to match, and each frame the bones follow the bodies. Rig dimensions are r
   your materials shared; keep it at the scene root (it is not scaled or moved by a parent).
 - `proportions: 'none'` keeps the model's own proportions (joints drift away from the physics joints); the default
   stretches the bones.
-- Reuse: build one `SinewSkinSource` per model and rig, `instantiate` it for each character. Geometry and materials are
+- Reuse: build one `RagdomSkinSource` per model and rig, `instantiate` it for each character. Geometry and materials are
   shared.
 - Dispose with `skin.dispose()` and `source.dispose()`. The skin removes itself from its parent.
 
-Without a model, `SinewSkin.create(hero)` draws the built-in mannequin, and `SinewDebugView` draws shapes, joint axes
+Without a model, `RagdomSkin.create(hero)` draws the built-in mannequin, and `RagdomDebugView` draws shapes, joint axes
 and wounds with no model at all.
 
 ## Colliders
@@ -170,15 +170,15 @@ mobile devices. Measure in your target browser before committing to a character 
 - No models are included. The built-in mannequin is generated from the rig's shapes.
 - Models you load must be licensed for your use. Check the licence of every character asset and of the animation clips
   you ship; some free model sites forbid use in redistributed binaries.
-- The baked walking and running clips come from the Quaternius Universal Animation Library (CC0; the get-up clips are authored in code), fitted to the sinew
+- The baked walking and running clips come from the Quaternius Universal Animation Library (CC0; the get-up clips are authored in code), fitted to the ragdom
   body. Source and licence: `docs/CLIPS-NOTES.md` and `src/behaviours/library/locomotion/animated/clips/NOTICE.md`.
   If you do not use walking, import neither `enableWalking` nor `enableGetUp` and the clips stay out of your bundle.
 - Jolt Physics (MIT) is loaded through the `jolt-physics` package.
 
 ## Checklist
 
-1. Install, make a `SinewSim`, `addGround`, spawn.
-2. Draw with `SinewSkin` (mannequin first), then your model.
+1. Install, make a `RagdomSim`, `addGround`, spawn.
+2. Draw with `RagdomSkin` (mannequin first), then your model.
 3. Call `sim.update(frameDt)` once per frame with the real frame time.
 4. Hook events (`fallSettled`, `death`, `wound`) to your game.
 5. Convert your level to colliders before characters stand in it.

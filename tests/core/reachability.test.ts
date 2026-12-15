@@ -58,7 +58,7 @@ let bench: Bench;
 beforeAll(async () => {
   const createWorld = createWorldWith({ createSensorSystem: createStubSensorSystem, createBehaviourStack: createStubBehaviourStack, createRng: createStubRng, allowSleep: false });
   const w = await createWorld();
-  const c = w.spawnCharacter({ position: [0, 1.5, 0], definition: HUMANOID }); // the 19-part body's constraint table (also with SINEW_SPINE=4)
+  const c = w.spawnCharacter({ position: [0, 1.5, 0], definition: HUMANOID }); // the 19-part body's constraint table (also with RAGDOM_SPINE=4)
   c.setPinned(c.rig.pelvis, true);
   for (let i = 0; i < c.bodies.length; i++) {
     w.backend.setGravityFactor(c.bodies[i]!, 0);

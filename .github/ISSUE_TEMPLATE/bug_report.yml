@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        sinew is pre-1.0 and the API changes. Please check you are on the latest default branch first.
+        ragdom is pre-1.0 and the API changes. Please check you are on the latest default branch first.
         For "the character looks or moves wrong" (behaviour quality, not a crash), use the **Behaviour quality** form instead.
         Security problems: do **not** file them here; see SECURITY.md.
   - type: textarea
@@ -23,7 +23,7 @@ body:
         Simulation is deterministic, so the same seed and inputs should reproduce it exactly.
       placeholder: |
         npm run scenarios -- --name <scenario> --seeds 3
-        or: a code snippet with SinewSim.create({ seed: 7 }), the calls you made, and the step at which it goes wrong
+        or: a code snippet with RagdomSim.create({ seed: 7 }), the calls you made, and the step at which it goes wrong
     validations:
       required: true
   - type: input
@@ -37,7 +37,7 @@ body:
       label: Body
       options:
         - 19 parts (default)
-        - 21 parts (spineSegments 4 / SINEW_SPINE=4)
+        - 21 parts (spineSegments 4 / RAGDOM_SPINE=4)
         - Both / not sure
   - type: textarea
     id: output

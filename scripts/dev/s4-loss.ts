@@ -1,6 +1,6 @@
 // @ts-nocheck
 // Per seed: state at the push+0.1 s, at balanceLost and 0.35 s later (com velocity, pelvis lean lateral/back deg), head impulse, pass.
-// Usage: [SINEW_SPINE=4] npx tsx scripts/dev/s4-loss.ts <scenario> [nSeeds]
+// Usage: [RAGDOM_SPINE=4] npx tsx scripts/dev/s4-loss.ts <scenario> [nSeeds]
 import { runScenario } from '../../src/harness/runner.js';
 import { PHASE3_SCENARIOS, analyseFall, phase3HeightAt } from '../../src/harness/scenarios/phase3/index.js';
 import { createWorld } from '../../src/world/index.js';

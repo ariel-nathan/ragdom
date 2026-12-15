@@ -1,7 +1,7 @@
 # Licensing notes for the owner
 
 Status: **MIT is the working default and is to be confirmed by the owner.** `LICENSE` says MIT, copyright
-"sinew contributors" (no personal name), 2026. Nothing else in the repository depends on this choice, so changing it
+"ragdom contributors" (no personal name), 2026. Nothing else in the repository depends on this choice, so changing it
 before the first public release is a one-file edit (plus `THIRD_PARTY_NOTICES.md` and the `license` field in
 `package.json`, which the npm packaging work owns).
 
@@ -23,7 +23,7 @@ redistributed).
 
 ## Things to decide or know before publishing
 
-1. **Copyright holder line.** "sinew contributors" avoids naming anyone. Without a contributor agreement each
+1. **Copyright holder line.** "ragdom contributors" avoids naming anyone. Without a contributor agreement each
    contributor keeps their own copyright and licenses the work under the project licence (inbound = outbound, which
    `CONTRIBUTING.md` states). If you ever want to relicense, you would need every contributor's consent; a licence
    decision now is cheaper than one later. A CLA or DCO sign-off is not required by the current files; add one only if
@@ -36,5 +36,5 @@ redistributed).
 3. **The baked animation clips** are derived from a CC0 pack (see `THIRD_PARTY_NOTICES.md`). CC0 imposes nothing on an
    MIT or Apache-2.0 repository. The one open item is confirming, from the original download, that the pack tier you
    used is the CC0 one. That is recorded as "needs owner confirmation" there.
-4. **Trademarks.** The licence grants no trademark rights. "sinew" is the project's name and the npm package is named
-   `ragdom` in `package.json`; no trademark search was done for either name, so check before you publish to npm.
+4. **Trademarks.** The licence grants no trademark rights. "ragdom" is the name of the project and of the npm package;
+   no trademark search was done for it, so check before you publish to npm.

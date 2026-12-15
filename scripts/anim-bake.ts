@@ -1,5 +1,5 @@
 /**
- * Offline clip bake: Quaternius Universal Animation Library (Standard, CC0) -> sinew clip pack.
+ * Offline clip bake: Quaternius Universal Animation Library (Standard, CC0) -> ragdom clip pack.
  *
  *   npx tsx scripts/anim-bake.ts <path/to/UAL1_Standard_RM.glb> [--inplace <UAL1_Standard.glb>] [--out <file.ts>] [--check]
  *
@@ -10,24 +10,24 @@
  *
  * Retarget (see docs/CLIPS-NOTES.md for the evidence of every convention):
  *  - Source frame: glTF, metres, Y up after the skeleton's root node (-90 deg about X), character faces +Z, left = +X: the
- *    same axes as sinew, so no axis change is applied (verified from the data in the bake log: toes +Z of the ankles,
+ *    same axes as ragdom, so no axis change is applied (verified from the data in the bake log: toes +Z of the ankles,
  *    *_l bones at +X, root motion along +Z).
  *  - Heading frame per frame: the source root bone's ground position and yaw (root motion).
  *  - Rotations: per mapped source bone b a world "rest match" S_b = A_b · Qrest_b. A_b is the shortest rotation that turns
- *    the source rest bone direction (joint -> child joint) onto the sinew rest segment direction for the arms (source
- *    T-pose -> sinew arms hanging, palms in); identity for the trunk, neck, head, clavicles and feet, whose rest poses
+ *    the source rest bone direction (joint -> child joint) onto the ragdom rest segment direction for the arms (source
+ *    T-pose -> ragdom arms hanging, palms in); identity for the trunk, neck, head, clavicles and feet, whose rest poses
  *    are both neutral standing (the computed direction mismatches are printed: they are anatomy, spinal curvature and
- *    ankle height, not posture). The sinew part's world rotation is Delta_b · R0_part with Delta_b = Q_b(t) · S_b^-1, and
+ *    ankle height, not posture). The ragdom part's world rotation is Delta_b · R0_part with Delta_b = Q_b(t) · S_b^-1, and
  *    a joint delta is D_j = Delta_parent^-1 · Delta_child (pose convention, rig/types.ts).
- *  - Spine: sinew spine_lower <- slerp(Delta spine_01, Delta spine_02, 1/2), spine_upper <- spine_03, neck <- neck_01,
+ *  - Spine: ragdom spine_lower <- slerp(Delta spine_01, Delta spine_02, 1/2), spine_upper <- spine_03, neck <- neck_01,
  *    head <- Head. Written as the 19-part joints lumbar / thoracic = the 21-part rig's leaders.
  *  - Legs: by IK (ik/leg.ts) to the source sole point (ankle + foot rotation · (0, -ankle height, 0.07)) scaled by the
- *    leg-length ratio k = sinew leg / source leg about the ground point under the root, foot rotation from the source.
+ *    leg-length ratio k = ragdom leg / source leg about the ground point under the root, foot rotation from the source.
  *    Root motion, pelvis position and soles are all scaled by k. Toes, fingers, ball / leaf bones are dropped.
  *  - Contacts from the retargeted lowest sole corner: height and speed with hysteresis; loop clips are rotated so frame 0
  *    is a left touchdown. Foot lock: a planted foot's contact edge (heel / centre / toe) is held in the world, the leg
  *    re-solved; the shift fades out over the swing.
- *  - Every non-leg joint is clamped into the sinew limits (pose.ts); legs by the IK's clamp. The amount is reported.
+ *  - Every non-leg joint is clamped into the ragdom limits (pose.ts); legs by the IK's clamp. The amount is reported.
  */
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -146,7 +146,7 @@ export function bakeUal1(rmPath: string, inplacePath?: string): { pack: ClipPack
     restArmDirL: sub(rest.P[B('lowerarm_l')]!, rest.P[B('upperarm_l')]!).map((x) => +x.toFixed(3)),
   };
   if (!(axes.toeMinusAnkle[2]! > 0.1 && axes.thighL_x > 0.05 && axes.thighR_x < -0.05 && axes.head_y > 1.3)) throw new Error(`unexpected source axes ${JSON.stringify(axes)}`);
-  // ---- sinew rest geometry ----
+  // ---- ragdom rest geometry ----
   const jAnchor = (name: string): V => { const p = rig.def.parts[rig.jointChild[rig.jointIndex(name)]!]!; return [...p.joint!.anchor] as V; };
   const restPos = (part: string): V => { const i = rig.partIndex(part); return [rig.partRestPosition[3 * i]!, rig.partRestPosition[3 * i + 1]!, rig.partRestPosition[3 * i + 2]!]; };
   const hipMid0: V = [0, 0.5 * (jAnchor('hip_l')[1] + jAnchor('hip_r')[1]), 0];
@@ -155,30 +155,30 @@ export function bakeUal1(rmPath: string, inplacePath?: string): { pack: ClipPack
   if (fs.kind !== 'box') throw new Error('foot must be a box');
   const fhx = fs.halfExtents[0], fhy = fs.halfExtents[1], fhz = fs.halfExtents[2];
   const soleOff0 = sub([restPos('foot_l')[0], restPos('foot_l')[1] - fhy, restPos('foot_l')[2]], jAnchor('ankle_l'));
-  const legSinew = rig.legLength!;
+  const legRagdom = rig.legLength!;
   const legSrc = 0.5 * (thL[1] + thR[1]); // source ground at y = 0
-  const k = legSinew / legSrc;
+  const k = legRagdom / legSrc;
   const srcAnkleH = rest.P[B('foot_l')]![1];
   const srcSoleOff: V = [0, -srcAnkleH, soleOff0[2]];
   // ---- bone map and rest offsets ----
-  interface Map1 { part: string; bones: readonly string[]; child: readonly string[]; sinewDir: V; apply: boolean }
+  interface Map1 { part: string; bones: readonly string[]; child: readonly string[]; ragdomDir: V; apply: boolean }
   const side = (s: 'l' | 'r'): Map1[] => {
     const sh = jAnchor(`shoulder_${s}`), el = jAnchor(`elbow_${s}`), wr = jAnchor(`wrist_${s}`), cl = jAnchor(`clavicle_${s}`);
     const handTip: V = [wr[0], restPos(`hand_${s}`)[1] - (wr[1] - restPos(`hand_${s}`)[1]), wr[2]];
     return [
-      { part: `clavicle_${s}`, bones: [`clavicle_${s}`], child: [`upperarm_${s}`], sinewDir: sub(sh, cl), apply: false },
-      { part: `upperarm_${s}`, bones: [`upperarm_${s}`], child: [`lowerarm_${s}`], sinewDir: sub(el, sh), apply: true },
-      { part: `forearm_${s}`, bones: [`lowerarm_${s}`], child: [`hand_${s}`], sinewDir: sub(wr, el), apply: true },
-      { part: `hand_${s}`, bones: [`hand_${s}`], child: [`middle_01_${s}`], sinewDir: sub(handTip, wr), apply: true },
-      { part: `foot_${s}`, bones: [`foot_${s}`], child: [`ball_leaf_${s}`], sinewDir: [0, -jAnchor(`ankle_${s}`)[1], restPos(`foot_${s}`)[2] + fhz], apply: false },
+      { part: `clavicle_${s}`, bones: [`clavicle_${s}`], child: [`upperarm_${s}`], ragdomDir: sub(sh, cl), apply: false },
+      { part: `upperarm_${s}`, bones: [`upperarm_${s}`], child: [`lowerarm_${s}`], ragdomDir: sub(el, sh), apply: true },
+      { part: `forearm_${s}`, bones: [`lowerarm_${s}`], child: [`hand_${s}`], ragdomDir: sub(wr, el), apply: true },
+      { part: `hand_${s}`, bones: [`hand_${s}`], child: [`middle_01_${s}`], ragdomDir: sub(handTip, wr), apply: true },
+      { part: `foot_${s}`, bones: [`foot_${s}`], child: [`ball_leaf_${s}`], ragdomDir: [0, -jAnchor(`ankle_${s}`)[1], restPos(`foot_${s}`)[2] + fhz], apply: false },
     ];
   };
   const maps: Map1[] = [
-    { part: 'pelvis', bones: ['pelvis'], child: ['spine_01'], sinewDir: [0, 1, 0], apply: false },
-    { part: 'spine_lower', bones: ['spine_01', 'spine_02'], child: ['spine_02', 'spine_03'], sinewDir: sub(jAnchor('thoracic'), jAnchor('lumbar')), apply: false },
-    { part: 'spine_upper', bones: ['spine_03'], child: ['neck_01'], sinewDir: sub(jAnchor('neck'), jAnchor('thoracic')), apply: false },
-    { part: 'neck', bones: ['neck_01'], child: ['Head'], sinewDir: sub(jAnchor('head'), jAnchor('neck')), apply: false },
-    { part: 'head', bones: ['Head'], child: [], sinewDir: [0, 1, 0], apply: false },
+    { part: 'pelvis', bones: ['pelvis'], child: ['spine_01'], ragdomDir: [0, 1, 0], apply: false },
+    { part: 'spine_lower', bones: ['spine_01', 'spine_02'], child: ['spine_02', 'spine_03'], ragdomDir: sub(jAnchor('thoracic'), jAnchor('lumbar')), apply: false },
+    { part: 'spine_upper', bones: ['spine_03'], child: ['neck_01'], ragdomDir: sub(jAnchor('neck'), jAnchor('thoracic')), apply: false },
+    { part: 'neck', bones: ['neck_01'], child: ['Head'], ragdomDir: sub(jAnchor('head'), jAnchor('neck')), apply: false },
+    { part: 'head', bones: ['Head'], child: [], ragdomDir: [0, 1, 0], apply: false },
     ...side('l'), ...side('r'),
   ];
   const restOffsets: BakeReport['restOffsets'] = {};
@@ -191,7 +191,7 @@ export function bakeUal1(rmPath: string, inplacePath?: string): { pack: ClipPack
       const c = m.child[i];
       if (c) {
         const d = sub(rest.P[B(c)]!, rest.P[B(b)]!);
-        const Ab = qbetween(d, m.sinewDir);
+        const Ab = qbetween(d, m.ragdomDir);
         mis = qangle(Ab);
         if (m.apply) A = Ab;
       }
@@ -214,7 +214,7 @@ export function bakeUal1(rmPath: string, inplacePath?: string): { pack: ClipPack
     const dt = dur / N;
     const fps = N / dur;
     const nS = loop ? N + 1 : N;
-    // per sample: root (x, z, yaw), Delta per sinew part (heading frame), pelvis pos, soles, foot rots (heading frame)
+    // per sample: root (x, z, yaw), Delta per ragdom part (heading frame), pelvis pos, soles, foot rots (heading frame)
     const root: V[] = [], delta: Map<string, Q>[] = [], pel: V[] = [], sole: V[][] = [], footR: Q[][] = [];
     for (let i = 0; i < nS; i++) {
       const t = Math.min(dur, i * dt);
@@ -243,7 +243,7 @@ export function bakeUal1(rmPath: string, inplacePath?: string): { pack: ClipPack
       }
       sole.push(ss); footR.push(fr);
     }
-    // ---- world soles and lowest corners (sinew scale) ----
+    // ---- world soles and lowest corners (ragdom scale) ----
     const F = N; // stored frames
     const cornerOf = (i: number, s: number): { y: number; idx: number; p: V[] } => {
       const H = qyaw(root[i]![2]), q = qmul(H, footR[i]![s]!), so = sole[i]![s]!;
@@ -366,7 +366,7 @@ export function bakeUal1(rmPath: string, inplacePath?: string): { pack: ClipPack
         }
       }
     }
-    // ---- ground: a planted foot rests on its lowest sole corner (the source's toe break and sole thickness put sinew's
+    // ---- ground: a planted foot rests on its lowest sole corner (the source's toe break and sole thickness put ragdom's
     //      rigid foot box up to a few cm into or above the ground), a swinging foot never goes below it ----
     for (let s = 0; s < 2; s++) {
       const corr = new Float64Array(F);
@@ -391,7 +391,7 @@ export function bakeUal1(rmPath: string, inplacePath?: string): { pack: ClipPack
     const partOfJoint = (j: number): string => rig.partNames[rig.jointChild[j]!]!;
     const pelvisPos = new Float32Array(3 * F), pelvisRot = new Float32Array(4 * F);
     const kneeDir = new Float64Array(3);
-    // per shoulder joint: the sinew rest upper-arm and forearm directions and the elbow hinge axis (rest world, read from
+    // per shoulder joint: the ragdom rest upper-arm and forearm directions and the elbow hinge axis (rest world, read from
     // the rig, so a change of the rig's arm geometry or shoulder width is followed)
     const armOf = new Map<number, { forearm: string; u0: V; e0: V; axis: V }>();
     for (const s of ['l', 'r'] as const) {

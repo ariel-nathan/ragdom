@@ -1,5 +1,5 @@
 // One small scripted scene, run against either the source modules or a built bundle (both export the same names).
-// Plain JavaScript so a node child process can run it against dist/sinew.js without a TypeScript toolchain.
+// Plain JavaScript so a node child process can run it against dist/ragdom.js without a TypeScript toolchain.
 
 /** FNV-1a over the bytes of a Float32Array. */
 export function hashFloats(a) {

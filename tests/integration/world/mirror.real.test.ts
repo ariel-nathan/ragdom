@@ -27,7 +27,7 @@ import type { RigDefinition } from '../../../src/rig/types.js';
 import type { Character, World } from '../../../src/world/types.js';
 
 /** The humanoid with every right part created before its left twin (bodies and joints). */
-const BASE = defaultHumanoid(); // today's humanoid (the spine4 variant with SINEW_SPINE=4)
+const BASE = defaultHumanoid(); // today's humanoid (the spine4 variant with RAGDOM_SPINE=4)
 const SWAPPED: RigDefinition = {
   ...BASE,
   parts: (() => {

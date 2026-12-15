@@ -72,12 +72,12 @@ async function startLive(gate: GateResult): Promise<void> {
         stage.dataset.state = 'fallback';
         $('hud').hidden = true;
         fallback.play();
-        console.warn('[sinew] live demo stopped:', why);
+        console.warn('[ragdom] live demo stopped:', why);
         showGate('The demo stopped', [button('Reload', true, () => location.reload())]);
       },
     });
   } catch (err) {
-    console.warn('[sinew] live demo failed', err);
+    console.warn('[ragdom] live demo failed', err);
     stage.dataset.state = 'fallback';
     showGate('The live demo could not start here. This is a recording.');
     starting = false;
@@ -119,7 +119,7 @@ function load3d(): void {
   import('./demo/replay').then((mod) => {
     draw3d = mod.createReplay();
     for (const p of players) { p.draw3d = draw3d; p.draw(); }
-  }).catch((err: unknown) => { console.warn('[sinew] 3D replays unavailable, drawing in 2D', err); });
+  }).catch((err: unknown) => { console.warn('[ragdom] 3D replays unavailable, drawing in 2D', err); });
 }
 
 function setupFeature(article: HTMLElement): void {

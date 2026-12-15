@@ -232,7 +232,7 @@ describe('clip gait (GaitPoseSource)', () => {
 describe('bake (needs the source GLB, skipped without it)', () => {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
   const rel = 'reports/models/quaternius-animation-library/Universal Animation Library[Standard]/Unreal-Godot/UAL1_Standard_RM.glb';
-  const glb = [process.env.SINEW_UAL1_GLB, resolve(root, rel), resolve(root, '../../..', rel)].find((p): p is string => !!p && existsSync(p));
+  const glb = [process.env.RAGDOM_UAL1_GLB, resolve(root, rel), resolve(root, '../../..', rel)].find((p): p is string => !!p && existsSync(p));
   it.skipIf(!glb)('is deterministic and reproduces the committed clips/ual1.ts', async () => {
     const { bakeUal1, packModule, PACK_FILE } = await import('../../scripts/anim-bake.js');
     const ip = glb!.replace(/_RM\.glb$/i, '.glb');
