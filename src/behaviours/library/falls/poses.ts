@@ -40,9 +40,13 @@ export const BACKWARD: FallPoseSpec = SYM({
   hip_: [80], knee_: [90], ankle_: [10],
 });
 
-/** Falling toward the character's LEFT: left (lower) arm braces out, right (upper) arm guards the head, head bent away. */
+/**
+ * Falling toward the character's LEFT: left (lower) arm braces out, right (upper) arm guards the head, head bent away.
+ * Neck / head side bend -28 / -20 (was -20 / -15 on 0.46 m shoulders): with the shoulder joints 0.38 m apart the head
+ * met the ground at 2 m/s in a thrown-side fall (head impulse about 20 N·s, limit 8; thrown-side 0/10, 10/10 now).
+ */
 export const SIDE_LEFT: FallPoseSpec = {
-  lumbar: [15, -10], thoracic: [10, -10], neck: [15, -20], head: [10, -15],
+  lumbar: [15, -10], thoracic: [10, -10], neck: [15, -28], head: [10, -20],
   clavicle_l: [0, 0], shoulder_l: [25, 70, 0], elbow_l: [25], wrist_l: [0],
   clavicle_r: [10, 15], shoulder_r: [100, -5, 40], elbow_r: [110], wrist_r: [0],
   hip_l: [45, 10], knee_l: [60], hip_r: [50], knee_r: [70],
