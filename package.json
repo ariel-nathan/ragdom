@@ -11,6 +11,8 @@
   "scripts": {
     "dev": "vite sandbox --port 5173",
     "build:sandbox": "vite build sandbox",
+    "build:site": "tsx site/scripts/record.ts && vite build --config site/vite.config.ts",
+    "deploy:site": "npm run build:site && wrangler pages deploy site/dist --project-name sinew --branch main --commit-dirty=true",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "spike:report": "tsx scripts/spike-report.ts",
