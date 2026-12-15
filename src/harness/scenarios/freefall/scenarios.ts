@@ -22,6 +22,7 @@ import type { AfterStepScenario } from '../../runner.js';
 import { at, markRigRoles, metaAt0, spawnStanding, stepScript, type StepAction } from '../kit.js';
 import { flatTerrain, slopeGround, type Terrain } from '../terrain.js';
 import { takeOver } from '../phase3/scenarios.js';
+import { recoverFromAir } from '../../../behaviours/library/falls/index.js';
 import type { FallMode } from '../phase3/targets.js';
 import { freefallProbe } from './probe.js';
 import { analyseFreefall, freefallChecks } from './judge.js';
@@ -128,13 +129,15 @@ function make(spec: FfSpec, mode: FfMode): AfterStepScenario {
     let s = state.get(ctx.world);
     if (!s) { s = { taken: 0 }; state.set(ctx.world, s); }
     const c = ctx.character;
+    // a small landing that stood back up: back to balance (protective, airRecover)
+    if (mode === 'protective' && recoverFromAir(c)) ctx.mark('airRecovered', {});
     if (s.taken > 0 && mode !== 'protective') return;
     if (c.behaviours.layers.some((l) => l.behaviour === 'bodyFall' && l.status === 'running')) return;
     if (!c.behaviours.events.some((e) => e.type === 'balanceLost')) return;
     if (s.taken === 0) ctx.mark('fallStart', { cause: 'balanceLost' });
     else ctx.mark('fallAgain', { n: s.taken });
     s.taken++;
-    takeOver(c, mode as FallMode, false);
+    takeOver(c, mode as FallMode, false, { airRecover: true });
   };
   return {
     name,
