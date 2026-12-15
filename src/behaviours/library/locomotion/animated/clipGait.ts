@@ -7,13 +7,20 @@
  *    the idle clip's own stance is a turned contrapposto that does not fit feet planted wherever the walk stopped), pelvis
  *    pitch / roll from the clip, its yaw removed.
  *  - Locomotion: walk / jog / sprint loops on one CANONICAL phase (0 = left touchdown, 0.5 = right touchdown; each clip's
- *    own phase is warped so its touchdowns land there), blended by commanded speed. The cycle frequency f(v) follows a
- *    cadence curve through the clips' natural frequencies; each clip's STRIDE is scaled about its mean foot position so
- *    that, played at f(v), its stance feet move back at exactly the commanded speed (s_c = v / (L_c f), L_c = the clip's
- *    cycle length): blended feet then stay planted under root motion v by construction. Below the walk's natural speed
- *    the cadence drops to 0.55 x at v = 0 and the stride to 0 (stepping in place, used for turning on the spot). The
- *    pelvis bounce is scaled with the stride when the stride is shortened. Legs are re-solved by IK (ik/leg.ts) to the
- *    scaled soles every sample.
+ *    own phase is warped so its touchdowns land there). Each clip's STRIDE is scaled about its mean foot position so
+ *    that, played at the cycle frequency f(v), its stance feet move back at exactly the commanded speed
+ *    (s_c = v / (L_c f), L_c = the clip's cycle length): feet stay planted under root motion v by construction.
+ *  - Walk: cadence 0.7 x the clip's at v = 0 (stepping in place, for turning on the spot) rising to ~2.4 steps/s at
+ *    2.1 m/s; bounce scaled with a shortened stride, the pelvis lowered for a long stride (1.4 cm at 1.6 m/s, 4.5 cm at 2 m/s) so the
+ *    trailing leg is not at full stretch at toe-off.
+ *  - Run (from walkRun[1], default 2.15 m/s; back to the walk below walkRun[0], 1.85; switched at a touchdown, blended
+ *    over 0.3 s): the UAL1 jog is a 5.4 m/s leaping run (duty 0.16, 24 cm bounce, full arm pump). Below that speed it
+ *    is reshaped toward human running by speed (RUN_KNOTS): human step frequency, a longer stance (each foot's stance
+ *    re-timed to the duty, the body on a smooth warp), smaller vertical bounce, a lower heel kick and less forward
+ *    reach of the swing foot, smaller arm / trunk excursions about their means, the trunk and shoulder means moved
+ *    toward the walk's (less lean, arms nearer the body), flatter feet. Above the jog's speed it blends to the sprint.
+ *  - Legs are re-solved by IK (ik/leg.ts) to the soles every sample (running: the swing foot drawn in where the leg
+ *    would lock straight).
  *  - Start / stop as the procedural source: a blend g between idle and the cycle over 0.3 s; a start resets the phase
  *    to just before the right foot lifts (double support); a stop waits for double support at speed ~0.
  *  - Turning: the commanded yaw rate is root motion (yawRate) with a turn-acceleration limit; the animated mode's pose
@@ -26,7 +33,7 @@ import { forwardKinematics } from '../../../kinematics.js';
 import { createLegIk, type LegIk } from '../../../ik/leg.js';
 import { clampPoseToLimits } from '../../../pose.js';
 import { mulInto, normalizeAt, rotateInto } from '../../../quat.js';
-import { rotate64, slerp32, slerp64 } from './qtyped.js';
+import { rotate64, shapeAbout32, shapeAbout64, slerp32, slerp64 } from './qtyped.js';
 import type { GaitPoseSource, GaitSample } from '../gaitSource.js';
 import { ClipSampler, clipDuration, createClipFrame, decodeClipPack, type ClipData, type ClipFrame, type ClipPackData } from './clip.js';
 import { UAL1 } from './clips/ual1.js';
@@ -41,6 +48,9 @@ export interface ClipGaitSource extends GaitPoseSource {
   readonly info: Float64Array;
   /** Natural speeds (m/s) of the walk, jog and sprint clips on this rig. */
   readonly naturalSpeeds: Float64Array;
+  /** Debug: joint-limit clamping of the last sample (rad): hip, knee, ankle left; hip, knee, ankle right (leg IK), and the
+   *  largest correction of any other joint (clampPoseToLimits); [7], [8]: leg IK reach shortfall left, right (m). */
+  readonly clamp: Float64Array;
 }
 
 export interface ClipGaitNames {
@@ -57,8 +67,9 @@ export interface ClipGaitOptions {
   readonly decel?: number;
   /** Turn-rate change limit (rad/s²). Default 6. */
   readonly turnAccel?: number;
-  /** Walk -> jog blend speed range (m/s). Default [1.8, 2.6]. */
-  readonly walkJog?: readonly [number, number];
+  /** Run -> walk and walk -> run switch speeds (m/s; hysteresis, the switch is made at a touchdown). Default
+   *  [1.85, 2.15] (human walk-run transition ~2.0-2.1 m/s). */
+  readonly walkRun?: readonly [number, number];
 }
 
 export const UAL1_NAMES: ClipGaitNames = {
@@ -70,9 +81,65 @@ const IDLE_DROP = 0.012;
 const GAIT_IN = 0.3, GAIT_OUT = 0.3, CROUCH_T = 0.4;
 /** Cadence at standstill (fraction of the walk's natural frequency) and the longest stride scale used. */
 const CADENCE_MIN = 0.7, STRIDE_MAX = 1.6;
-/** Walk cadence at its natural speed and at the start of the walk -> jog blend, as multiples of its natural frequency
+/** Walk cadence at its natural speed, at 1.6 m/s and at 2.2 m/s (knots; the walk ends at walkRun[1]), as multiples of its natural frequency
  *  (the UAL1 walk steps slowly and long for sinew's legs: 1.5 steps/s at 1 m/s). */
-const WALK_CADENCE = 1.12, WALK_CADENCE_FAST = 1.45;
+const WALK_CADENCE = 1.12, WALK_CADENCE_FAST = 1.5, WALK_CADENCE_MAX = 1.72;
+/** Walk <-> run switch: blend time (s) once the switch is made at a touchdown. */
+const RUN_SWITCH_T = 0.3;
+/**
+ * Running from the jog / sprint clips, by speed (m/s; piecewise linear, clamped at the ends). Human references (treadmill
+ * and overground running studies, rounded): step frequency ~2.5 steps/s at 2 m/s, ~2.65 at 3, ~2.8 at 4, ~2.9 at 5.4;
+ * duty factor (stance / cycle) ~0.4 at 2.5 m/s falling to ~0.3 at 5 m/s; vertical pelvis excursion 6-10 cm; easy jogging
+ * has less arm swing, less knee lift and less forward lean than the UAL1 jog (a 5.4 m/s leaping run, duty 0.16, 24 cm
+ * bounce). The last knot's cadence is replaced by the sprint clip's own.
+ */
+const RUN_KNOTS = {
+  v: [2.0, 3.0, 4.0, 5.42, 8.35],
+  stepHz: [2.5, 2.66, 2.78, 2.9, 3.0],
+  duty: [0.42, 0.37, 0.33, 0.29, 0.24],
+  /** Excursion of every non-leg joint about its cycle mean (1 = the clip's). */
+  amp: [0.5, 0.62, 0.78, 1, 1],
+  /** Trunk / pelvis mean rotation: 0 = the walk clip's mean posture, 1 = the run clip's (forward lean). */
+  trunk: [0.25, 0.4, 0.65, 1, 1],
+  /** Shoulder mean rotation: 0 = the walk clip's (upper arms hanging), 1 = the run clip's (held out and back). */
+  shoulder: [0.4, 0.5, 0.7, 1, 1],
+  /** Swing foot height (1 = the clip's: heel kicked high behind at full speed). */
+  swingH: [0.55, 0.65, 0.8, 1, 1],
+  /** How far (m) the swing foot may reach ahead of its touchdown point before landing (soft limit; the clips throw the
+   *  foot far forward and pull it back, which a slower, shorter-flight run has no time for). */
+  overreach: [0.06, 0.06, 0.1, 0.3, 0.3],
+  /** Vertical pelvis excursion (m, peak to peak). */
+  bounce: [0.06, 0.075, 0.085, 0.1, 0.14],
+  /** Mean pelvis height: 0 = the walk clip's, 1 = the run clip's. */
+  height: [0, 0, 0.4, 1, 1],
+};
+/** Largest stance sweep of a re-timed run as a multiple of the clip's own (longer stance at a low speed). */
+const RUN_SWEEP_MAX = 1.15;
+/** Running swing-leg reach: hip-ankle distances past [0] x the leg length are eased into [1] x it (see softReach). */
+const RUN_REACH = [0.975, 0.998] as const;
+/** Part of the cycle over which the swing-foot reach limit is eased in after lift-off. */
+const SWING_EASE = 0.1;
+/** Walk stride scale above which the pelvis is lowered (m per unit stride scale, at most _MAX) and the feet flattened
+ *  (pitch scaled by 1 - WALK_LONG_FLAT per unit stride scale, at least _MIN). */
+/** Walk cadence rise per rad/s of turn rate (at 2 m/s and up, none at 1.2 m/s and below). */
+const WALK_TURN_CADENCE = 0.15;
+const WALK_LONG_S = 1.1, WALK_LONG_DROP = 0.12, WALK_LONG_DROP_MAX = 0.05, WALK_LONG_FLAT = 0, WALK_LONG_FLAT_MIN = 0.35;
+
+/** Height of the lowest sole corner below the sole centre for foot rotation q[o..o+3] (corners at ±hx, ±hz). */
+function lowCorner(q: Float64Array, o: number, hx: number, hz: number): number {
+  const x = q[o]!, y = q[o + 1]!, z = q[o + 2]!, w = q[o + 3]!;
+  return -Math.abs(2 * (x * y + w * z)) * hx - Math.abs(2 * (y * z - w * x)) * hz;
+}
+
+/** Piecewise-linear lookup, clamped at the ends. */
+function knot(xs: Float64Array, ys: Float64Array, x: number): number {
+  const n = xs.length;
+  if (x <= xs[0]!) return ys[0]!;
+  for (let i = 1; i < n; i++) if (x <= xs[i]!) { const u = (x - xs[i - 1]!) / (xs[i]! - xs[i - 1]!); return ys[i - 1]! + u * (ys[i]! - ys[i - 1]!); }
+  return ys[n - 1]!;
+}
+
+const ID4 = Float64Array.of(0, 0, 0, 1);
 
 /** Pose + pelvis + feet of one candidate (heading frame). */
 class Layer {
@@ -114,6 +181,22 @@ class LocoClip {
   /** Canonical duty of each foot. */
   readonly dutyL: number;
   readonly dutyR: number;
+  /** Cycle mean of every joint delta (rig pose layout) and of the pelvis rotation; pelvis height range (m). */
+  readonly mean: Float32Array;
+  readonly pelMean = new Float64Array(4);
+  readonly yRange: number;
+  /** Pose offsets of the joints reshaped about their means (all but the legs), and which of them are trunk joints. */
+  private readonly upper: Int32Array;
+  private readonly trunk: Uint8Array;
+  private readonly pA = new Float64Array(2);
+  private readonly pT = new Float64Array(2);
+  private readonly pS = new Float64Array(2);
+  /** Per foot (left, right): clip phase of lift-off and touchdown, and the sole (y, z) there: [off, on, yOff, zOff, yOn,
+   *  zOn] (the swing's chord, about which a run's swing path is scaled). NaN off: no swing data (no events). */
+  readonly swing = new Float64Array(12);
+  /** Foot box half extents across / along (m). */
+  private readonly hx: number;
+  private readonly hz: number;
   constructor(rig: RigInfo, clip: ClipData, fr: ClipFrame) {
     if (!clip.loop) throw new Error(`clip gait: ${clip.name} must be a loop`);
     this.smp = new ClipSampler(rig, clip);
@@ -124,6 +207,8 @@ class LocoClip {
     const st = new Float64Array(7 * rig.partCount), t3 = new Float64Array(3), q = new Float64Array(4);
     const fshape = rig.def.parts[rig.footL]!.shape;
     const hy = fshape.kind === 'box' ? fshape.halfExtents[1] : 0;
+    this.hx = fshape.kind === 'box' ? fshape.halfExtents[0] : 0;
+    this.hz = fshape.kind === 'box' ? fshape.halfExtents[2] : 0;
     const down = Float64Array.of(0, -hy, 0);
     let zs = 0, ys = 0;
     for (let i = 0; i < F; i++) {
@@ -141,12 +226,55 @@ class LocoClip {
     }
     this.zc = zs / (2 * F);
     this.yc = ys / F;
+    // cycle means (sign-aligned quaternion average) of every joint and of the pelvis rotation; pelvis height range
+    const J = rig.jointCount;
+    this.mean = new Float32Array(4 * J);
+    const acc = new Float64Array(4 * J), first = new Float64Array(4 * J), pacc = new Float64Array(4), pfirst = new Float64Array(4);
+    let yMin = Infinity, yMax = -Infinity;
+    for (let i = 0; i < F; i++) {
+      this.smp.samplePhase(i / F, fr);
+      for (let o = 0; o < 4 * J; o += 4) {
+        if (i === 0) for (let c = 0; c < 4; c++) first[o + c] = fr.pose[o + c]!;
+        const sg = first[o]! * fr.pose[o]! + first[o + 1]! * fr.pose[o + 1]! + first[o + 2]! * fr.pose[o + 2]! + first[o + 3]! * fr.pose[o + 3]! < 0 ? -1 : 1;
+        for (let c = 0; c < 4; c++) acc[o + c] = acc[o + c]! + sg * fr.pose[o + c]!;
+      }
+      if (i === 0) for (let c = 0; c < 4; c++) pfirst[c] = fr.pelvisRot[c]!;
+      const sg = pfirst[0]! * fr.pelvisRot[0]! + pfirst[1]! * fr.pelvisRot[1]! + pfirst[2]! * fr.pelvisRot[2]! + pfirst[3]! * fr.pelvisRot[3]! < 0 ? -1 : 1;
+      for (let c = 0; c < 4; c++) pacc[c] = pacc[c]! + sg * fr.pelvisRot[c]!;
+      yMin = Math.min(yMin, fr.pelvisPos[1]!); yMax = Math.max(yMax, fr.pelvisPos[1]!);
+    }
+    for (let o = 0; o < 4 * J; o += 4) {
+      const l = Math.hypot(acc[o]!, acc[o + 1]!, acc[o + 2]!, acc[o + 3]!) || 1;
+      for (let c = 0; c < 4; c++) this.mean[o + c] = acc[o + c]! / l;
+    }
+    const pl = Math.hypot(pacc[0]!, pacc[1]!, pacc[2]!, pacc[3]!) || 1;
+    for (let c = 0; c < 4; c++) this.pelMean[c] = pacc[c]! / pl;
+    this.yRange = yMax - yMin;
+    // joints reshaped about their means: everything but the legs (re-solved by IK); trunk joints also move their mean
+    const up: number[] = [], tr: number[] = [];
+    for (let j = 0; j < J; j++) {
+      const r = rig.jointRegion[j]!;
+      if (r === 'leg_l' || r === 'leg_r') continue;
+      up.push(4 * j); tr.push(r === 'spine' || r === 'neck' || r === 'head' ? 1 : rig.jointNames[j]!.startsWith('shoulder_') ? 2 : 0);
+    }
+    this.upper = Int32Array.from(up); this.trunk = Uint8Array.from(tr);
     const T = clipDuration(clip);
     this.f0 = 1 / T;
     this.v0 = clip.speed;
     this.L = clip.speed * T;
     const ev = clip.events ?? { lOff: 0.6, rOn: 0.5, rOff: 0.1 };
     this.rOn = ev.rOn > 0.05 && ev.rOn < 0.95 ? ev.rOn : 0.5;
+    {
+      const at = (ph: number, c: number): number => { const f = (ph - Math.floor(ph)) * F; const i0 = Math.floor(f) % F, i1 = (i0 + 1) % F, u = f - Math.floor(f); return this.sole[6 * i0 + c]! + u * (this.sole[6 * i1 + c]! - this.sole[6 * i0 + c]!); };
+      const ok = !!clip.events;
+      const offs = [ev.lOff, ev.rOff], ons = [0, ev.rOn];
+      for (let k = 0; k < 2; k++) {
+        const o = 6 * k;
+        this.swing[o] = ok ? offs[k]! : Number.NaN; this.swing[o + 1] = ons[k]!;
+        this.swing[o + 2] = at(offs[k]!, 3 * k + 1); this.swing[o + 3] = at(offs[k]!, 3 * k + 2);
+        this.swing[o + 4] = at(ons[k]!, 3 * k + 1); this.swing[o + 5] = at(ons[k]!, 3 * k + 2);
+      }
+    }
     this.dutyL = this.canon(ev.lOff);
     this.dutyR = (this.canon(ev.rOff) - 0.5 + 1) % 1;
   }
@@ -160,24 +288,90 @@ class LocoClip {
     const r = this.rOn;
     return phi < 0.5 ? 2 * phi * r : r + (phi - 0.5) * 2 * (1 - r);
   }
-  /** Sample at canonical phase phi with stride scale s (and bounce scale b) into a layer. */
-  sample(phi: number, s: number, b: number, fr: ClipFrame, out: Layer): void {
-    let p = this.clipPhase(phi);
+  /** Flatter foot k (pitch / roll scaled by a toward level): the sole centre moves so the lowest corner keeps its height. */
+  flatten(out: Layer, k: number, a: number): void {
+    const lo0 = lowCorner(out.footQ, 4 * k, this.hx, this.hz);
+    slerp64(out.footQ, 4 * k, ID4, 0, out.footQ, 4 * k, a);
+    out.sole[3 * k + 1] = out.sole[3 * k + 1]! + lo0 - lowCorner(out.footQ, 4 * k, this.hx, this.hz);
+  }
+  /** Mean canonical duty of the two feet. */
+  get duty(): number { return 0.5 * (this.dutyL + this.dutyR); }
+  /**
+   * Sample at canonical phase phi with stride scale s (and bounce scale b) into a layer. With a run shape `sh` (createClipGait
+   * runOne: [0] excursion scale, [1] trunk mean weight, [2] stance duty, [3] swing path scale, [4] pelvis mean height,
+   * [5] foot pitch scale, [6] shoulder mean weight, [7] swing overreach (m)):
+   *  - each foot's own cycle is re-timed so its stance lasts sh[2] of the cycle (stance and swing each at a uniform rate);
+   *    the body (pose, pelvis) follows a smooth (C1, monotone) half-cycle warp that puts the clip's mid-stance at the
+   *    new mid-stance;
+   *  - every joint but the legs is scaled about its cycle mean by sh[0]; the trunk's mean (spine, neck, head) and the
+   *    shoulders' mean move toward `ref`'s (the walk) by 1 - sh[1] and 1 - sh[6]; the pelvis rotation scaled about its
+   *    mean;
+   *  - the swing path is the chord from lift-off to touchdown plus sh[3] x the clip's departure from it (lower heel kick,
+   *    shorter back swing and reach);
+   *  - feet flattened toward level by sh[5] (lowest corner height kept); pelvis mean height sh[4], bounce scaled by b.
+   */
+  sample(phi: number, s: number, b: number, fr: ClipFrame, out: Layer, sh: Float64Array | null = null, ref: LocoClip | null = null): void {
+    let ph = phi;
+    const dN = sh ? sh[2]! : 0;
+    if (dN > 0) {
+      // body: per half cycle u in [0, 1), monotone cubic Hermite through (0, 0), (e, ec), (1, 1), equal slopes m at the
+      // knots (periodic, C1; m = harmonic mean of the two secants keeps it monotone)
+      const h = ph < 0.5 ? 0 : 0.5, u = 2 * (ph - h), e = 2 * dN, ec = 2 * this.duty;
+      const s1 = ec / e, s2 = (1 - ec) / (1 - e), m = (2 * s1 * s2) / (s1 + s2);
+      let y: number;
+      if (u < e) { const t = u / e, t2 = t * t, t3 = t2 * t; y = (t3 - 2 * t2 + t) * e * m + (-2 * t3 + 3 * t2) * ec + (t3 - t2) * e * m; }
+      else { const w = 1 - e, t = (u - e) / w, t2 = t * t, t3 = t2 * t; y = (2 * t3 - 3 * t2 + 1) * ec + (t3 - 2 * t2 + t) * w * m + (-2 * t3 + 3 * t2) + (t3 - t2) * w * m; }
+      ph = h + 0.5 * y;
+    }
+    let p = this.clipPhase(ph);
     p -= Math.floor(p);
     this.smp.samplePhase(p, fr);
     out.pose.set(fr.pose);
-    out.pel[0] = fr.pelvisPos[0]!; out.pel[1] = this.yc + b * (fr.pelvisPos[1]! - this.yc); out.pel[2] = fr.pelvisPos[2]!;
+    const ym = sh && sh[4] === sh[4] ? sh[4]! : this.yc;
+    out.pel[0] = fr.pelvisPos[0]!; out.pel[1] = ym + b * (fr.pelvisPos[1]! - this.yc); out.pel[2] = fr.pelvisPos[2]!;
     for (let c = 0; c < 4; c++) out.pelQ[c] = fr.pelvisRot[c]!;
-    const F = this.F, f = p * F;
-    let i0 = Math.floor(f);
-    if (i0 >= F) i0 = F - 1;
-    const u = f - i0, i1 = (i0 + 1) % F;
-    for (let c = 0; c < 6; c++) out.sole[c] = this.sole[6 * i0 + c]! + u * (this.sole[6 * i1 + c]! - this.sole[6 * i0 + c]!);
-    out.sole[2] = this.zc + s * (out.sole[2]! - this.zc);
-    out.sole[5] = this.zc + s * (out.sole[5]! - this.zc);
-    slerp64(out.footQ, 0, this.footQ, 8 * i0, this.footQ, 8 * i1, u);
-    slerp64(out.footQ, 4, this.footQ, 8 * i0 + 4, this.footQ, 8 * i1 + 4, u);
-    out.duty[0] = this.dutyL; out.duty[1] = this.dutyR;
+    if (sh) {
+      const rm = ref ? ref.mean : this.mean, pA = this.pA, pT = this.pT, pS = this.pS;
+      pA[0] = sh[0]!; pA[1] = 1; pT[0] = sh[0]!; pT[1] = ref ? sh[1]! : 1; pS[0] = sh[0]!; pS[1] = ref ? sh[6]! : 1;
+      const up = this.upper, tr = this.trunk;
+      for (let k = 0; k < up.length; k++) { const t = tr[k]!; shapeAbout32(out.pose, up[k]!, this.mean, rm, t === 1 ? pT : t === 2 ? pS : pA); }
+      shapeAbout64(out.pelQ, 0, this.pelMean, this.pelMean, pA);
+    }
+    const F = this.F, c = sh ? sh[3]! : 1, zc = this.zc, sw = this.swing;
+    for (let k = 0; k < 2; k++) {
+      // this foot's clip phase: its own stance [0, dN] -> [0, dk], swing [dN, 1] -> [dk, 1] (canonical, from its touchdown)
+      let pk = p;
+      if (dN > 0) {
+        const dk = k === 0 ? this.dutyL : this.dutyR;
+        let psi = phi - 0.5 * k;
+        psi -= Math.floor(psi);
+        let q = (psi < dN ? (psi * dk) / dN : dk + ((psi - dN) * (1 - dk)) / (1 - dN)) + 0.5 * k;
+        q -= Math.floor(q);
+        pk = this.clipPhase(q);
+        pk -= Math.floor(pk);
+      }
+      const f = pk * F;
+      let i0 = Math.floor(f);
+      if (i0 >= F) i0 = F - 1;
+      const u = f - i0, i1 = (i0 + 1) % F;
+      for (let a = 0; a < 3; a++) out.sole[3 * k + a] = this.sole[6 * i0 + 3 * k + a]! + u * (this.sole[6 * i1 + 3 * k + a]! - this.sole[6 * i0 + 3 * k + a]!);
+      slerp64(out.footQ, 4 * k, this.footQ, 8 * i0 + 4 * k, this.footQ, 8 * i1 + 4 * k, u);
+      const o = 6 * k, off = sw[o]!;
+      let x = -1, len = 1;
+      if (sh && off === off) { len = sw[o + 1]! - off; len -= Math.floor(len); if (len <= 0) len = 1; x = pk - off; x -= Math.floor(x); }
+      if (x >= 0 && x < len) {
+        // swing: chord from lift-off to touchdown (both stance-scaled) plus c x the clip's departure from that chord
+        const w = x / len, yL = sw[o + 2]! + w * (sw[o + 4]! - sw[o + 2]!), zL = sw[o + 3]! + w * (sw[o + 5]! - sw[o + 3]!);
+        out.sole[3 * k + 1] = yL + c * (out.sole[3 * k + 1]! - yL);
+        let z = zc + s * (zL - zc) + c * (s < 1 ? s : 1) * (out.sole[3 * k + 2]! - zL);
+        // the reach past the touchdown point (the clip's leg thrown forward, then pulled back to land) eased to sh[7]
+        const zT = zc + s * (sw[o + 5]! - zc), m = sh ? sh[7]! : 1;
+        if (z > zT) z = zT + m * Math.tanh((z - zT) / m);
+        out.sole[3 * k + 2] = z;
+      } else out.sole[3 * k + 2] = zc + s * (out.sole[3 * k + 2]! - zc);
+      if (sh && sh[5]! < 1) this.flatten(out, k, sh[5]!);
+    }
+    if (dN > 0) { out.duty[0] = dN; out.duty[1] = dN; } else { out.duty[0] = this.dutyL; out.duty[1] = this.dutyR; }
   }
 }
 
@@ -284,54 +478,102 @@ export function createClipGait(rig: RigInfo, options: ClipGaitOptions = {}): Cli
   const idle = new StandClip(rig, get(names.idle), fr, standSole, false);
   const cWalk = names.crouchWalk && clips.has(names.crouchWalk) ? new LocoClip(rig, get(names.crouchWalk), fr) : null;
   const cIdle = names.crouchIdle && clips.has(names.crouchIdle) ? new StandClip(rig, get(names.crouchIdle), fr, standSole, true) : null;
-  const [vA, vB] = options.walkJog ?? [1.6, 2.2];
-  // cadence knots (speed m/s, cycle frequency Hz)
-  const fw = walk.f0, fj = jog.f0, fs = sprint.f0, vw = walk.v0, vj = jog.v0, vs = sprint.v0;
-  const fA = fw * WALK_CADENCE_FAST, fB = Math.max(fA * 1.01, fj * 1.03);
-  const knotV = Float64Array.of(0, vw, vA, vB, Math.max(vB + 0.1, vj), Math.max(vB + 0.2, vs));
-  const knotF = Float64Array.of(CADENCE_MIN * fw, WALK_CADENCE * fw, fA, fB, fj, fs);
-  const cadence = (v: number): number => {
-    if (v <= 0) return knotF[0]!;
-    for (let i = 1; i < knotV.length; i++) if (v <= knotV[i]!) { const u = (v - knotV[i - 1]!) / (knotV[i]! - knotV[i - 1]!); return knotF[i - 1]! + u * (knotF[i]! - knotF[i - 1]!); }
-    return knotF[knotF.length - 1]! * Math.min(1.2, v / knotV[knotV.length - 1]!);
-  };
+  const [vDn, vUp] = options.walkRun ?? [1.85, 2.15];
+  const fw = walk.f0, vw = walk.v0, vj = jog.v0, vs = sprint.v0;
+  // walking cadence (cycle Hz): the clip's at standstill .. its natural speed, then a fast-walk rise that levels off
+  const wV = Float64Array.of(0, vw, 1.6, 2.2), wF = Float64Array.of(CADENCE_MIN * fw, WALK_CADENCE * fw, WALK_CADENCE_FAST * fw, WALK_CADENCE_MAX * fw);
+  // running: cadence, stance duty, upper-body excursion scale, trunk-mean weight (1 = the jog clip's lean), swing foot
+  // path scale, swing overreach, vertical pelvis excursion (m), pelvis mean height weight (0 = walk's, 1 = the clip's)
+  const rV = Float64Array.of(...RUN_KNOTS.v);
+  const rF = Float64Array.from(RUN_KNOTS.stepHz, (x) => x / 2);
+  rF[rF.length - 1] = Math.max(rF[rF.length - 2]! * 1.01, sprint.f0);
+  const rD = Float64Array.of(...RUN_KNOTS.duty), rA = Float64Array.of(...RUN_KNOTS.amp), rT = Float64Array.of(...RUN_KNOTS.trunk);
+  const rS = Float64Array.of(...RUN_KNOTS.shoulder), rO = Float64Array.of(...RUN_KNOTS.overreach), rH = Float64Array.of(...RUN_KNOTS.swingH), rB = Float64Array.of(...RUN_KNOTS.bounce), rY = Float64Array.of(...RUN_KNOTS.height);
+  const sh = new Float64Array(8);
   const legs: LegIk[] = [createLegIk(rig, 'l'), createLegIk(rig, 'r')];
-  const la = new Layer(J), lb = new Layer(J), lup = new Layer(J), lcr = new Layer(J), lidle = new Layer(J), lgait = new Layer(J), lout = new Layer(J);
-  const knee = new Float64Array(3), FWD = Float64Array.of(0, 0, 1);
+  const la = new Layer(J), lb = new Layer(J), lw = new Layer(J), lr = new Layer(J), lup = new Layer(J), lcr = new Layer(J), lidle = new Layer(J), lgait = new Layer(J), lout = new Layer(J);
+  const knee = new Float64Array(3), FWD = Float64Array.of(0, 0, 1), hipW = new Float64Array(3);
+  /**
+   * Running: a sole target the leg could only reach straight (the clip's forward swing reach with a higher pelvis) is drawn
+   * in smoothly toward the hip, weight w: hip-ankle distances past RUN_REACH[0] x the leg length are compressed into
+   * RUN_REACH[1] x it (tanh), so the knee eases out instead of locking straight and snapping bent at touchdown.
+   */
+  const softReach = (lay: Layer, k: number, w: number): void => {
+    const lg = legs[k]!, R = lg.thighLength + lg.shinLength, d0 = RUN_REACH[0] * R, dm = RUN_REACH[1] * R;
+    lg.hipWorld(lay.pel, 0, lay.pelQ, 0, hipW, 0);
+    rotate64(knee, 0, lay.footQ, 4 * k, lg.soleOffset, 0);
+    const o = 3 * k;
+    const ax = lay.sole[o]! - knee[0]! - hipW[0]!, ay = lay.sole[o + 1]! - knee[1]! - hipW[1]!, az = lay.sole[o + 2]! - knee[2]! - hipW[2]!;
+    const d = Math.hypot(ax, ay, az);
+    if (!(d > d0)) return;
+    const d1 = d0 + (dm - d0) * Math.tanh((d - d0) / (dm - d0)), m = (w * (d1 - d)) / d;
+    lay.sole[o] = lay.sole[o]! + m * ax; lay.sole[o + 1] = lay.sole[o + 1]! + m * ay; lay.sole[o + 2] = lay.sole[o + 2]! + m * az;
+  };
   // state: [0] speed, [1] turn, [2] g, [3] cmd speed, [4] cmd turn, [5] last time (NaN none), [6] canonical phase,
-  //        [7] idle clock, [8] crouch blend, [9] crouch wanted
-  const st = Float64Array.of(0, 0, 0, 0, 0, Number.NaN, 0, 0, 0, 0);
+  //        [7] idle clock, [8] crouch blend, [9] crouch wanted, [10] running (0 / 1), [11] walk -> run blend
+  const st = Float64Array.of(0, 0, 0, 0, 0, Number.NaN, 0, 0, 0, 0, 0, 0);
   const info = new Float64Array(8);
+  const clamp = new Float64Array(9);
   const naturalSpeeds = Float64Array.of(vw, vj, vs);
 
-  /** Upright locomotion layer at speed v, frequency f, canonical phase phi. */
-  const upright = (v: number, f: number, phi: number, out: Layer): void => {
-    const sOf = (c: LocoClip): number => Math.min(STRIDE_MAX, v / (c.L * f));
-    const bOf = (s: number): number => (s < 1 ? s : 1);
-    let w: number;
-    if (v <= vA) { const s = sOf(walk); walk.sample(phi, s, bOf(s), fr, out); w = 0; info[5] = s; }
-    else if (v < vB) {
-      const u = (v - vA) / (vB - vA); w = u * u * (3 - 2 * u);
-      const s1 = sOf(walk), s2 = sOf(jog);
-      walk.sample(phi, s1, bOf(s1), fr, la); jog.sample(phi, s2, bOf(s2), fr, lb);
-      blendLayers(la, lb, w, out); info[5] = s1;
-    } else if (v <= vj) { const s = sOf(jog); jog.sample(phi, s, bOf(s), fr, out); w = 1; info[5] = s; }
-    else if (v < vs) {
-      w = (v - vj) / (vs - vj);
-      const s1 = sOf(jog), s2 = sOf(sprint);
-      jog.sample(phi, s1, bOf(s1), fr, la); sprint.sample(phi, s2, bOf(s2), fr, lb);
-      blendLayers(la, lb, w, out); w += 1; info[5] = s1;
-    } else { const s = sOf(sprint); sprint.sample(phi, s, bOf(s), fr, out); w = 2; info[5] = s; }
-    info[4] = w;
+  /** Walking layer at speed v, cycle frequency f. */
+  const walkLayer = (v: number, f: number, phi: number, out: Layer): number => {
+    const s = Math.min(STRIDE_MAX, v / (walk.L * f));
+    walk.sample(phi, s, s < 1 ? s : 1, fr, out);
+    // a long fast-walk stride: the pelvis lowered so that the trailing leg is not at full stretch at toe-off
+    // and flatter feet (the clip's toe-off pitch on a long stride would need a leg longer than sinew's)
+    if (s > WALK_LONG_S) {
+      const e = s - WALK_LONG_S;
+      out.pel[1] = out.pel[1]! - Math.min(WALK_LONG_DROP_MAX, WALK_LONG_DROP * e);
+      if (WALK_LONG_FLAT > 0) { const a = Math.max(WALK_LONG_FLAT_MIN, 1 - WALK_LONG_FLAT * e); walk.flatten(out, 0, a); walk.flatten(out, 1, a); }
+    }
+    return s;
+  };
+  /** Running layer: the jog (and above its natural speed the sprint) reshaped to a run of speed v at frequency f. */
+  const runOne = (c: LocoClip, v: number, f: number, phi: number, out: Layer): number => {
+    // stance duty: the target, but at least the clip's and with the stance sweep at most RUN_SWEEP_MAX x the clip's
+    const s0 = v / (c.L * f), dc = c.duty;
+    let d = knot(rV, rD, v);
+    d = Math.max(dc, Math.min(d, (dc * RUN_SWEEP_MAX) / Math.max(1e-6, s0), 0.48));
+    const s = Math.min(STRIDE_MAX, (s0 * d) / dc);
+    const a = knot(rV, rA, v);
+    sh[0] = a; sh[1] = knot(rV, rT, v); sh[2] = d; sh[3] = knot(rV, rH, v);
+    const wy = knot(rV, rY, v);
+    sh[4] = (1 - wy) * walk.yc + wy * c.yc;
+    sh[5] = a; sh[6] = knot(rV, rS, v); sh[7] = knot(rV, rO, v);
+    const b = Math.min(1, knot(rV, rB, v) / Math.max(1e-6, c.yRange));
+    c.sample(phi, s, b, fr, out, sh, walk);
+    return s;
+  };
+  const runLayer = (v: number, f: number, phi: number, out: Layer): number => {
+    if (v <= vj) return runOne(jog, v, f, phi, out);
+    if (v >= vs) return runOne(sprint, v, f, phi, out);
+    const s = runOne(jog, v, f, phi, la);
+    runOne(sprint, v, f, phi, lb);
+    blendLayers(la, lb, (v - vj) / (vs - vj), out);
+    return s;
+  };
+  /** Upright locomotion layer at speed v, frequency f, canonical phase phi, walk -> run weight r (0..1, smoothed). */
+  const upright = (v: number, f: number, phi: number, r: number, out: Layer): void => {
+    let s: number;
+    if (r <= 0) s = walkLayer(v, f, phi, out);
+    else if (r >= 1) s = runLayer(v, f, phi, out);
+    else {
+      // the walk half of a walk -> run blend made while still accelerating: its stride kept to that of the switch speed
+      s = walkLayer(Math.min(v, vUp), f, phi, lw); runLayer(v, f, phi, lr); blendLayers(lw, lr, r, out);
+    }
+    info[4] = r + (r > 0 && v > vj ? Math.min(1, (v - vj) / (vs - vj)) : 0);
+    info[5] = s;
   };
 
   const src: ClipGaitSource = {
-    info, naturalSpeeds,
+    info, naturalSpeeds, clamp,
     setCommand(speed, turnRate) { st[3] = speed > 0 ? speed : 0; st[4] = turnRate; },
     setCrouch(on) { st[9] = on && cWalk && cIdle ? 1 : 0; },
     reset(phase, speed) {
       st[0] = speed > 0 ? speed : 0; st[1] = 0; st[2] = speed > 0.05 ? 1 : 0; st[5] = Number.NaN;
       st[6] = phase - Math.floor(phase);
+      st[10] = st[0]! >= vUp ? 1 : 0; st[11] = st[10]!;
     },
     sample(time, out: GaitSample) {
       const last = st[5]!;
@@ -358,17 +600,30 @@ export function createClipGait(rig: RigInfo, options: ClipGaitOptions = {}): Cli
       st[8] = c;
       const cu = c * c * (3 - 2 * c);
       // cycle frequency: upright cadence, crouch walk cadence (its own natural frequency scaled like the walk's)
-      const fUp = cadence(v);
+      // walk / run: switched with hysteresis at a touchdown (phase 0 or 0.5), then blended over RUN_SWITCH_T in phase
+      let run = st[10]!, rb = st[11]!;
+      if (g === 0) { run = v >= vUp ? 1 : 0; rb = run; }
+      rb += Math.max(-dt / RUN_SWITCH_T, Math.min(dt / RUN_SWITCH_T, run - rb));
+      const ru = rb * rb * (3 - 2 * rb);
+      // walking while turning: quicker, shorter steps (the outer leg covers more ground; a long stride would over-extend it)
+      const fW = knot(wV, wF, v) * (1 + WALK_TURN_CADENCE * Math.min(1, Math.abs(w)) * Math.max(0, Math.min(1, (v - 1.2) / 0.8)));
+      const fUp = fW + ru * (knot(rV, rF, v) - fW);
       const fCr = cWalk ? cWalk.f0 * (v < cWalk.v0 ? CADENCE_MIN + (1 - CADENCE_MIN) * (v / cWalk.v0) : Math.min(1.3, v / cWalk.v0)) : fUp;
       const f = fUp + cu * (fCr - fUp);
-      if (g > 0) { phi += dt * f; phi -= Math.floor(phi); }
-      st[0] = v; st[1] = w; st[2] = g; st[6] = phi;
+      if (g > 0) {
+        const p0 = phi;
+        phi += dt * f; phi -= Math.floor(phi);
+        if (phi < p0 || (p0 < 0.5 && phi >= 0.5)) {
+          if (run === 0 && v >= vUp) run = 1; else if (run === 1 && v <= vDn) run = 0;
+        }
+      }
+      st[0] = v; st[1] = w; st[2] = g; st[6] = phi; st[10] = run; st[11] = rb;
       st[7] = st[7]! + dt;
       info[0] = v; info[1] = w; info[2] = g; info[3] = vT; info[6] = f; info[7] = c;
       // ---- layers ----
       if (cu < 1) {
         if (g < 1) idle.sample(st[7]!, fr, lidle);
-        if (g > 0) upright(v, f, phi, lgait);
+        if (g > 0) upright(v, f, phi, ru, lgait);
       }
       let res: Layer;
       const gu = g * g * (3 - 2 * g);
@@ -387,10 +642,17 @@ export function createClipGait(rig: RigInfo, options: ClipGaitOptions = {}): Cli
       const pose = out.pose;
       pose.set(res.pose);
       for (let k = 0; k < 2; k++) {
+        if (g > 0 && ru > 0 && res !== lidle) {
+          // swing feet only (a stance foot moved would slip), eased in over the first SWING_EASE of the swing
+          let psi = phi - 0.5 * k; psi -= Math.floor(psi);
+          const ds = res.duty[k]!, ws = psi < ds ? 0 : Math.min(1, (psi - ds) / SWING_EASE);
+          if (ws > 0) softReach(res, k, ws * ru * gu * (1 - cu));
+        }
         rotate64(knee, 0, res.footQ, 4 * k, FWD, 0);
-        legs[k]!.solve(res.pel, 0, res.pelQ, 0, res.sole, 3 * k, res.footQ, 4 * k, knee, 0, pose, true, 0.999);
+        const r = legs[k]!.solve(res.pel, 0, res.pelQ, 0, res.sole, 3 * k, res.footQ, 4 * k, knee, 0, pose, true, 0.999);
+        clamp[3 * k] = r.hipCorrection; clamp[3 * k + 1] = r.kneeCorrection; clamp[3 * k + 2] = r.ankleCorrection; clamp[7 + k] = r.shortfall;
       }
-      clampPoseToLimits(rig, pose);
+      clamp[6] = clampPoseToLimits(rig, pose);
       out.weight.fill(1);
       const pp = out.pelvisPosition;
       if (pp) { pp[0] = res.pel[0]!; pp[1] = res.pel[1]!; pp[2] = res.pel[2]!; }
