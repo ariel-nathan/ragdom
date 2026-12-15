@@ -140,6 +140,7 @@ async function main(): Promise<void> {
       onFalls: (choice) => { const f = parseFalls(choice); if (f && !stopped) { session.setFalls(f); markers.clear(); strip.clear(); } },
       onWalking: (on) => { if (stopped) return; session.setWalking(on); ui.setWalking(session.walking); ui.setWalkCommand(0); markers.clear(); strip.clear(); },
       onWalk: (v) => walkAt(v),
+      onDrop: (h) => { if (!stopped) { session.drop(selected, h); markers.clear(); strip.clear(); ui.setWalkCommand(0); } },
       onTire: (on) => { if (!stopped) session.setTire(on); },
       onGetUp: (on) => { if (!stopped) session.setGetUp(on); },
       onArms: (choice) => { const a = parseArms(choice); if (a && !stopped) session.setArms(a); },

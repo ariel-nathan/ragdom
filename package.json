@@ -22,6 +22,7 @@
     "phase3:report": "tsx scripts/phase3-report.ts",
     "phase5:report": "tsx scripts/phase5-report.ts",
     "phase4:report": "tsx scripts/phase4-report.ts",
+    "freefall:report": "tsx scripts/freefall-report.ts",
     "locomotion:report": "tsx scripts/locomotion-report.ts",
     "walking:report": "tsx scripts/walking-report.ts",
     "anim:report": "tsx scripts/anim-report.ts",
