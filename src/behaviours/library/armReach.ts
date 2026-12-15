@@ -260,6 +260,8 @@ const ROUTE_R = 0.3;
 const STRAIGHT_LIFT = 0.04;
 /** Margin (m) of a trunk waypoint outside the torso keep-out. */
 const ROUTE_M = 0.03;
+/** Continuation step stuck: position error (m) or penetration (m) above which it re-seeds from the analytic solution. */
+const CONT_STUCK = 0.02, CONT_STUCK_PEN = 0.01;
 
 /** Torso + head keep-out in chest rest space, inflated by the hand radius. */
 function insideKeepOut(x: number, y: number, z: number): boolean {
@@ -649,8 +651,12 @@ export const armReach = defineBehaviour({
     // (as people do): the upper arm stays against the ribs, turned in, the elbow bent past 90 degrees, so the forearm
     // lies across the belly and the wound comes to the other hand (shoulder flexion, abduction, internal rotation,
     // elbow flexion, rad). (Held further out, 30 degrees of flexion and 50 of rotation, the forearm sat out to the
-    // side and the reaching hand, arriving from below, pushed it away.)
-    const PRESENT_LOW = Float64Array.of(15 * DEG, 0, 80 * DEG, 95 * DEG);
+    // side and the reaching hand, arriving from below, pushed it away.) Re-solved for the shoulder joints 0.38 m apart:
+    // 15/0/80/95 (solved on 0.46 m shoulders) put the presented hand 2.5 cm further across and 1.7 cm lower (FK; 3-6 cm
+    // in the runs), up against the reaching arm's own shoulder, and the hand on it slipped off every ~2 s (21-part
+    // hand holds 3/10 and 7/10); 15/5/80/100 rests the forearm on the belly as before (30.6 vs 30.0 mm into it) with the
+    // hand 1.6 cm from where it was (scripts/dev/present-solve.ts).
+    const PRESENT_LOW = Float64Array.of(15 * DEG, 5 * DEG, 80 * DEG, 100 * DEG);
     // for the shoulder, upper arm and elbow the arm comes higher, across and the elbow forward,
     // opening those faces to the other hand (solved offline: all three then reachable with the
     // palm square on, inside the limits). Re-solved for the shoulder joints 0.38 m apart (scripts/dev/present-solve.ts:
@@ -743,6 +749,8 @@ export const armReach = defineBehaviour({
     const qv = (h: number, k: number): Float64Array => QBUF.subarray((5 * h + k) * ARM_DOFS, (5 * h + k + 1) * ARM_DOFS);
     const qCur = [qv(0, 0), qv(1, 0)], qGoal = [qv(0, 1), qv(1, 1)], qStart = [qv(0, 2), qv(1, 2)], qRef = [qv(0, 3), qv(1, 3)], qTmp = [qv(0, 4), qv(1, 4)];
     const QB = new Float64Array(ARM_DOFS);
+    /** Continuation: the restart seed's reference; the accepted step's position error and penetration. */
+    const QB2 = new Float64Array(ARM_DOFS), CE = new Float64Array(2);
     const goalInit = new Uint8Array(2);
     /** Reference pull (m per rad): seeds (barely), the goal's continuity, tracking the joint-space interpolation. */
     const WSEED = new Float64Array(ARM_DOFS).fill(0.002);
@@ -1393,7 +1401,8 @@ export const armReach = defineBehaviour({
      * continuation ends on the target (1 cm, no penetration) it replaces the multi-start goal.
      */
     const continuation = (st: ArrayLike<number>, h: number, normal: Float64Array | null): void => {
-      const sv = solvers[h]!, o = 15 * h, n = pathCount[h]!, ko = 6 * h;
+      const sv = solvers[h]!, o = 15 * h, n = pathCount[h]!, ko = 6 * h, side = h === 0 ? 'left' : 'right';
+      CE[0] = 1; CE[1] = 0;
       const q = qTmp[h]!, qr = qRef[h]!, qs = qStart[h]!;
       for (let k = 0; k < ARM_DOFS; k++) { q[k] = qs[k]!; KF[ko * ARM_DOFS + k] = q[k]!; }
       KU[ko] = 0;
@@ -1417,6 +1426,23 @@ export const armReach = defineBehaviour({
           for (let k2 = 0; k2 < ARM_DOFS; k2++) qr[k2] = q[k2]!;
           sv.setTarget(st, W_33_36, normal);
           solveC(sv, h, q, qr, WCONT, 6);
+          CE[0] = sv.out[0]!; CE[1] = sv.out[1]!;
+          if (CE[0]! > CONT_STUCK || CE[1]! > CONT_STUCK_PEN) {
+            // stuck (a joint limit pins the local step: on the way up the side to the head the elbow went straight at
+            // the hip and the error grew to 40 cm; the keyframes then pulled the command through a 130 deg humeral
+            // twist, over the top of the head): re-seed from the analytic solution at this point (searched swivel),
+            // refined, kept when it does better
+            ikOpts.palmNormal = normal; ikOpts.swivel = params.swivel; ikOpts.searchSwivel = true;
+            solveArmIKInto(rig, side, st, W_33_36, scratch, ikOpts, res);
+            sv.readPose(scratch, QB);
+            for (let k2 = 0; k2 < ARM_DOFS; k2++) QB2[k2] = QB[k2]!;
+            sv.setTarget(st, W_33_36, normal);
+            solveC(sv, h, QB, QB2, WSEED, 12);
+            if (sv.out[0]! + 2 * sv.out[1]! < CE[0]! + 2 * CE[1]! - 0.005) {
+              for (let k2 = 0; k2 < ARM_DOFS; k2++) q[k2] = QB[k2]!;
+              CE[0] = sv.out[0]!; CE[1] = sv.out[1]!;
+            }
+          }
         }
         acc += l;
         for (let k2 = 0; k2 < ARM_DOFS; k2++) KF[(ko + k) * ARM_DOFS + k2] = q[k2]!;
@@ -1424,7 +1450,7 @@ export const armReach = defineBehaviour({
         px = qx; py = qy; pz = qz;
       }
       kfCount[h] = n + 1;
-      if (sv.out[0]! < 0.01 && sv.out[1]! < 0.005) { for (let k = 0; k < ARM_DOFS; k++) qGoal[h]![k] = q[k]!; }
+      if (CE[0]! < 0.01 && CE[1]! < 0.005) { for (let k = 0; k < ARM_DOFS; k++) qGoal[h]![k] = q[k]!; }
     };
 
     /** Joint-space reference at path fraction u: piecewise linear through the keyframes, ending at the (live) goal → qRef[h]. */

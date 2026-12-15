@@ -8,6 +8,8 @@
  *   npx tsx scripts/dev/present-solve.ts grid                           the clearest poses of a coarse grid
  *   npx tsx scripts/dev/present-solve.ts rest                           the falls REST_VARIANTS arm poses (joint DOFs)
  *   npx tsx scripts/dev/present-solve.ts dofs '{"shoulder_r":[80,-15,20],"elbow_r":[30]}'   right arm, joint DOFs
+ *   npx tsx scripts/dev/present-solve.ts match '[x,y,z]' '[60,-20,40,100]'   poses near the given one whose hand_l centre (pelvis-fixed
+ *                                                                     rest frame) lies within 2.5 cm of x, y, z, with their clearance
  * SINEW_SPINE=4 for the 21-part body. The 0.38 m shoulder re-solve matched the clearance the 0.46 m poses had (an arm that
  * rested on the chest rests on it again), then ran the candidates on the real-physics reach table of the arm sites
  * (tests/integration/behaviours/reachTable.ts runReachTable with the sites shoulder/elbow/upperarm/forearm/hand _l/_r, both
@@ -39,7 +41,22 @@ if (process.argv[2] === 'grid') {
     const [m, w] = clearance({ shoulder: { flexion: f, abduction: a, rotation: r }, elbow: { flexion: e } }); out.push([f, a, r, e, m, w]); }
   out.sort((x, y) => y[4] - x[4]);
   for (const o of out.filter((o) => o[4] > 0.005).slice(0, 400)) console.log(o.slice(0, 4).join(','), (1000*o[4]).toFixed(1), o[5]);
-} else if (!["near","rest"].includes(process.argv[2]) && process.argv[2] !== "dofs") for (const s of process.argv.slice(2)) { const p = JSON.parse(s); const [m, w] = clearance({ shoulder: { flexion: p[0], abduction: p[1], rotation: p[2] }, elbow: { flexion: p[3] } }); console.log(s, (1000*m).toFixed(1), w); }
+} else if (!["near","rest","match"].includes(process.argv[2]) && process.argv[2] !== "dofs") for (const s of process.argv.slice(2)) { const p = JSON.parse(s); const [m, w] = clearance({ shoulder: { flexion: p[0], abduction: p[1], rotation: p[2] }, elbow: { flexion: p[3] } }); console.log(s, (1000*m).toFixed(1), w); }
+if (process.argv[2] === 'match') {
+  // (PRESENT_LOW: the hand where it was on 0.46 m shoulders, run there with 'fk'; the forearm as far into the belly)
+  const handAt = (p) => { const pose = definePose(rig, { shoulder: { flexion: p[0], abduction: p[1], rotation: p[2] }, elbow: { flexion: p[3] } });
+    const st = new Float64Array(7 * rig.partCount); const rp = rig.partRestPosition, pl = rig.pelvis;
+    forwardKinematics(rig, pose, [rp[3*pl], rp[3*pl+1], rp[3*pl+2]], [0,0,0,1], st, 7); const h = rig.partIndex('hand_l'); return [st[7*h], st[7*h+1], st[7*h+2]]; };
+  const [tx, ty, tz] = JSON.parse(process.argv[3]), P = JSON.parse(process.argv[4]); const out = [];
+  if (process.argv[5] === 'fk') console.log(handAt(P).map((v) => v.toFixed(3)).join(','));
+  else {
+    for (let f = P[0] - 15; f <= P[0] + 15; f += 5) for (let a = P[1] - 10; a <= P[1] + 20; a += 5) for (let r = P[2] - 40; r <= P[2] + 10; r += 5) for (let e = P[3] - 15; e <= P[3] + 15; e += 5) {
+      const h = handAt([f, a, r, e]), d = Math.hypot(h[0] - tx, h[1] - ty, h[2] - tz);
+      if (d < 0.025) { const [m, w] = clearance({ shoulder: { flexion: f, abduction: a, rotation: r }, elbow: { flexion: e } }); out.push([f, a, r, e, d, m, w, Math.hypot(f - P[0], a - P[1], r - P[2], e - P[3])]); } }
+    out.sort((x, y) => (x[4] + 0.002 * x[7]) - (y[4] + 0.002 * y[7]));
+    for (const o of out.slice(0, 20)) console.log(JSON.stringify(o.slice(0, 4)), `hand ${(1000 * o[4]).toFixed(0)} mm off, clearance ${(1000 * o[5]).toFixed(1)} mm`, o[6]);
+  }
+}
 if (process.argv[2] === 'near') {
   const [F, A, R, E] = JSON.parse(process.argv[3]), min = Number(process.argv[4]); const out = [];
   for (let f = F - 20; f <= F + 20; f += 5) for (let a = A - 10; a <= A + 30; a += 5) for (let r = R - 30; r <= R + 30; r += 10) for (let e = E - 20; e <= E + 20; e += 10) {
