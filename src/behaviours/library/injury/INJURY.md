@@ -365,7 +365,9 @@ delayed one landing), `mortal` (a death scheduled by `scheduleDeath` / `kill({ r
 From the director, the hand on a wound: `hand` {woundId, hand, state}. A `start` always comes first. After it:
 `reached` (pressing: the bleed drops by `pressureFactor`), `lost` (knocked off, e.g. by a step: it goes back and
 reports `reached` again; not back within `reachLostGrace` → `timeout`), `unreachable` (that hand cannot get there:
-the other hand takes over if it is usable), `timeout` (no `reached` / `unreachable` within `reachTimeout`: treated as
+the other hand takes over if it is usable; a wound out of any person's reach, between the shoulder blades (armReach
+`outOfReach`), is not handed over or tried again until `heal()`: the hand stays as near as a person gets to it, no
+pressure, for the clutch time (`clutchGain` / `clutchMin` / `clutchMax`), then `letGo`), `timeout` (no `reached` / `unreachable` within `reachTimeout`: treated as
 lost, the other hand tries), `released` (unconscious, falling (the falls layer takes every joint), no usable arm, the
 reach stopped). When every usable hand has failed on a wound the director waits `reachRetry` s (doubling, up to 4×)
 and starts again with both: a conscious, standing body keeps going back to the wound until it goes down. A wound is

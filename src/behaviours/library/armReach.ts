@@ -103,9 +103,12 @@
  *    residual and the leg posture (hip / knee flexion) that would bring the target
  *    within reach, for a balance layer to act on.
  * Events: 'reached' {hand, distance} once the hand point is within `tolerance`
- * of the contact point for 0.1 s; 'unreachable' {hand, residual} if the IK
+ * of the contact point for 0.1 s; 'unreachable' {hand, residual, outOfReach} if the IK
  * cannot get within 4 cm for 0.3 s after the planned arrival (the arm then stays
- * as close as it can get); 'assistNeeded' {hand, residual, leg, hipFlexion,
+ * as close as it can get), or at once with outOfReach: true for a point on the back
+ * no person reaches (BACK_MID: between the shoulder blades; the hand goes to the
+ * nearest point a person gets to toward it, residual = how far that is from it, and
+ * reports neither 'reached' nor 'lost' there); 'assistNeeded' {hand, residual, leg, hipFlexion,
  * kneeFlexion} (m, 'left'|'right', degrees) for leg targets beyond arm + trunk
  * reach; 'lost' {hand, distance} when a reached hand is pulled away to more than
  * 3 × tolerance. With `finishOnReach` the behaviour succeeds on reaching (hands
@@ -133,8 +136,8 @@ import { addJointDofs, hingeD, normalize32, rateLimitJoint, shoulderD, trackDof,
  *  of an imported number is a getter call whose double result is boxed (16 B) on hot paths. */
 const DEG = Math.PI / 180;
 
-/** Today's 19 parts, then the spine4 variant's two extra trunk bodies (src/rig/variants.ts; a wound on them is held by part). */
-const PART_NAMES = [...HUMANOID.parts.map((p) => p.name), 'spine_lumbar', 'spine_thoracic'];
+/** The stock body's 21 parts (a wound on any of them is held by part). */
+const PART_NAMES = HUMANOID.parts.map((p) => p.name);
 const HAND_RADIUS = 0.035;
 /** Torso keep-out in chest rest space (character at rest at the origin): box half-width, depth, height range; head sphere.
  *  The numbers are the stock body's; each rig moves them by how far its own feature lies from the stock one (keepOutOf;
@@ -238,6 +241,14 @@ const BLOCK_DIST = 0.02, BLOCK_PROGRESS = 0.003, BLOCK_TIME = 0.6, BLOCK_TIME_RE
  *  (a foot in the air while on its feet), by up to STEP_EXTRA (s): a hand arriving a little late during a step is better
  *  than no hold (with no cap, the neck behind a staggering body came in at 2.2 s again). */
 const REACH_DEADLINE = 1.6, REACH_DEADLINE_LOW = 2.5, STEP_EXTRA = 0.3;
+/** A hand that has come down on the back more than SLIDE_D (m) off its point (the arm lagged its command on the way and
+ *  the palm landed beside the point) is not pressed in while it slides over: its press eases off (and the palm lifts
+ *  SLIDE_HOVER, m) at SLIDE_RATE (m/s), and comes back once it is within SLIDE_D_OFF (m). Pressed in, it stuck where it landed (the left
+ *  hand on the right kidney, standing: 7.5 cm off, 0.3-0.5 s, then broke free; the right hand on the left kidney a
+ *  few frames sooner or later, so the two sides came out on either side of the deadline). Only on the back: a palm
+ *  eased off the side of the neck or a knee slid away (ground neck side 21 cm off; the balanced knee lost its
+ *  assistNeeded). */
+const SLIDE_D = 0.03, SLIDE_D_OFF = 0.015, SLIDE_HOVER = 0.008, SLIDE_RATE = 0.1;
 /** Path clock lag (paths routed round the head only): while the hand is more than LAG_GAP0 (m) behind its command the
  *  path clock slows, by up to LAG_SLOW (fraction of real time) at LAG_GAP0 + LAG_GAP1. Run on ahead, the command (going
  *  behind the head) was reached by the shortest way, over the top: the hand landed on the crown, pushed the head down
@@ -256,6 +267,23 @@ const COMF_PREC = HAND_RADIUS + 0.009, COMF_PREC_OFF = HAND_RADIUS + 0.004, COMF
 /** ... or whose palm faces the surface worse than this (cos): the throat with the elbow held down got no palm contact. */
 const COMF_FACE = 0.8;
 const CAUGHT_GAP = 0.12, CAUGHT_V = 0.25, CAUGHT_TIME = 0.15, CAUGHT_GAIN = 0.01;
+/** Most (m) a palm's contact point on the other arm slides along it to clear the body the arm hangs from. */
+const CLEAR_MAX = 0.025;
+/** A held hand this far (m) off its point is drifting: the correction pulls it back without the dead band, at DRIFT_GAIN
+ *  times its gain (a palm on the side of the head, lying on the back, creeps down over it at 0.8 cm/s, more when the
+ *  body moves under it), and its press eases to half meanwhile (as SLIDE_D: fully pressed, the palm pulled back dragged
+ *  the unsupported head round under it and slid further off, 2.1 cm; with no press left, a palm on a knee slid to
+ *  either side, the two sides' ends 1.7 cm apart). */
+const HOLD_DRIFT = 0.012, DRIFT_GAIN = 2, DRIFT_GAP = 0.008;
+/** ... and DRIFT_AWAY (m) further off than the nearest it has been: a hand that came to rest 1.7 cm short (lying on
+ *  the side, a palm on the forehead) is not drifting, and pulled in like one it went across to 1.3 cm on the other side. */
+const DRIFT_AWAY = 0.004;
+/** A hand reported unreachable whose command is more than BLOCK_GAP (m) past it and that gains nothing (BLOCK_PROGRESS)
+ *  for BLOCK_STALL s is stopped by the body (the foot lifted behind, standing, with the shin across the way: the arm
+ *  pressed the palm on along the shin, the wrist 3.7° past its limit); from then on its aim stays within BLOCK_LEASH (m)
+ *  of the hand (one still closing in is not held back: an inner thigh reported at the deadline got there 0.6 s later). Not on the other arm (that arm moves to meet
+ *  the hand and gets there after the report: leashed, eight arm holds ended 2-5 cm off). */
+const BLOCK_GAP = 0.07, BLOCK_LEASH = 0.04, BLOCK_STALL = 0.25;
 /** Dead band (m) of the closed-loop correction round the contact point. */
 const CORR_DEADBAND = 0.01;
 /** A cooperating leg stops once the hand is this close (m) to the contact point on it. */
@@ -289,6 +317,28 @@ const ROUTE_R = 0.3;
 const STRAIGHT_LIFT = 0.04;
 /** Margin (m) of a trunk waypoint outside the torso keep-out. */
 const ROUTE_M = 0.03;
+/**
+ * Behind the back, as a person can (ordinary anatomy). From below (the arm extended, turned in, the elbow bent: the
+ * hand-behind-the-back reach) the thumb comes to about T7-T10, the palm's centre (what presses on a wound) some 6 cm
+ * lower, about T11; between the shoulder blades and up the mid-thoracic spine a palm cannot be laid, from below or over
+ * the shoulder (over the top the finger tips reach about T3, the palm stays at the base of the neck). A back target above
+ * the limit is out of a person's reach: the hand goes to the nearest point a person gets to toward it (up the back from
+ * below to the limit, or over the shoulder onto the nape when that is nearer) and 'unreachable' reports it (outOfReach).
+ * The limit on the contact centre's height (chest rest) below the shoulder joint, as a fraction of the shoulder joint's
+ * height above the lumbar joint (0.386 m on the stock body): BACK_MID at the midline (0.208 m: T11 on the stock body);
+ * on the hand's own side it rises by up to BACK_OWN at the trunk's edge (the back of the ribs at the side, reached round
+ * the flank), on the far side it falls by up to BACK_FAR (from below, reaching across the back is harder).
+ */
+const BACK_MID = 0.54, BACK_OWN = 0.18, BACK_FAR = 0.16;
+/** A trunk surface point is on the back when its outward normal (rest) points back more than this (z). */
+const BACK_FACING = -0.5;
+/**
+ * Shoulder extension (pure, from the hanging arm) a reach behind the back may use: a person's is about 50-60 degrees;
+ * the arm's limit model lets the solver take the upper arm back to 60-90 degrees from the vertical with the elbow raised
+ * behind (the hand up the back with the elbow at shoulder height, a pose no one makes). The solver's shoulder box is
+ * narrowed to it for a target on the back (the physics limits are the rig's).
+ */
+const BACK_EXT = 45 * DEG;
 /** Continuation step stuck: position error (m) or penetration (m) above which it re-seeds from the analytic solution. */
 const CONT_STUCK = 0.02, CONT_STUCK_PEN = 0.01;
 
@@ -537,7 +587,7 @@ export const armReach = defineBehaviour({
     // as two equal halves, which turns the bodies above like a single joint at the MIDPOINT of the two anchors (exact to
     // first order in the angle), not at the leader's anchor: the pivot is moved there, or the shoulder travels ~27 % (thoracic
     // only) less than planned and the reach falls short. With both pivots the bend about the lumbar point is shared with
-    // the thoracic one; gain2 (1.15 on today's rig) keeps the shoulder travel per planned radian of today's two joints.
+    // the thoracic one; gain2 (1.15 on a two-joint spine) keeps the shoulder travel per planned radian of the two leader joints.
     const pivotAt = Float64Array.from(cache.anchor);
     let gain2 = 1.15;
     {
@@ -565,7 +615,7 @@ export const armReach = defineBehaviour({
     const evReached: { hand: string; distance: number }[] = [{ hand: 'left', distance: 0 }, { hand: 'right', distance: 0 }];
     const REL = createRelease(rig);
     let releaseSent = false;
-    const evUnreach: { hand: string; residual: number }[] = [{ hand: 'left', residual: 0 }, { hand: 'right', residual: 0 }];
+    const evUnreach: { hand: string; residual: number; outOfReach: boolean }[] = [{ hand: 'left', residual: 0, outOfReach: false }, { hand: 'right', residual: 0, outOfReach: false }];
     const evLost: { hand: string; distance: number }[] = [{ hand: 'left', distance: 0 }, { hand: 'right', distance: 0 }];
     const evAssist = { hand: 'left', residual: 0, leg: 'left', hipFlexion: 0, kneeFlexion: 0 };
     const res = createArmIKResult();
@@ -617,6 +667,7 @@ export const armReach = defineBehaviour({
     // path clock lag: per hand, the command-to-hand gap of the last step and the time the hand has sat still far behind it
     const LAG = new Float64Array(4), PH = new Float64Array(6);
     const lastDist = Float64Array.of(1e9, 1e9); // the hand's distance from its contact point at the last step
+    const slideRel = new Float64Array(2), sliding = new Uint8Array(2); // press relief while the hand slides over to its point (SLIDE_D)
     const headRoute = new Uint8Array(2); // the hand's path is routed round the head (up its own side)
     const lateral = new Float64Array(2); // 'both': side-by-side shift along the surface (m)
     // stack: per hand the stack level (0 on the wound, 1 on the back of the other hand; eased) and its target; the top hand
@@ -742,6 +793,20 @@ export const armReach = defineBehaviour({
     let assistSent = false;
     let needPlan = true;
     let finished = false;
+    // behind the back (BACK_MID): the target as given (part, offset), and whether the reach goes to it or, out of a
+    // person's reach, to the nearest point toward it (part / offset then hold that point); backTarget: on the back at all
+    let partGiven = -1;
+    const offsetGiven = new Float64Array(3);
+    let backTarget = false, outOfReach = false, outOfReachSent = false;
+    /** Out of reach: the distance (m, rest) from the given point to the one the hand goes to. Rest-model scratch BR. */
+    const OOR = new Float64Array(1), BR = new Float64Array(9);
+    const NAPE = Float64Array.of(0, 0, -1); // the back of the neck (neck_back)
+    const neckPart = rig.partIndex('neck');
+    const isTrunk = new Uint8Array(rig.partCount);
+    for (let p = 0; p < rig.partCount; p++) if (rig.partRegion[p] === 'spine' || rig.partRegion[p] === 'pelvis') isTrunk[p] = 1;
+    const ySh = cache.anchor[3 * cl.shoulder + 1]!;
+    const backD = UJ.lumbar >= 0 ? ySh - cache.anchor[3 * UJ.lumbar + 1]! : 0.386;
+    const backHalfX = rigMeasures(rig).trunkHalfX;
 
     let lastKey = '';
     // numerical arm solver per hand (ik/armSolver.ts) and its configurations (box parameters):
@@ -756,6 +821,21 @@ export const armReach = defineBehaviour({
       for (let j = 0; j < rig.jointCount; j++) idp[4 * j + 3] = 1;
       solvers[0]!.readPose(idp, QREST.subarray(0, ARM_DOFS));
       solvers[1]!.readPose(idp, QREST.subarray(ARM_DOFS));
+    }
+    // behind the back: the shoulder's swing parameter that extension drives (box parameter 4, ik/armSolver.ts; it grows
+    // with extension on the left arm and falls on the right), its bound, and its value at BACK_EXT of pure extension
+    const SH_EXT = 4;
+    const extBound = new Float64Array(2), extCap = new Float64Array(2);
+    {
+      const idp = new Float32Array(rig.jointCount * 4), q = new Float64Array(ARM_DOFS), ext = Float64Array.of(-BACK_EXT, 0, 0);
+      for (let h = 0; h < 2; h++) {
+        for (let j = 0; j < rig.jointCount; j++) { idp[4 * j] = 0; idp[4 * j + 1] = 0; idp[4 * j + 2] = 0; idp[4 * j + 3] = 1; }
+        const sv = solvers[h]!;
+        writeJointDofs(rig, idp, shJ[h]!, ext, false);
+        sv.readPose(idp, q);
+        extCap[h] = q[SH_EXT]!;
+        extBound[h] = extCap[h]! > QREST[h * ARM_DOFS + SH_EXT]! ? sv.hi[SH_EXT]! : sv.lo[SH_EXT]!;
+      }
     }
     // (clavicle parameter 0 is its elevation, 1 and 2 bring the shoulder forward: a reach across the body protracts
     // the girdle, it does not shrug it)
@@ -800,12 +880,89 @@ export const armReach = defineBehaviour({
     const kfCount = new Int32Array(2);
     const measPose = new Float32Array(rig.jointCount * 4);
     let fingerContact = false;
+    let armParent = -1; // a target on an arm: the part it hangs from (contactRest's clearance)
+    const SDP = new Float64Array(4);
+    const drifting = new Uint8Array(2), DG0 = new Float64Array(2); // a held hand drifting off its point (HOLD_DRIFT); its command gap then
+    const emBest = new Float64Array(2); // ... the nearest it has been since the plan (one that stopped short is not drifting)
+    const stuck = new Uint8Array(2), stuckT = new Float64Array(2); // ... and the arm not following the pull back; for how long
+    const blocked = new Uint8Array(2), HRS = new Float64Array(6); // a hand reported unreachable, stopped by the body; its last place (chest rest)
+    const BKS = new Float64Array(4); // per hand: best distance while it may be blocked, time without progress
+    /** Spine joints between the chest and the target part (trunk assistance). */
+    const setPivots = (): void => {
+      if (part >= 0 && thoracicChild >= 0 && inSubtree(part, thoracicChild)) { pivots = 0; pivotParent = -1; }
+      else if (part >= 0 && lumbarChild >= 0 && inSubtree(part, lumbarChild)) { pivots = UJ.thoracic >= 0 ? 1 : 0; pivotParent = UJ.thoracic >= 0 ? rig.partParent[thoracicChild]! : lumbarChild; }
+      else { pivots = UJ.lumbar >= 0 && UJ.thoracic >= 0 ? 2 : 0; pivotParent = UJ.lumbar >= 0 ? rig.partParent[lumbarChild]! : -1; }
+    };
+    /** Highest contact-centre height (rest) on the back that hand h reaches from below at rest-model x (BACK_MID). */
+    const backLimit = (h: number, x: number): number => {
+      let xs = (h === 0 ? x : -x) / backHalfX;
+      xs = xs > 1 ? 1 : xs < -1 ? -1 : xs;
+      return ySh - backD * (BACK_MID - (xs > 0 ? BACK_OWN * xs : BACK_FAR * xs));
+    };
+    /** Rest-model surface point of part p at offset `off` into BR[o..o+2]; its outward normal (rest) is left in SN. */
+    const restSurface = (p: number, off: ArrayLike<number>, o: number): void => {
+      projectToSurface(rig, p, off, SP, SN);
+      const P = rig.partRestPosition;
+      BR[o] = P[3 * p]! + SP[0]!; BR[o + 1] = P[3 * p + 1]! + SP[1]!; BR[o + 2] = P[3 * p + 2]! + SP[2]!;
+    };
+    /**
+     * Behind the back (BACK_MID): from the given target (partGiven, offsetGiven) set the one the hand goes to (part,
+     * offset). On the back above what the reaching hand gets to from below, the nearest point toward it that a person
+     * reaches: straight down the back to the limit, or over the shoulder onto the nape when that is nearer (outOfReach,
+     * the distance in OOR[0]). `pick` ('auto', at planning): the hand that gets closer reaches (a target out of the first
+     * hand's reach that the other hand gets to, or gets nearer).
+     */
+    const applyReach = (pick: boolean): void => {
+      const was = part;
+      part = partGiven; offset[0] = offsetGiven[0]!; offset[1] = offsetGiven[1]!; offset[2] = offsetGiven[2]!;
+      backTarget = false; outOfReach = false; OOR[0] = 0;
+      let h0 = active[0] ? 0 : active[1] ? 1 : -1;
+      if (part >= 0 && ownArm === 0 && isTrunk[part] && h0 >= 0) {
+        restSurface(part, offset, 0);
+        if (SN[2]! < BACK_FACING) {
+          backTarget = true;
+          const x = BR[0]!, y = BR[1]!;
+          if (pick && params.hand === 'auto' && autoPrefer < 0 && !(active[0] && active[1])) {
+            const o = 1 - h0;
+            if (y - backLimit(o, x) < y - backLimit(h0, x) - 1e-9 && y > backLimit(h0, x)) { active[h0] = 0; active[o] = 1; h0 = o; }
+          }
+          const lim = backLimit(h0, x);
+          if (y > lim) {
+            outOfReach = true;
+            // up the back from below as far as the hand goes: the trunk body holding that height (rest)
+            let best = -1;
+            for (let p = 0; p < rig.partCount; p++) {
+              if (!isTrunk[p]) continue;
+              const s = rig.def.parts[p]!.shape;
+              if (s.kind !== 'box' || Math.abs(rig.partRestPosition[3 * p + 1]! - lim) > s.halfExtents[1]) continue;
+              best = p; break;
+            }
+            let dB = Infinity;
+            if (best >= 0) {
+              const P = rig.partRestPosition, s = rig.def.parts[best]!.shape as { halfExtents: readonly number[] };
+              BR[6] = x - P[3 * best]!; BR[7] = lim - P[3 * best + 1]!; BR[8] = -s.halfExtents[2]!;
+              dB = y - lim;
+            }
+            // over the shoulder: the nape
+            let dN = Infinity;
+            if (neckPart >= 0) {
+              restSurface(neckPart, NAPE, 3);
+              dN = Math.sqrt((BR[3]! - x) ** 2 + (BR[4]! - y) ** 2 + (BR[5]! - BR[2]!) ** 2);
+            }
+            if (dN < dB) { part = neckPart; offset[0] = NAPE[0]!; offset[1] = NAPE[1]!; offset[2] = NAPE[2]!; OOR[0] = dN; }
+            else if (best >= 0) { part = best; offset[0] = BR[6]!; offset[1] = BR[7]!; offset[2] = BR[8]!; OOR[0] = dB; }
+            else outOfReach = false;
+          }
+        }
+      }
+      if (part !== was) setPivots();
+    };
     const resolveParams = (): void => {
       // only a change of WHAT is reached (target kind, site, part, hand, approach) replans; moving
       // the point / offset just moves the live end of the current path (graceful moving targets)
       const key = params.target + '|' + params.site + '|' + params.part + '|' + params.hand + '|' + params.approach + '|' + params.stack;
       if (key !== lastKey) {
-        lastKey = key; SC[6] = -1; needPlan = true; legsPlanned = false; autoPrefer = -1; replans = 0; slips = 0; declined = false; SC[5] = 0;
+        lastKey = key; SC[6] = -1; needPlan = true; legsPlanned = false; autoPrefer = -1; replans = 0; slips = 0; declined = false; SC[5] = 0; outOfReachSent = false;
         stackSet = false; stackBack = false; stackTop = -1; keepPlan[0] = 0; keepPlan[1] = 0; lay[0] = 0; lay[1] = 0; layT[0] = 0; layT[1] = 0; BO.fill(0);
       }
       const site = params.target === 'part' && params.site !== '' ? siteFor(rig, params.site) : undefined;
@@ -816,6 +973,7 @@ export const armReach = defineBehaviour({
       const region = part >= 0 ? rig.partRegion[part]! : null;
       ownArm = region === 'arm_l' ? 1 : region === 'arm_r' ? -1 : 0;
       armSite = ownArm !== 0 && !!site;
+      armParent = ownArm !== 0 ? rig.partParent[part]! : -1;
       deadline = partName.startsWith('shin') || partName.startsWith('foot') ? REACH_DEADLINE_LOW : REACH_DEADLINE;
       // (a point on the upper arm given as part + offset is presented as the upper-arm site: held low with the forearm
       // across the belly, the upper arm turned in, a wound on its front faced the chest behind the forearm: 0 of 40
@@ -828,10 +986,7 @@ export const armReach = defineBehaviour({
       if (site) { offset[0] = site.offset[0]; offset[1] = site.offset[1]; offset[2] = site.offset[2]; }
       else { offset[0] = params.x; offset[1] = params.y; offset[2] = params.z; }
       ikOpts.clavicle = params.clavicle;
-      // spine joints between the chest and the target (trunk assistance)
-      if (part >= 0 && thoracicChild >= 0 && inSubtree(part, thoracicChild)) { pivots = 0; pivotParent = -1; }
-      else if (part >= 0 && lumbarChild >= 0 && inSubtree(part, lumbarChild)) { pivots = UJ.thoracic >= 0 ? 1 : 0; pivotParent = UJ.thoracic >= 0 ? rig.partParent[thoracicChild]! : lumbarChild; }
-      else { pivots = UJ.lumbar >= 0 && UJ.thoracic >= 0 ? 2 : 0; pivotParent = UJ.lumbar >= 0 ? rig.partParent[lumbarChild]! : -1; }
+      setPivots();
       fingerContact = part >= 0 && (params.contact === 'fingers' || (params.contact === 'site' && site?.contact === 'fingers'));
       targetLeg = -1; kneeBelow = false; footTarget = false;
       innerThigh = !!site && params.site.startsWith('thigh_inner');
@@ -845,6 +1000,9 @@ export const armReach = defineBehaviour({
           footTarget = aj >= 0 && inSubtree(part, rig.jointChild[aj]!);
         }
       }
+      partGiven = part; offsetGiven[0] = offset[0]!; offsetGiven[1] = offset[1]!; offsetGiven[2] = offset[2]!;
+      // (a new target is judged at its planning, with its hands; a moved point now, with the hands reaching)
+      if (!needPlan) applyReach(false); else backTarget = outOfReach = false;
     };
     resolveParams();
 
@@ -857,6 +1015,30 @@ export const armReach = defineBehaviour({
         partRestDirToWorld(rig, st, part, SN, N);
         // hand centre one hand radius off the surface
         CW[0] = W[0]! + HAND_RADIUS * N[0]!; CW[1] = W[1]! + HAND_RADIUS * N[1]!; CW[2] = W[2]! + HAND_RADIUS * N[2]!;
+        if (ownArm !== 0 && !fingerContact && armParent >= 0) {
+          // a palm on the other arm next to the body it hangs from (the top of the shoulder under the clavicle): the
+          // contact centre slides along the arm until the palm clears that body (held against the clavicle the palm
+          // sat 0.9-1.03 cm off the upper arm, in contact or not by a hair)
+          surfaceDistance(rig, st, armParent, CW, SDP);
+          const d = SDP[0]!;
+          if (d < HAND_RADIUS && d > -HAND_RADIUS) {
+            let tx = CW[0]! - SDP[1]!, ty = CW[1]! - SDP[2]!, tz = CW[2]! - SDP[3]!;
+            const tl = Math.sqrt(tx * tx + ty * ty + tz * tz);
+            if (tl > 1e-6) {
+              tx /= tl; ty /= tl; tz /= tl;
+              const tn = tx * N[0]! + ty * N[1]! + tz * N[2]!;
+              tx -= tn * N[0]!; ty -= tn * N[1]!; tz -= tn * N[2]!;
+              const tt = Math.sqrt(tx * tx + ty * ty + tz * tz);
+              if (tt > 0.2) {
+                let sh = (HAND_RADIUS - d) / tt;
+                sh = sh > CLEAR_MAX ? CLEAR_MAX : sh;
+                tx *= sh / tt; ty *= sh / tt; tz *= sh / tt;
+                W[0] = W[0]! + tx; W[1] = W[1]! + ty; W[2] = W[2]! + tz;
+                CW[0] = CW[0]! + tx; CW[1] = CW[1]! + ty; CW[2] = CW[2]! + tz;
+              }
+            }
+          }
+        }
         worldToPartRest(rig, st, chestPart, CW, surfaceRest);
         worldDirToPartRest(rig, st, chestPart, N, NR);
         W[0] = surfaceRest[0]!; W[1] = surfaceRest[1]!; W[2] = surfaceRest[2]!;
@@ -1370,7 +1552,13 @@ export const armReach = defineBehaviour({
 
     const goalAim = (st: ArrayLike<number>, h: number): void => { goalAimInto(rig, st, chestPart, part, params, W, NR, corr, h, W_27_30, W_4_7, RT); };
     // (a stacked hand presses into the back of the bottom hand, not the wound's part)
-    const setupSolver = (h: number): void => { setupSolverFor(solvers[h]!, padOffset, h, fingerContact, lay[h]! > 0.5 ? handPart[1 - h]! : part, params); };
+    const setupSolver = (h: number): void => {
+      const sv = solvers[h]!;
+      setupSolverFor(sv, padOffset, h, fingerContact, lay[h]! > 0.5 ? handPart[1 - h]! : part, params);
+      // behind the back: no more shoulder extension than a person has (BACK_EXT)
+      const b = backTarget ? extCap[h]! : extBound[h]!;
+      if (extCap[h]! > QREST[h * ARM_DOFS + SH_EXT]!) sv.hi[SH_EXT] = b; else sv.lo[SH_EXT] = b;
+    };
 
     /**
      * Final configuration of hand h (multi-start): seeds are the measured arm, the analytic
@@ -1546,7 +1734,7 @@ export const armReach = defineBehaviour({
       onStart(ctx) {
         TR.fill(0); LG.fill(0); leashLim.fill(LEASH); for (const e of elJ) if (e >= 0) leashLim[e] = LEASH_EL; REL.T[2] = 0; RT[0] = 0; RT[1] = 0; releaseSent = false; assistSent = false; legsPlanned = false; legsOn = false; autoPrefer = -1; replans = 0; slips = 0; declined = false; SC[4] = 1; SC[5] = 0;
         SC[2] = ctx.elapsed;
-        dropT[0] = 0; dropT[1] = 0; dropped[0] = 0; dropped[1] = 0;
+        dropT[0] = 0; dropT[1] = 0; dropped[0] = 0; dropped[1] = 0; outOfReachSent = false;
       },
       onParams() {
         useKeepOut(keepOut);
@@ -1724,7 +1912,10 @@ export const armReach = defineBehaviour({
           if (Math.abs(LG[0]! - LG[2]!) + Math.abs(LG[3]! - LG[5]!) + Math.abs(LG[6]! - LG[8]!) + Math.abs(LG[9]! - LG[11]!) + Math.abs(LG[12]! - LG[14]!) > 15 * DEG) return 'running';
         }
         if (needPlan) {
+          // (the hands are chosen for the target as given, then judged on what they reach of it)
+          active[0] = 0; active[1] = 0; applyReach(false);
           chooseHands(ctx);
+          applyReach(true);
           let L = 0;
           for (let h = 0; h < 2; h++) {
             if (!active[h]) continue;
@@ -1732,7 +1923,9 @@ export const armReach = defineBehaviour({
             corr[3 * h] = 0; corr[3 * h + 1] = 0; corr[3 * h + 2] = 0;
             if (!slipPlan[h]) { reached[h] = 0; if (replans === 0) unreachableSent[h] = 0; nearTime[h] = 0; if (replans === 0) arriveT[h] = -1; }
             if (!slipPlan[h]) gotThere[h] = 0;
-            CPR[h] = 1;
+            drifting[h] = 0; stuck[h] = 0; stuckT[h] = 0; emBest[h] = Infinity;
+            if (!unreachableSent[h]) { blocked[h] = 0; BKS[2 * h] = 1e9; BKS[2 * h + 1] = 0; } // (a re-plan keeps it: laid out again, the arm pushed on into the shin)
+            CPR[h] = 1; slideRel[h] = 0; sliding[h] = 0;
             badTime[h] = 0; bestDist[h] = 1e9; offTime[h] = 0; offBest[h] = 1e9; LAG[h] = 0; LAG[2 + h] = 0; slipPlan[h] = 0; SLIP[h] = 0;
             // the arm's configuration: start = measured now; goal = best final configuration
             const st = ctx.sensors.states;
@@ -1751,6 +1944,19 @@ export const armReach = defineBehaviour({
           SC[1] = Math.max(0.3, (1.875 * L) / (params.speed * Math.min(2, 0.6 + 0.8 * L)));
           SC[0] = ctx.elapsed - dt;
           if (replans === 0 && autoPrefer < 0) assistSent = false; // one assistNeeded per target
+          if (outOfReach) {
+            // out of a person's reach (BACK_MID): said at once, the hand going on to the nearest point toward the target
+            for (let h = 0; h < 2; h++) {
+              if (!active[h]) continue;
+              unreachableSent[h] = 1;
+              if (!outOfReachSent) {
+                outOfReachSent = true;
+                const e = evUnreach[h]!;
+                e.residual = OOR[0]!; e.outOfReach = true;
+                ctx.emit('unreachable', e);
+              }
+            }
+          }
           needPlan = false;
         }
         // balance: on the feet, the trunk's lean and the arm's pace give way as the stability margin
@@ -1811,10 +2017,23 @@ export const armReach = defineBehaviour({
           }
           evalPath(h, u);
           // aim: path point, pressed into the surface at the end, plus the sag correction
-          const pressNow = pressDepth * u - RT[1]! - PL[h]!; // (RT[1]: the release lift-off; PL: press relief)
+          // sliding over to the point (SLIDE_D), or pulled back to it (HOLD_DRIFT): the press eases off
+          if (u < 1 || !backTarget || lastDist[h]! < SLIDE_D_OFF || lastDist[h]! > 1) sliding[h] = 0;
+          else if (lastDist[h]! > SLIDE_D) sliding[h] = 1;
+          const slideTo = sliding[h] ? pressDepth + SLIDE_HOVER : drifting[h] ? 0.5 * pressDepth : 0;
+          const sr = slideRel[h]!, ds = SLIDE_RATE * dt;
+          slideRel[h] = slideTo > sr ? Math.min(slideTo, sr + ds) : Math.max(slideTo, sr - ds);
+          const pressNow = pressDepth * u - RT[1]! - PL[h]! - slideRel[h]!; // (RT[1]: the release lift-off; PL: press relief)
           W[27] = W[24]! - pressNow * NR[0]! + corr[3 * h]!;
           W[28] = W[25]! - pressNow * NR[1]! + corr[3 * h + 1]!;
           W[29] = W[26]! - pressNow * NR[2]! + corr[3 * h + 2]!;
+          if (blocked[h]) {
+            // reported unreachable and stopped by the body on the way (the foot lifted behind, the shin across the path):
+            // the arm does not go on pushing through it, its aim stays within BLOCK_LEASH of the hand
+            const bx = W[27]! - HRS[3 * h]!, by = W[28]! - HRS[3 * h + 1]!, bz = W[29]! - HRS[3 * h + 2]!;
+            const bl = Math.sqrt(bx * bx + by * by + bz * bz);
+            if (bl > BLOCK_LEASH) { const k = BLOCK_LEASH / bl; W[27] = HRS[3 * h]! + bx * k; W[28] = HRS[3 * h + 1]! + by * k; W[29] = HRS[3 * h + 2]! + bz * k; }
+          }
           // tracking aim (path point) → W_30_33 (world); the goal aim (live end) is W_4_7
           partRestToWorld(rig, st, chestPart, W_27_30, W_30_33);
           const normal = part >= 0 ? negN : null;
@@ -1887,6 +2106,7 @@ export const armReach = defineBehaviour({
           worldToPartRest(rig, st, chestPart, W_8_11, W_11_14);
           let ex = W[0]! - W[11]!, ey = W[1]! - W[12]!, ez = W[2]! - W[13]!;
           const dist = Math.sqrt(ex * ex + ey * ey + ez * ez);
+          HRS[3 * h] = W[11]!; HRS[3 * h + 1] = W[12]!; HRS[3 * h + 2] = W[13]!;
           if (stackTop === 1 - h && !stackBack) {
             // the bottom hand of a stack: where it actually is, for the top hand (once it has arrived, and not leaving)
             let ox = 0, oy = 0, oz = 0;
@@ -1932,6 +2152,10 @@ export const armReach = defineBehaviour({
             if (LAG[2 + h]! >= CAUGHT_TIME - 1e-9 && dist > CD[h]! - CAUGHT_GAIN && replans < MAX_REPLANS) { replans++; needPlan = true; }
           }
           let held = false;
+          if (!blocked[h] && unreachableSent[h] && !reached[h] && !outOfReach && ownArm === 0 && gap > BLOCK_GAP) {
+            if (dist < BKS[2 * h]! - BLOCK_PROGRESS) { BKS[2 * h] = dist; BKS[2 * h + 1] = 0; }
+            else { BKS[2 * h + 1] = BKS[2 * h + 1]! + dt; if (BKS[2 * h + 1]! >= BLOCK_STALL - 1e-9) blocked[h] = 1; }
+          } else if (!blocked[h]) { BKS[2 * h] = dist; BKS[2 * h + 1] = 0; }
           if (gap > 0.07) {
             const leak = 1 - 2 * dt;
             corr[3 * h] = corr[3 * h]! * leak; corr[3 * h + 1] = corr[3 * h + 1]! * leak; corr[3 * h + 2] = corr[3 * h + 2]! * leak;
@@ -1952,7 +2176,18 @@ export const armReach = defineBehaviour({
             // dead band: within CORR_DEADBAND of the site the hand is not pushed on (a pressed hand
             // sticks and then slips; integrating that last bit winds up and hunts round the site)
             const em = Math.sqrt(ex * ex + ey * ey + ez * ez);
-            const db = em > CORR_DEADBAND ? 1 - CORR_DEADBAND / em : 0;
+            // a hold that got there and drifts off (the palm sliding over the side of a head that rolls under it) is
+            // pulled back at DRIFT_GAIN × the gain from HOLD_DRIFT out until it is inside the dead band again (scaled by the
+            // band it followed at a third of the gain: 1.7 cm in 0.23 s, ending 2.2 cm off); not one held on the skin
+            // and blocked (that only winds up: a hand on the foot wound up 5 cm and stayed 2.5 cm off)
+            if (reached[h] && gotThere[h] && em > HOLD_DRIFT && em > emBest[h]! + DRIFT_AWAY && !held) { if (!drifting[h]) DG0[h] = gap; drifting[h] = 1; }
+            else if (em < CORR_DEADBAND || held) drifting[h] = 0;
+            // (the pull back stops adding once the arm does not follow it, its command DRIFT_GAP further past the hand than
+            // when the drift began: a palm on a knee wound up 3.5 cm that way and slipped off; on the side of the head,
+            // lying on the back, the hand pushed the head round under it and slid further off)
+            if (em < emBest[h]!) emBest[h] = em;
+            stuck[h] = drifting[h] && gap > DG0[h]! + DRIFT_GAP ? 1 : 0;
+            const db = drifting[h] ? (stuck[h] ? 0 : DRIFT_GAIN) : em > CORR_DEADBAND ? 1 - CORR_DEADBAND / em : 0;
             const k = params.correction * dt * db;
             let cx = corr[3 * h]! + k * ex, cy = corr[3 * h + 1]! + k * ey, cz = corr[3 * h + 2]! + k * ez;
             const cl2 = Math.sqrt(cx * cx + cy * cy + cz * cz);
@@ -1989,7 +2224,8 @@ export const armReach = defineBehaviour({
                 reached[h] = 1;
                 const e = evReached[h]!;
                 e.distance = dist;
-                ctx.emit('reached', e);
+                // (out of reach: the hand is at the nearest point toward the target, not on it)
+                if (!outOfReach) ctx.emit('reached', e);
               }
             } else {
               nearTime[h] = 0;
@@ -2001,7 +2237,7 @@ export const armReach = defineBehaviour({
                 reached[h] = 0;
                 const e = evLost[h]!;
                 e.distance = dist;
-                ctx.emit('lost', e);
+                if (!outOfReach) ctx.emit('lost', e);
               }
             }
             // the IK target includes this behaviour's own sag correction and press depth: discount them
@@ -2027,7 +2263,7 @@ export const armReach = defineBehaviour({
                 if (!unreachableSent[h] && residual - own > 0.04 && !reached[h]) {
                   unreachableSent[h] = 1;
                   const e = evUnreach[h]!;
-                  e.residual = residual;
+                  e.residual = residual; e.outOfReach = false;
                   ctx.emit('unreachable', e);
                 }
                 // the hand's own re-plan comes first: a hand caught or slipped off is laid out again
@@ -2061,18 +2297,29 @@ export const armReach = defineBehaviour({
               if (offTime[h]! >= (reached[h] ? BLOCK_TIME_REACHED : BLOCK_TIME) - 1e-9 || (!reached[h] && ctx.elapsed - arriveT[h]! >= BLOCK_DEADLINE - 1e-9)) {
                 unreachableSent[h] = 1;
                 const e = evUnreach[h]!;
-                e.residual = dist;
+                e.residual = dist; e.outOfReach = false;
                 ctx.emit('unreachable', e);
               }
             } else { offTime[h] = 0; offBest[h] = dist; }
           }
+          // a hand that got there, drifted off and cannot be pulled back (the arm does not follow the pull: a palm on the far
+          // knee, lying on the back, held 2.6-2.9 cm off for the last 1.3 s without a word) reports it after BLOCK_TIME
+          if (reached[h] && gotThere[h] && stuck[h] && dist > offLim && !unreachableSent[h] && RT[0]! === 0 && dropT[h]! === 0) {
+            stuckT[h] = stuckT[h]! + dt;
+            if (stuckT[h]! >= BLOCK_TIME - 1e-9) {
+              unreachableSent[h] = 1;
+              const e = evUnreach[h]!;
+              e.residual = dist; e.outOfReach = false;
+              ctx.emit('unreachable', e);
+            }
+          } else stuckT[h] = 0;
           // (at the deadline a hand near the other arm but not on it is judged by the plain tolerance: hovering 5 cm
           // off the back of the shoulder it is not there yet)
           if (!reached[h] && !unreachableSent[h] && RT[0]! === 0 && dropT[h]! === 0 && dist > (ownArm !== 0 && !onLimb ? params.tolerance : tolH) && ctx.elapsed - SC[6]! >= deadline + Math.min(STEPT[0]!, STEP_EXTRA) - 1e-9) {
             // past the deadline from the target's start (the path itself may not have arrived yet)
             unreachableSent[h] = 1;
             const e = evUnreach[h]!;
-            e.residual = dist;
+            e.residual = dist; e.outOfReach = false;
             ctx.emit('unreachable', e);
           }
           if (!reached[h] && dropT[h]! === 0) allReached = false;
