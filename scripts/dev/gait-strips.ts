@@ -317,7 +317,7 @@ rows.forEach((r, i) => {
   }
 });
 const cols = ['v', 'cadence', 'stride', 'duty', 'flight', 'bounce', 'hipH', 'lean', 'leanRange', 'armSwing', 'elbow', 'wristX', 'kneeSwing', 'kneeStance', 'hipFlex', 'hipExt', 'thighFwd', 'thighBack', 'slip', 'pen', 'clamp_hip_max', 'clamp_hip_mean', 'clamp_knee_max', 'clamp_ankle_max', 'clamp_ankle_mean', 'clamp_other_max'];
-const md = [`| row | ${cols.join(' | ')} |`, `|---|${cols.map(() => '---').join('|')}|`, ...M.map((m) => `| ${m.label} | ${cols.map((c) => fmt((m as Record<string, number>)[c] ?? Number.NaN, c === 'slip' || c === 'pen' || c === 'bounce' ? 3 : c.startsWith('clamp') || c === 'lean' ? 1 : 2)).join(' | ')} |`)];
+const md = [`| row | ${cols.join(' | ')} |`, `|---|${cols.map(() => '---').join('|')}|`, ...M.map((m, i) => `| ${rows[i]!.label} | ${cols.map((c) => fmt((m as Record<string, number>)[c] ?? Number.NaN, c === 'slip' || c === 'pen' || c === 'bounce' ? 3 : c.startsWith('clamp') || c === 'lean' ? 1 : 2)).join(' | ')} |`)];
 html += `<h3>Numbers</h3><table>${md.filter((_, i) => i !== 1).map((l, i) => `<tr>${l.split('|').slice(1, -1).map((c) => (i ? `<td>${c}</td>` : `<th>${c}</th>`)).join('')}</tr>`).join('')}</table>`;
 writeFileSync(`${out}.html`, html);
 writeFileSync(`${out}.md`, md.join('\n') + '\n');

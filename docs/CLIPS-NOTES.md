@@ -76,14 +76,19 @@ Bone map (source → sinew joint, child part):
 | spine_lower | slerp(spine_01, spine_02, ½) | identity |
 | spine_upper | spine_03 | identity |
 | neck / head | neck_01 / Head | identity |
-| upperarm, forearm, hand (l/r) | upperarm, lowerarm, hand | shortest rotation (T-pose arms vs sinew's hanging arms: 90°) |
+| upperarm, forearm, hand (l/r) | upperarm, lowerarm, hand | shortest rotation (T-pose arms vs sinew's hanging arms: 90°), then the upper arm twisted about its own axis (below) |
 | clavicle | not driven (identity) | the 38.5° mismatch would need retraction past the ±25° limit |
 | thigh, shin, foot (l/r) | thigh, calf, foot | legs re-solved by IK to the source soles (below) |
 | fingers, toes (`ball`), twist bones, IK bones | dropped | sinew has none |
 
-Steps per clip: sample at 60 Hz; source FK; world deltas Δ per sinew part; joint delta D = Δparent⁻¹ Δchild; elbow
-projected on its hinge axis (the off-axis forearm twist, up to 26° in the walk, is moved to the wrist: the child keeps
-its world rotation); clamp to the joint limits; legs: soles = source ankle + Δfoot·(sole offset), × k in the heading
+Steps per clip: sample at 60 Hz; source FK; world deltas Δ per sinew part; joint delta D = Δparent⁻¹ Δchild; upper arm
+twisted about its own axis so that the sinew elbow hinge axis is perpendicular to the source's upper arm / forearm plane
+(read from the rig's elbow axis and rest arm; weighted by how bent the elbow is, full above ~20°): without it the shortest
+rest rotation leaves the hinge axis up to 45° off the bend plane in the jog / sprint, the hinge projection then bends
+the forearm in the wrong plane (forearm direction error 17.5° mean / 45° max, elbows flared out, forearms not crossing
+toward the midline; measured with scripts/dev/gait-strips.ts) — after it 0°; twist added: mean ~17°, max 45° in the
+jog / sprint; elbow projected on its hinge axis (what off-axis rotation remains, ≤ 15° in the walk, is moved to the
+wrist: the child keeps its world rotation); clamp to the joint limits; legs: soles = source ankle + Δfoot·(sole offset), × k in the heading
 frame, solved by `createLegIk` (clamped); contacts from sole height + speed with hysteresis (on below 3 cm and
 1.2 m/s, off above 5 cm or 2 m/s; gaps ≤ 5 frames filled, blips ≤ 2 frames dropped); loops rotated so frame 0 = left
 touchdown; foot lock (planted edge anchored in world, offset decaying with 80 ms in swing, two passes for loops); ground
@@ -112,17 +117,37 @@ Notes:
 
 ## The clip gait
 
-`createClipGait(rig, { clips?, names?, accel = 2, decel = 3, turnAccel = 6, walkJog = [1.6, 2.2] })`:
+`createClipGait(rig, { clips?, names?, accel = 2, decel = 3, turnAccel = 6, walkRun = [1.85, 2.15] })`:
 
 - Speed 0: the idle clip's upper body and pelvis tilt (its yaw removed) on a neutral stance (feet under the hips), pelvis
   1.2 cm under the straight-legged height plus the clip's breathing.
 - Moving: walk / jog / sprint share one canonical phase (0 = left touchdown, 0.5 = right touchdown; each clip's phase is
-  warped so its touchdowns land there). The cycle frequency follows a cadence curve through the clips' natural
-  frequencies (0.7× the walk's at 0, 1.12× at the walk's natural speed, 1.45× at 1.6 m/s, then the jog's, the sprint's).
-  Each clip's stride is scaled about its mean foot position so that, played at that frequency, its stance feet move
-  back at exactly the commanded speed (s = v / (L f)); the pelvis bounce shrinks with a shortened stride. The legs are
-  re-solved by IK to the scaled soles every sample. Walk → jog blend over 1.6–2.2 m/s, jog → sprint between their
-  natural speeds.
+  warped so its touchdowns land there). Each clip's stride is scaled about its mean foot position so that, played at
+  the cycle frequency, its stance feet move back at exactly the commanded speed (s = v / (L f)). The legs are re-solved
+  by IK to the scaled soles every sample.
+- Walk: cadence 0.7× the clip's at 0, 1.12× at its natural speed (1.7 steps/s at 1 m/s), 1.5× at 1.6 m/s, 1.72× at
+  2.2 m/s (2.47 steps/s, stride 1.62 m at 2 m/s); walking while turning above 1.2 m/s steps up to 15 % quicker per
+  rad/s (shorter strides: the outer leg of a 2 m/s turn otherwise over-extends at toe-off and the solver digs the toe
+  in, 6–9 cm). Above a stride scale of 1.1 the pelvis is lowered 0.12 m per unit stride scale (≤ 5 cm; ~2 cm at 2 m/s)
+  so the trailing leg is not at full stretch at toe-off.
+- Walk ↔ run: switched with hysteresis (run from 2.15 m/s, walk again below 1.85; human walk–run transition ~2.0–2.1
+  m/s) at a touchdown, then blended over 0.3 s (the walk half of the blend keeps the stride of the switch speed while
+  the body still accelerates). One gait at a time otherwise: no steady walk / jog mix.
+- Run: the UAL1 jog is a 5.4 m/s leaping run (2.14 steps/s, duty 0.17, 24 cm bounce, 84° arm swing, 129° knee swing,
+  24° lean). The old gait played it stride-scaled at 2–3 m/s: the same 2.2 steps/s at every speed (human ~2.6), duty
+  0.07–0.14 (human ~0.35–0.4), flight 73–85 % of the cycle, 11–13 cm bounce, full arm pump and lean, swing foot
+  thrown far ahead, and the stride scaled only in the swing-foot path gave an ankle clamped by up to 42° (that is the
+  "poorly animated run" at 2–3 m/s). Now reshaped by speed toward human running (RUN_KNOTS in clipGait.ts, piecewise
+  linear in v, knots 2, 3, 4, 5.42, 8.35 m/s): step rate 2.5 / 2.66 / 2.78 / 2.9 steps/s, the sprint's at its speed;
+  stance duty 0.42 / 0.37 / 0.33 / 0.29 (each foot's stance re-timed to it, the body on a smooth C1 warp that puts the
+  clip's mid-stance at the new one; the stance sweep at most 1.15× the clip's); bounce 6 / 7.5 / 8.5 / 10 cm; upper
+  body excursion about its cycle mean 0.5 / 0.62 / 0.78 / 1; trunk mean (lean) and shoulder mean moved toward the
+  walk's at low speed (weights 0.25 / 0.4 / 0.65 / 1 and 0.4 / 0.5 / 0.7 / 1); swing path (heel kick, back swing) 0.55
+  / 0.65 / 0.8 / 1 of the clip's departure from the lift-off → touchdown chord; the swing foot's reach past its
+  touchdown point eased to 6 / 6 / 10 / 30 cm; feet flattened by the excursion factor; pelvis mean height the walk's
+  up to 3 m/s, the clip's at 5.4. A swing foot the leg could only reach straight is drawn in smoothly toward the hip
+  (hip–ankle distance past 0.975 of the leg compressed into 0.998), so the knee eases out instead of locking straight
+  and snapping bent at touchdown. Above the jog's natural speed it blends to the sprint as before.
 - Start / stop: like the procedural source (gait blend 0.3 s in / out; a start begins in double support just before
   the right foot lifts; a stop waits for double support at speed ~0).
 - Turning: root yaw rate only (turn-acceleration limited); the animated mode's pose solver yaw-locks and replants the
@@ -130,13 +155,31 @@ Notes:
 - `setCrouch(true)`: blends to the crouch idle / crouch walk over 0.4 s (works, looks poor: see the crouch numbers).
 - `info` (debug Float64Array) and `naturalSpeeds` (walk, jog, sprint on this rig: 0.99, 5.42, 8.35 m/s).
 - Allocation per sample: ~155 B (walk) to ~375 B (walk/jog blend) under plain node, not zero (boxed double arguments
-  across the IK and blends); the procedural source measures ~300 B. Tests bound it at 1 kB.
+  across the IK and blends); the procedural source measures ~300 B. Tests bound it at 1 kB (also on the run path).
+
+Gait per speed (scripts/dev/gait-strips.ts, kinematic, one cycle; reports/gait/{before,after}.html when regenerated):
+
+| v (m/s) | gait | steps/s | stride (m, cycle) | duty | flight | bounce (cm) | lean (°) | arm swing (°) | knee swing (°) | ankle IK clamp max (°) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1.4 | walk | 2.06 | 1.36 | 0.69 | 0 | 5.3 | 9.1 | 34 | 90 | 0 |
+| 2.0 | walk (was 74 % jog) | 2.47 (2.20) | 1.62 (1.82) | 0.69 (0.07) | 0 (0.85) | 5.3 (7.9) | 9.1 (20.6) | 34 (66) | 92 (107) | 0 (29) |
+| 2.5 | run (was jog) | 2.58 (2.20) | 1.94 (2.27) | 0.35 (0.14) | 0.29 (0.73) | 6.7 (11.1) | 17.0 (24.3) | 40 (84) | 92 (121) | 11 (42) |
+| 3.0 | run (was jog) | 2.66 (2.19) | 2.26 (2.74) | 0.34 (0.13) | 0.33 (0.73) | 7.5 (13.4) | 17.8 (24.3) | 45 (84) | 95 (123) | 9.5 (34) |
+| 4.0 | run | 2.78 (2.17) | 2.88 (3.68) | 0.29 (0.14) | 0.42 (0.73) | 8.5 (18.0) | 20.2 (24.3) | 61 (84) | 106 (126) | 7.5 (18) |
+| 5.4 | run (the clip) | 2.90 (2.14) | 3.73 (5.04) | 0.23 (0.13) | 0.54 (0.73) | 10.0 (24.6) | 23.7 (24.3) | 84 (84) | 118 (129) | 1.0 (0.2) |
+
+(before in brackets; duty and flight from the kinematic foot height, so they differ a little from the contact flags.)
+Human references used (rounded, from treadmill / overground gait studies): walking 1.4 m/s ~1.9 steps/s; fast walk 2
+m/s ~2.2–2.4 steps/s; walk–run transition ~2.0–2.1 m/s; running step rate ~2.5 steps/s at 2 m/s, ~2.65 at 3, ~2.8 at
+4, ~2.9 at 5.4; running duty ~0.4 at 2.5 m/s, ~0.37 at 3, ~0.3 at 5; vertical pelvis excursion 6–10 cm; jogging
+swing knee ~90–105°. Hip IK clamp 5.7° at 4 and 5.4 m/s (none before); the rest unclamped.
 
 Slip-free range (`anim:report`, undisturbed, 3 seeds, slip = lowest-corner speed of a supporting foot): mean slip ≤
-0.002 m/s and p95 ≤ 0.005 m/s from 0.5 to 1.4 m/s (pure walk, stride scale 0.6–1.1). At 2.0 m/s (mostly jog) and
-3.0 m/s (jog, stride scale ~0.5 of the 5.4 m/s jog) mean slip ~0.10 m/s, p95 0.5–0.7 m/s: about the procedural
-source's numbers. The short-duty jog played at a fraction of its natural speed is a bounding gait with long flight and
-short stance, and the planted foot is released early.
+0.0025 m/s and p95 ≤ 0.006 m/s from 0.5 to 2.0 m/s (walk; 2.0 was 0.107 / 0.70 as a jog blend); turning at 2 m/s
+0.006 (was 0.115). At 3.0 m/s (run) mean 0.099 (was 0.101), but p95 0.69 (was 0.53) and max 5.2 m/s (was 1.6): the
+animated mode's solver still releases a planted running foot early now and then. The 3 m/s run's slip depends on
+history: switching to the run later in an acceleration gave 0.14 until the walk half of the switch blend was held at
+the switch speed.
 
 ## Measurements: procedural vs clip (`npm run -s anim:report`, `--source procedural|clip`, both bodies)
 
@@ -156,6 +199,11 @@ Summary (measured, seeds 1–3 undisturbed, 10 seeds per take-over trigger):
 - Take-overs: every trigger still takes over (690/690); **recovered (balance held after the take-over) 199 → 143 (19
   parts), 198 → 148 (21 parts)**; clean falls 486 → 541 / 488 → 540; failed 5 → 6 / 4 → 2, mostly at 2 m/s pushes and shots (the jog-weighted gait at 2 m/s has flight phases
   and a deep knee bend at the moment of the take-over). Switch continuity (position / COM jump) is unchanged.
+- After the walk / run reshaping (19 parts, `--source clip`, 10 seeds per trigger): recovered 234 → 297, clean falls
+  453 → 392, failed 3 → 1 (690 runs); by speed recovered 135 → 131 (1.0 m/s), 92 → 106 (2.0), 7 → 60 (3.0). Tried and
+  dropped: running at 2.0 m/s (switch at 1.9) recovers 14–24 / 230 at 2.0 m/s whatever the slow-run shape (duty,
+  height, excursions), the walk 104–106; a walk to 2.15 m/s without the turn cadence digs the outer toe in (6–9 cm)
+  in a 2 m/s turn.
 
 ## Default
 
@@ -171,10 +219,14 @@ the stand-in).
 - Turn in place: a foot corner goes 4.9 cm into the ground (stepping in place with the walk's toe-off pitch while the
   solver yaw-locks the planted foot). Flattening the foot pitch with a short stride removed it but tripled the slip of
   the other turns; not kept.
-- Jog / sprint at 2–3 m/s: slip p95 ~0.5–0.7 m/s (as procedural). The UAL1 jog is a 5.4 m/s run; there is no slow jog.
+- Run at 3 m/s: slip p95 ~0.7 m/s (as procedural). The UAL1 jog is a 5.4 m/s run; the slow run is synthesised from
+  it (above); a real slow-jog clip would bring what the reshaping cannot: a different stance-leg strategy (heel / mid-
+  foot contact, the knee flexing 40–45° after touchdown instead of the clip's toe-strike bounce), the arms' own timing
+  and carriage at a jog, and a less pronounced high-knee / heel-kick swing.
 - Crouch: ankle dorsiflexion limit; feet off the ground in the crouch walk.
 - Arms: clavicles are not driven; shoulder shrug / retraction of the source is lost.
-- Seen by eye only briefly in the playground (19 parts: standing idle, 1.4 m/s walk, 3 m/s jog, stop): plausible walk
-  with arm swing and slight forward lean; the 3 m/s gait is a low, bent-knee bounding jog.
+- Seen by eye (strips and the playground, 19 parts): 1.4 and 2.0 m/s a plausible walk (2.0 brisk and a little lower);
+  2.5–3 m/s an easy run with modest lean and compact arm swing; the running stance knee (55–60° at mid-stance) is still
+  deeper than a human jog's 40–45°, the elbows are held at ~88° throughout and the forearms swing in front of the body.
 - The Quaternius base character as a drawn skin: the existing skin layer already loads a git-ignored model by URL
   (`?skinModel=/reports/models/...glb`); not tried with the Quaternius model and not changed here.
