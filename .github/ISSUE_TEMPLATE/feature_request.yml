@@ -1,0 +1,38 @@
+name: Feature request
+description: Suggest a new behaviour, API, or integration.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        sinew is small and measured: a new behaviour has to be judged (a scenario family with thresholds) to be merged.
+        If you plan to implement it yourself, say so, and sketch how you would judge it. Please open the issue **before** a large pull request.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What do you want to do that you cannot do now?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you like to see?
+      description: The API or behaviour you have in mind, and what it should look like when it works.
+  - type: textarea
+    id: judge
+    attributes:
+      label: How would we know it works?
+      description: Scenarios, seeds and measurable checks (distances, times, speeds, joint limits, no fall in N of M runs). "Looks good" cannot be tested.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives and prior art
+      description: What you tried instead, related work, and references.
+  - type: dropdown
+    id: help
+    attributes:
+      label: Are you willing to work on it?
+      options:
+        - "Yes"
+        - With guidance
+        - "No"

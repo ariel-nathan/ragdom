@@ -1,44 +1,63 @@
 # sinew
 
-Physically simulated humanoid characters for browser games. The body is a ragdoll made of rigid parts and joints
-(Jolt Physics, WebAssembly) whose joints are driven by muscles (PD controllers). On top of that sit behaviours that
-keep it standing, step to recover, fall, react to hits and wounds, bleed out, get up again and walk. The core is
-TypeScript and engine-agnostic; a Three.js binding drives any skinned model from the bodies and gives you hit picking,
-colliders from meshes and a debug view.
+Physically simulated humanoid characters for browser games. The body is a ragdoll of rigid parts and joints
+([Jolt Physics](https://github.com/jrouwe/JoltPhysics.js), WebAssembly) whose joints are driven by muscles (PD
+controllers). On top of that sit behaviours that keep it standing, step to recover, fall, react to hits and wounds, bleed
+out, get up again and walk. The core is TypeScript and engine-agnostic; an optional Three.js binding drives any skinned
+model from the bodies and adds hit picking, colliders from meshes and a debug view.
 
-"sinew" is the working name. The package is still called `active-ragdoll` in `package.json`.
+**Demo and playground: <https://sinew.arielnathan.com>**
 
-## Status
+> **Status: pre-1.0, source-first.** The API will change without notice between commits. There is no stable release
+> yet, and the package entry points currently point at the TypeScript sources (see [Install](#install)). "sinew" is
+> the working name; the package is still called `active-ragdoll` in `package.json`.
 
-Unpublished: there is no npm release. The package entry points (`.` and `./three`) point at the TypeScript sources: use
-them from a checkout (a git dependency, a workspace, or a copied folder) with a bundler that compiles TypeScript (Vite
-does). Physics comes from `jolt-physics` (a dependency); `three` is an optional peer dependency, needed only for the
-Three.js binding. The binding is built and tested against `three` 0.187.
+## What it does today
 
-**No bundler needed:** `npm run build:lib` writes ES modules to `dist/` (git-ignored) that a page can load as they are:
+- An active ragdoll of 19 parts (or 21 with a four-segment spine) with joint limits and PD muscles. Deterministic for
+  a given seed and inputs (fixed 60 Hz step, seeded randomness, no per-step allocation in the behaviour code).
+- Standing balance with recovery steps; an older balance controller is kept for comparison.
+- Falls: a protective fall that settles to a resting pose, an airborne stage for drops and walk-offs (flail, orient,
+  brace, landing by impact speed), and a relaxed rest.
+- Hits and wounds: bullets, blunt, blade and blast hits become wounds with a bleed rate, arteries, bandaging, loss of
+  consciousness, collapse and death, reported as typed events.
+- Animated get-up from the ground (procedural key-pose clips fitted to the body, chosen by how the character lies).
+- Animated walking from baked CC0 clips, with a hand-over to physics when pushed, hit or blocked, and graded reactions
+  (light, medium, heavy) to hits while moving.
+- Hands (finger poses, grab, hang, wall brace, ledge catch). Off unless a host creates them, and **not** wired into the
+  Three.js binding or the package entry point yet.
+- A Three.js binding: fixed-step driver with render interpolation, skeleton retargeting for any `SkinnedMesh`, a
+  debug view, picking and shooting, colliders from meshes, typed events.
+- A test suite and a set of scenario "judges" that measure behaviour quality, not just correctness (see
+  [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)).
 
-| file | contents | raw | gzip |
-|---|---|---:|---:|
-| `dist/sinew.js` | the renderer-free core, Jolt WASM inlined, no imports | 4,933 kB | 1,308 kB |
-| `dist/sinew-wasm.js` + `dist/jolt-physics.wasm.wasm` | the same, the WASM as a separate file (keep it next to the `.js`) | 2,285 + 1,980 kB | 512 + 736 kB |
-| `dist/sinew-three.js` | core plus the Three.js binding; `three` stays an import | 4,956 kB | 1,315 kB |
-| `dist/types/` | `.d.ts` declarations | | |
+## Honest limits
 
-Measured at this commit. Jolt is about two thirds of the size (its WASM alone is 2.0 MB); sinew's own code is about
-0.9 MB minified, of which the baked animation clips (walk, get-up) are about 150 kB, so they are not split out. The
-separate-WASM variant saves 14 % raw but only 5 % gzipped (base64 compresses well); its use is streaming compilation and
-caching. A smoke test (`tests/lib-bundle.test.ts`) builds the bundles, scans them for import specifiers, loads them in
-node and compares a scripted scene bit for bit with the source build. Loading in a real browser is not part of the
-automated checks. A host with its own renderer and no Three.js: [docs/HOSTS.md](docs/HOSTS.md).
+- It is a research-grade library under heavy development, not a drop-in character controller. Expect rough edges, and
+  expect behaviour to change as the judges are tightened.
+- Walking is verified on flat ground, slopes up to 10 degrees and stairs in the harness; above about 1.5 m/s a hand-over
+  to the balancer usually ends in a fall ([docs/ANIMATED-LOCOMOTION-NOTES.md](docs/ANIMATED-LOCOMOTION-NOTES.md)).
+- Get-up is verified on flat ground and gentle slopes only ([docs/GETUP-NOTES.md](docs/GETUP-NOTES.md)).
+- Cost: about 0.5 ms per 60 Hz step for one character on a desktop CPU (measured in Node, see
+  [docs/INTEGRATION.md](docs/INTEGRATION.md)); ten cost about 4 ms. There is no level-of-detail or sleeping scheme for
+  distant characters yet. Browser timings have not been measured.
+- The Three.js skin is a baked copy of your model's meshes on flat rigid bones. Morph targets, bone-attached objects
+  (sockets) and secondary bones such as fingers or twist bones are not carried over.
+- The Three.js example page and the binding's rendering were built and tested headlessly. No browser run is part of the
+  automated checks. Check your own page in a browser.
+- No character models are included; the default look is a built-in mannequin. See the licensing note in
+  [docs/INTEGRATION.md](docs/INTEGRATION.md).
+- Not tested: other physics backends, Safari or Firefox, mobile devices, `three` versions other than 0.187.
 
 ## Install
 
+There is no npm release yet. Use it from a checkout (a git dependency, a workspace, or a copied folder) with a bundler
+that compiles TypeScript (Vite does). Physics comes from `jolt-physics` (a dependency); `three` is an optional peer
+dependency, needed only for the Three.js binding, and is built and tested against 0.187.
+
 ```sh
-npm install                  # in a checkout: installs jolt-physics, three (dev), vite, vitest, typescript
-npm run typecheck            # tsc --noEmit
-npm test                     # vitest
-npm run build:sandbox        # builds the playground and the Three.js example page
-npm run build:lib            # builds dist/sinew.js and the other prebuilt bundles (see Status)
+git clone <this repository> sinew && cd sinew
+npm ci                     # installs from the lockfile
 ```
 
 In your own project, depend on the checkout and import from `sinew/three` (once the package is named `sinew`; until
@@ -79,97 +98,59 @@ renderer.setAnimationLoop((now) => {
 });
 ```
 
-A complete page that does this, with a debug-view toggle, is `sandbox/examples/three-basic.html` and
-`three-basic.ts`. See [docs/INTEGRATION.md](docs/INTEGRATION.md) for loading your own model and the conventions, and
-[docs/API.md](docs/API.md) for the API.
+A complete page that does this, with a debug-view toggle, is `sandbox/examples/three-basic.html` and `three-basic.ts`.
+Conventions: SI units, Y up, a character faces +Z with its left side on +X.
 
-## Quick start (no Three.js)
+## Using without a bundler
 
-```js
-import { SinewSim } from './sinew.js';                       // dist/sinew.js, no bundler, no import map
+If you do not use a bundler or TypeScript toolchain (a plain `<script type="module">` page, an engine other than Three.js,
+or a host that cannot compile TypeScript), see [docs/HOSTS.md](docs/HOSTS.md) and the prebuilt bundle described there.
 
-const sim = await SinewSim.create({ seed: 1 });             // loads Jolt, owns the world and the fixed-step clock
-sim.world.addStatic({ shape: { kind: 'box', halfExtents: [50, 0.5, 50] }, position: [0, -0.5, 0] });
-const hero = sim.spawn({ position: [0, 0, 0] });
-hero.addView({ update(frame) { /* frame: 7 floats per part (position, quaternion xyzw), interpolated */ }, dispose() {} });
+## Documentation
 
-let last = performance.now();
-requestAnimationFrame(function tick(now) {
-  sim.update((now - last) / 1000); last = now;              // 0..n fixed 1/60 s steps, then the views are posed
-  requestAnimationFrame(tick);
-});
+| Document | What it covers |
+|---|---|
+| [docs/INTEGRATION.md](docs/INTEGRATION.md) | Loading your own model, conventions, the frame loop, performance, assets and licensing. |
+| [docs/API.md](docs/API.md) | The public API of the core and of the Three.js binding. |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | How a step runs (sensors, behaviours, muscles, backend), the modules and how behaviours compose. |
+| [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Setting up, running tests and judges, conventions, adding a behaviour or a scenario. |
+| [src/behaviours/AUTHORING.md](src/behaviours/AUTHORING.md) | Writing a behaviour: the contract, the rules, a worked example. |
+| `docs/*-NOTES.md` | One design-and-measurements note per feature: [walking](docs/WALKING-NOTES.md), [animated locomotion](docs/ANIMATED-LOCOMOTION-NOTES.md), [clips](docs/CLIPS-NOTES.md), [get-up](docs/GETUP-NOTES.md), [rest](docs/REST-NOTES.md), [descent](docs/DESCENT-NOTES.md), [free fall](docs/FREEFALL-NOTES.md), [hands](docs/HANDS-NOTES.md), [reactions while moving](docs/MOVING-REACTIONS-NOTES.md), plus [injury](src/behaviours/library/injury/INJURY.md). |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | How to contribute, what a good change looks like. |
+| [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | Third-party code and data and their licences. |
+
+## Run the playground and the tests
+
+```sh
+npm run dev                # the playground (Vite) at http://localhost:5173
+npm run build:sandbox      # production build of the playground and the Three.js example page
+npm run typecheck          # tsc --noEmit
+npm test                   # vitest
 ```
 
-The guide for such hosts (the fixed-step loop, conventions and axis conversion, the rig data, retargeting onto your own
-skeleton, large worlds, many characters, what `AnimatedLocomotion` does to `applyImpulse`) is
-[docs/HOSTS.md](docs/HOSTS.md).
-
-## What works today
-
-- Active ragdoll with 19 parts (or 21 with a four-segment spine), joint limits and PD muscles; deterministic for a
-  given seed and inputs.
-- Standing balance with recovery steps; a second, older balance controller is kept for comparison.
-- Falls: a protective fall that settles to a resting pose, with a relaxed rest and variants.
-- Hits and wounds: bullets, blunt, blade and blast hits become wounds with a bleed rate, arteries, bandaging, loss of
-  consciousness, collapse and death, with typed events.
-- Animated get-up from the ground (a set of clips fitted to the body, chosen by how the character lies).
-- Animated walking from baked CC0 clips, with a hand-over to physics when pushed, hit or blocked.
-- Free-fall: an airborne stage inside the protective fall (arms and legs flail, the body turns toward a survivable
-  attitude, braces, lands by impact speed), with a judge (`npm run freefall:report`) and a Drop control in the playground
-  (`docs/FREEFALL-NOTES.md`).
-- Hands and grabbing: finger pose layer, grip budget (a hold breaks by load and fatigue), grab, hang, wall brace and
-  ledge catch. Off unless a host creates a `Hands` object (`docs/HANDS-NOTES.md`).
-- Reactions while moving: a hit on a walking or running character is graded by impulse and region: light flinch,
-  medium stagger layered on the animation, heavy hand-over to physics; a wound hold with the arm, a limp, and a speed cap
-  that falls while bleeding out (`docs/MOVING-REACTIONS-NOTES.md`).
-- Three.js binding: fixed-step driver with render interpolation, skeleton retargeting for any SkinnedMesh, a debug
-  view, picking and shooting, colliders from meshes, typed events.
-- Tests for all of the above (`npm test`).
-
-## Honest limits
-
-- Free-fall: on the 19-part body 216 of 220 protective judge runs pass (platform drops from 0.3 to 5 m, slope drops,
-  launched walk-offs, thrown spins; 22 scenarios, 10 seeds); the four failures are a head impact after a 5 m drop and
-  after a backward spin, a joint-limit excess and a slow settle. The 21-part body was not tuned for it: 192 of 220. A
-  small feet-first landing stands back up only with the `airRecover` fall option and a host that calls `recoverFromAir`
-  (off by default). The judge uses synthetic releases, not a walking controller; the Drop control was not looked at in a
-  browser.
-- Hands: the brace helps against 40 and 75 N s pushes and is neutral at 60. A body pushed off a dry ledge topples
-  away and is not caught (0 of 80); when the floor gives way before a lip the catch works every time but one hand usually
-  breaks within 0.5 s and the wrist goes 6 to 8 degrees past its limits under the load. The drawn fingers on a bar are
-  approximate. Hands are not wired into the Three.js binding or `SinewSim`: create `Hands` yourself.
-- Reactions while moving: holding a thigh or shin with the hand while walking works only in part of the cases (the shin
-  never; the standing reference holds thighs 20 of 20); a hand can sit up to 2 cm inside the thigh; for some wounds and speeds the hand
-  arrives after the injury judge's 1.8 s deadline.
-- In development, not documented here yet: an external pose source, rig fitting, and injury kill and serialise.
-- Walking is verified on flat ground, slopes up to 10 degrees and stairs in the harness; above about 1.5 m/s a hand-over
-  to the balancer usually ends in a fall. See `docs/ANIMATED-LOCOMOTION-NOTES.md`.
-- Get-up is verified on flat ground and gentle slopes only (`docs/GETUP-NOTES.md`).
-- One character costs about 0.5 ms per 60 Hz step on a desktop CPU (measured, see `docs/INTEGRATION.md`); ten cost
-  about 4 ms. There is no level-of-detail or sleeping scheme for distant characters yet.
-- The Three.js skin is a baked copy of your model's meshes on flat rigid bones. Morph targets, bone-attached objects
-  (sockets) and secondary bones such as fingers or twist bones are not carried over; the rig's 19 or 21 bodies move
-  the model, fingers follow their hand.
-- The Three.js example page and the binding's rendering were built and tested headlessly. No browser run is part of
-  the automated checks. Check your own page in a browser.
-- No character models are included (see the licensing note in `docs/INTEGRATION.md`). The default look is a
-  built-in mannequin.
-- Not tested: other physics backends, Safari or Firefox, mobile devices, `three` versions other than 0.187, the
-  prebuilt bundles in any browser.
+The behaviour judges (`npm run phase3:report`, `anim:report` and others) measure falls, balance, hit reactions, get-up
+and walking over many seeds. They are not part of `npm test`; [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) says what each
+one measures and what "no regression" means.
 
 ## Layout
 
 ```
-src/            the core: world, rig, muscles, behaviours, backend (Jolt), skeleton retargeting
+src/            the core: world, rig, muscles, sensors, behaviours, backend (Jolt), skeleton retargeting
 src/three/      the Three.js binding
 sandbox/        the playground (a development tool) and sandbox/examples/ (small pages using the public API)
 tests/          vitest
-docs/           notes per feature, API.md, INTEGRATION.md (Three.js hosts), HOSTS.md (hosts without Three.js)
-scripts/        reports and benchmarks (scripts/three-bench.ts), the bundle build (scripts/build-lib.mjs)
-dist/           output of npm run build:lib (git-ignored)
+docs/           notes per feature, API, integration, architecture, development
+scripts/        judges (reports) and benchmarks
 ```
 
-## Licence and assets
+## Contributing
 
-The repository has no licence file yet; decide on one before publishing. The baked walking clips come from the
-Quaternius Universal Animation Library (CC0, see `docs/CLIPS-NOTES.md`). Jolt Physics is MIT licensed.
+Issues and pull requests are welcome; read [CONTRIBUTING.md](CONTRIBUTING.md) first. In short: keep the simulation
+deterministic, run the judges that your change can affect, and never loosen a threshold to make a change pass. By taking
+part you agree to the [Code of Conduct](CODE_OF_CONDUCT.md). Report security problems privately, as described in
+[SECURITY.md](SECURITY.md).
+
+## Licence
+
+[MIT](LICENSE). Third-party code and data, including the CC0 animation clips the walking is baked from, are listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Jolt Physics and three.js are MIT licensed.

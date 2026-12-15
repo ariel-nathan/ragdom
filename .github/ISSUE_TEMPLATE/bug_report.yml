@@ -1,0 +1,67 @@
+name: Bug report
+description: Something crashes, throws, breaks determinism, or a test or judge fails when it should not.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        sinew is pre-1.0 and the API changes. Please check you are on the latest default branch first.
+        For "the character looks or moves wrong" (behaviour quality, not a crash), use the **Behaviour quality** form instead.
+        Security problems: do **not** file them here; see SECURITY.md.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction
+      description: |
+        The smallest way to reproduce it. Best: a scenario or script, the **seed**, the number of steps, and the exact command.
+        Simulation is deterministic, so the same seed and inputs should reproduce it exactly.
+      placeholder: |
+        npm run scenarios -- --name <scenario> --seeds 3
+        or: a code snippet with SinewSim.create({ seed: 7 }), the calls you made, and the step at which it goes wrong
+    validations:
+      required: true
+  - type: input
+    id: seed
+    attributes:
+      label: Seed(s)
+      description: The world seed, and whether it happens on every seed or only some.
+  - type: dropdown
+    id: body
+    attributes:
+      label: Body
+      options:
+        - 19 parts (default)
+        - 21 parts (spineSegments 4 / SINEW_SPINE=4)
+        - Both / not sure
+  - type: textarea
+    id: output
+    attributes:
+      label: Output, error message or stack trace
+      render: text
+  - type: input
+    id: commit
+    attributes:
+      label: Commit hash (git rev-parse --short HEAD)
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      description: OS, Node version (node -v), and browser and version if it happens in a browser.
+      placeholder: "Ubuntu 24.04, Node 24.1.0 / Chrome 140"
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I ran `npm ci` from the lockfile and `npx tsc --noEmit` is clean on my checkout.
+        - label: I searched existing issues.
