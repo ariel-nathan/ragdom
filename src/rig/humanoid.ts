@@ -51,7 +51,9 @@ const Y_WRIST = 0.485 * H;
 const Y_HIP = 0.53 * H;
 const Y_KNEE = 0.285 * H;
 const Y_ANKLE = 0.039 * H;
-const X_SHOULDER = (0.259 * H) / 2;
+// Shoulder JOINT centres (glenohumeral), about 0.38 m apart at this stature. 0.259 H is the breadth across the outside of
+// the shoulders, which put the joints 0.46 m apart and held the arms out from the torso.
+const X_SHOULDER = (0.2135 * H) / 2;
 const HIP_BREADTH = 0.191 * H;
 const X_HIP = 0.26 * HIP_BREADTH;
 const HAND_LENGTH = 0.108 * H;
@@ -123,7 +125,7 @@ function leftAndMidline(): PartDef[] {
     },
     {
       name: 'spine_upper', parent: 'spine_lower', region: 'spine',
-      shape: { kind: 'box', halfExtents: [0.15, (Y_NECK - Y_THORACIC) / 2, 0.1] },
+      shape: { kind: 'box', halfExtents: [0.14, (Y_NECK - Y_THORACIC) / 2, 0.1] },
       position: [0, (Y_NECK + Y_THORACIC) / 2, 0], rotation: IDENTITY,
       mass: pct(DE_LEVA.upperTrunk) - 2 * CLAVICLE_MASS, friction: 0.8,
       joint: {
