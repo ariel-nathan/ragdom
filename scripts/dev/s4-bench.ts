@@ -44,6 +44,7 @@ async function run(seg, load, mag) {
     if (load === 'F') for (const n of chestParts) world.backend.addForce(ch.bodies[P(n)], dir.map((d) => d * mag * r.partMass[P(n)] / mTot));
     world.step();
     trace.push(meas());
+    if (process.env.TRACE && k < 16) { const m = trace[trace.length - 1]; console.log(seg, k + 1, (m.L + m.T).toFixed(2), m.per ? m.per.map((v) => v.toFixed(2)).join(' ') : m.L.toFixed(2) + ' ' + m.T.toFixed(2)); }
   }
   world.dispose?.();
   const end = trace[trace.length - 1];
