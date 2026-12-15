@@ -47,7 +47,7 @@ describe('prebuilt bundles', () => {
   let sourceScene: Awaited<ReturnType<typeof runScene>>;
 
   beforeAll(async () => {
-    const r = spawnSync(process.execPath, [resolve(root, 'scripts/build-lib.mjs'), 'core', 'wasm', 'three'], {
+    const r = spawnSync(process.execPath, [resolve(root, 'scripts/build-lib.mjs'), 'core', 'wasm', 'three', 'types'], {
       cwd: root, encoding: 'utf8', env: { ...process.env, SINEW_LIB_OUT: out }, timeout: 170000,
     });
     expect(r.status, r.stdout + r.stderr).toBe(0);
@@ -59,7 +59,7 @@ describe('prebuilt bundles', () => {
   it('builds the three files (and the separate WASM)', () => {
     for (const f of ['sinew.js', 'sinew-wasm.js', 'jolt-physics.wasm.wasm', 'sinew-three.js']) {
       expect(existsSync(file(f)), f).toBe(true);
-      expect(statSync(file(f)).size, f).toBeGreaterThan(100_000);
+      expect(statSync(file(f)).size, f).toBeGreaterThan(f === 'sinew-three.js' ? 5_000 : 100_000);
     }
   });
 
@@ -74,8 +74,17 @@ describe('prebuilt bundles', () => {
     expect(code).not.toContain('data:application/wasm');
   });
 
-  it('sinew-three.js imports only "three"', () => {
-    expect(importSpecifiers(readFileSync(file('sinew-three.js'), 'utf8'))).toEqual(['three']);
+  it('sinew-three.js imports only "three" and the core file next to it (one copy of the engine per page)', () => {
+    const code = readFileSync(file('sinew-three.js'), 'utf8');
+    expect(importSpecifiers(code).sort()).toEqual(['./sinew.js', 'three']);
+    expect(statSync(file('sinew-three.js')).size).toBeLessThan(200_000); // the binding only: the engine is not duplicated
+    expect(code).not.toContain('data:application/wasm');
+  });
+
+  it('the declarations are self-contained: no import of jolt-physics, its types are vendored next to them', () => {
+    const dts = readFileSync(file('types/backend/jolt/shapes.d.ts'), 'utf8');
+    expect(dts).not.toMatch(/from ['"]jolt-physics['"]/);
+    expect(existsSync(file('types/vendor/jolt-physics/types.d.ts'))).toBe(true);
   });
 
   it('the bundles contain no absolute path of the machine that built them', () => {
@@ -100,7 +109,7 @@ describe('prebuilt bundles', () => {
     expect(r.bodies).toBe(sourceScene.bodies);
     expect(r.hash).toBe(sourceScene.hash);
     expect(r.pelvisY).toBe(sourceScene.pelvisY);
-    expect(r.exports).toEqual(Object.keys(source).sort());
+    expect(r.exports.filter((k) => !k.startsWith('__sinew_'))).toEqual(Object.keys(source).sort()); // __sinew_n: shared with sinew-three.js, not API
   });
 
   it('sinew-three.js loads (three resolved by node) and carries the whole surface plus the binding', () => {

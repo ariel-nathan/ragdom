@@ -1,15 +1,75 @@
 {
-  "name": "active-ragdoll",
-  "version": "0.0.0",
+  "name": "sinew-ragdoll",
+  "version": "0.1.0",
   "private": true,
-  "description": "Physically simulated, behaviour-driven humanoid characters for browser games (working name).",
+  "description": "Physically simulated active-ragdoll humanoids for browser games: Jolt Physics (WASM), PD muscles, balance, falls, hits and wounds, get-up and walking, with an optional Three.js binding.",
+  "keywords": [
+    "ragdoll",
+    "active-ragdoll",
+    "physics",
+    "character",
+    "humanoid",
+    "animation",
+    "procedural-animation",
+    "jolt",
+    "jolt-physics",
+    "webassembly",
+    "wasm",
+    "threejs",
+    "three",
+    "game",
+    "typescript"
+  ],
+  "license": "MIT",
+  "homepage": "https://sinew.arielnathan.com",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ariel-nathan/sinew.git"
+  },
+  "bugs": {
+    "url": "https://github.com/ariel-nathan/sinew/issues"
+  },
   "type": "module",
+  "sideEffects": false,
+  "main": "./dist/sinew.js",
+  "module": "./dist/sinew.js",
+  "types": "./dist/types/index.d.ts",
   "exports": {
-    ".": "./src/index.ts",
-    "./three": "./src/three/index.ts",
-    "./bundle": { "types": "./dist/types/index.d.ts", "default": "./dist/sinew.js" },
-    "./bundle/wasm": { "types": "./dist/types/index.d.ts", "default": "./dist/sinew-wasm.js" },
-    "./bundle/three": { "types": "./dist/types/three/index.d.ts", "default": "./dist/sinew-three.js" }
+    ".": {
+      "types": "./dist/types/index.d.ts",
+      "import": "./dist/sinew.js",
+      "default": "./dist/sinew.js"
+    },
+    "./three": {
+      "types": "./dist/types/three/index.d.ts",
+      "import": "./dist/sinew-three.js",
+      "default": "./dist/sinew-three.js"
+    },
+    "./wasm": {
+      "types": "./dist/types/index.d.ts",
+      "import": "./dist/sinew-wasm.js",
+      "default": "./dist/sinew-wasm.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "unpkg": "./dist/sinew.js",
+  "jsdelivr": "./dist/sinew.js",
+  "files": [
+    "dist",
+    "docs/API.md",
+    "docs/INTEGRATION.md",
+    "docs/HOSTS.md",
+    "CHANGELOG.md",
+    "THIRD_PARTY_NOTICES.md",
+    "LICENSE",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   },
   "scripts": {
     "dev": "vite sandbox --port 5173",
@@ -19,6 +79,10 @@
     "deploy:site": "npm run build:site && wrangler deploy --config site/wrangler.jsonc",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:release": "vitest run public-api tests/core tests/three",
+    "verify:pack": "node scripts/release/verify-pack.mjs",
+    "prepack": "npm run build:lib",
+    "prepublishOnly": "npm run typecheck && npm run test:release",
     "spike:report": "tsx scripts/spike-report.ts",
     "core:report": "tsx scripts/core-report.ts",
     "scenarios": "tsx scripts/run-scenarios.ts",
@@ -36,20 +100,22 @@
     "movehit:report": "tsx scripts/movehit-report.ts",
     "movehit:calibrate": "tsx scripts/movehit-calibrate.ts"
   },
-  "dependencies": {
-    "jolt-physics": "1.1.2"
-  },
   "peerDependencies": {
-    "three": ">=0.187.0"
+    "three": ">=0.187.0",
+    "@types/three": ">=0.187.0"
   },
   "peerDependenciesMeta": {
     "three": {
+      "optional": true
+    },
+    "@types/three": {
       "optional": true
     }
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
     "@types/three": "^0.187.0",
+    "jolt-physics": "1.1.2",
     "three": "^0.187.0",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",

@@ -5,8 +5,8 @@ apply to any engine. API reference: [API.md](API.md). A host with its own render
 
 ## Without a bundler
 
-`npm run build:lib` writes `dist/sinew-three.js` (core plus this binding, Jolt inlined, `three` as the only import) and
-`dist/sinew.js` (core only). A page loads it with an import map for `three`:
+`npm run build:lib` writes `dist/sinew.js` (the core, Jolt inlined, no imports) and `dist/sinew-three.js` (this binding; it
+imports `./sinew.js` and `three`, so the two files go together). A page loads it with an import map for `three`:
 
 ```html
 <script type="importmap">{ "imports": { "three": "./node_modules/three/build/three.module.js" } }</script>
@@ -16,9 +16,8 @@ apply to any engine. API reference: [API.md](API.md). A host with its own render
 </script>
 ```
 
-The prebuilt file always contains the baked clips (about 150 kB of 4.9 MB); the note under "Assets and licensing" about
-leaving them out applies to builds from source. Use one of the two files per page, not both. Sizes and what is verified:
-README, "Status".
+The prebuilt file always contains the baked clips (about 150 kB of the 4.9 MB `sinew.js`); the note under "Assets and licensing" about
+leaving them out applies to builds from source. One copy of the engine serves both files. Sizes and what is verified: docs/HOSTS.md.
 
 ## Conventions
 

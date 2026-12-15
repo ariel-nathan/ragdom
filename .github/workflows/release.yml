@@ -1,0 +1,113 @@
+# Release: verify the package on every version tag, publish to npm with provenance.
+#
+# INERT until the owner turns it on: the `publish` job only runs when the repository variable NPM_PUBLISH_ENABLED is
+# "true" (Settings > Secrets and variables > Actions > Variables), and package.json still has "private": true, which
+# makes npm refuse to publish. Steps for the owner: docs/RELEASING.md.
+#
+# Publishing uses npm trusted publishing (OIDC): no npm token is stored anywhere. It needs the package to exist on npm
+# with this repository and workflow file registered as a trusted publisher (npmjs.com > package > Settings).
+# Token alternative (not recommended): see "Token instead of OIDC" in docs/RELEASING.md.
+#
+# Pin the actions to commit SHAs (and let Dependabot update them) before the first real release.
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+*'
+  workflow_dispatch: # runs the verify job only (never publishes)
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify the package
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Tag matches package.json version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          test "v${version}" = "${GITHUB_REF_NAME}" || { echo "::error::tag ${GITHUB_REF_NAME} does not match package.json version ${version}"; exit 1; }
+      - name: Changelog has a section for this version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          grep -q "^## \[${version}\]" CHANGELOG.md || { echo "::error::CHANGELOG.md has no '## [${version}]' section"; exit 1; }
+          ! grep -q "^## \[${version}\] - Unreleased" CHANGELOG.md || { echo "::error::CHANGELOG.md still says Unreleased for ${version}; put the release date"; exit 1; }
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build:sandbox
+      # builds dist/ (prepack), packs, installs the tarball in a scratch project, imports both entries, steps a character,
+      # compares the pose hash with the sources, bundles with esbuild and vite, type-checks under bundler and node16
+      - run: npm run verify:pack
+
+  publish:
+    name: Publish to npm
+    needs: verify
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && vars.NPM_PUBLISH_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: npm # optional: create an "npm" environment with required reviewers to gate publishing by hand
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing and provenance
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          cache: npm
+      - name: npm supports trusted publishing (11.5.1 or newer)
+        run: |
+          npm install -g npm@^11.5.1
+          npm --version
+      - run: npm ci
+      - name: package.json is publishable
+        run: |
+          node -e "
+            const p = require('./package.json');
+            if (p.private) { console.error('::error::package.json still has \"private\": true'); process.exit(1); }
+            if (p.publishConfig?.access !== 'public' && p.name.startsWith('@')) { console.error('::error::scoped package needs publishConfig.access public'); process.exit(1); }
+          "
+      - name: Publish (prereleases go to the next tag)
+        run: |
+          tag=latest
+          case "$(node -p "require('./package.json').version")" in *-*) tag=next ;; esac
+          npm publish --provenance --access public --tag "$tag"
+        # Token instead of OIDC: add `env: { NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }} }` here (see docs/RELEASING.md).
+
+  github-release:
+    name: GitHub release
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the release for the tag
+    steps:
+      - uses: actions/checkout@v4
+      - name: Notes from the changelog section
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="[${version}]" '/^## \[/ { on = (index($0, v) > 0); next } on && !/^\[.*\]: /' CHANGELOG.md > notes.md
+          test -s notes.md
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=""
+          case "${GITHUB_REF_NAME}" in *-*) flags="--prerelease" ;; esac
+          gh release create "${GITHUB_REF_NAME}" --verify-tag --title "${GITHUB_REF_NAME}" --notes-file notes.md ${flags}
