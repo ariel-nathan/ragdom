@@ -1,0 +1,72 @@
+name: Behaviour quality report
+description: The character moves, falls, balances, walks, reacts or gets up in a way that looks wrong or fails a judge.
+labels: ["behaviour"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Behaviour quality is judged by scenarios run over many seeds, so a report is most useful when it can be replayed.
+        **Please attach a recording**: in the playground use the record download button (it saves a `.rec` file you can
+        drop back onto the page), or run a scenario with `--save all` (`npm run scenarios -- --name <scenario> --seeds <n> --save all`).
+        A screen capture or GIF helps too, but a `.rec` plus the seed is what lets someone else see exactly your run.
+  - type: textarea
+    id: what
+    attributes:
+      label: What looks wrong?
+      description: Be specific (a foot slides, the knees fold the wrong way, it does not recover from a push of this size, it never gets up).
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect, and why?
+      description: A reference (video, a measured human value, a paper, a number from the docs) beats "it looks unnatural".
+  - type: textarea
+    id: scenario
+    attributes:
+      label: Scenario and seed
+      description: Scenario name or the playground settings (push size and direction, hit part, terrain, walking speed, `?` URL parameters), the seed, and how often it happens.
+      placeholder: |
+        scenario: <scenario name from `npm run scenarios -- --list` or a judge>, seeds 1-10, 3 of 10 fail
+        or playground: ?seed=4&walking=1, shoot the left thigh while walking at 1.4 m/s
+    validations:
+      required: true
+  - type: textarea
+    id: recording
+    attributes:
+      label: Recording
+      description: Drag the `.rec` file (zip it if GitHub refuses the extension) or a short video into this box, or link to it.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      multiple: true
+      options:
+        - Balance and stepping
+        - Falls (protective, airborne, rest)
+        - Hits, wounds and bleeding
+        - Get-up
+        - Walking / running
+        - Reactions while moving
+        - Hands and grabbing
+        - Three.js skin / retargeting
+        - Other
+  - type: dropdown
+    id: body
+    attributes:
+      label: Body
+      options:
+        - 19 parts (default)
+        - 21 parts (spineSegments 4)
+        - Both / not sure
+  - type: input
+    id: commit
+    attributes:
+      label: Commit hash
+    validations:
+      required: true
+  - type: textarea
+    id: judges
+    attributes:
+      label: Judge numbers (optional)
+      description: If you ran a judge, which one, with which options, and the line it printed.
