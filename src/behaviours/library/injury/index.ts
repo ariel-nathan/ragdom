@@ -10,9 +10,8 @@
  *
  * Design notes and sources (original code; ideas only):
  *  - Behaviour split (reaction burst, then reach-for-wound, stagger, then injured-on-ground) follows the public
- *    descriptions of NaturalMotion Euphoria's shot behaviours (shot, reachForWound, staggerFall, injuredOnGround
- *    in their behaviour lists / GDC talks): a short physically driven reaction layered over balance, then a
- *    sustained hand-on-wound and a weakening that ends on the ground. Nothing of their implementation is known
+ *    descriptions of active-ragdoll shot behaviours in games (behaviour lists and conference talks): a short physically driven reaction layered over balance, then a
+ *    sustained hand-on-wound and a weakening that ends on the ground. Nothing of any such implementation is known
  *    or used here.
  *  - Stage thresholds follow the ATLS haemorrhage classes (I < 15 %, II 15–30 %, III 30–40 %, IV > 40 % of
  *    blood volume lost; class IV: lethargic / unconscious, death around 50 %), blood volume ≈ 70 ml/kg.

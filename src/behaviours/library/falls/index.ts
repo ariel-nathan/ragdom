@@ -14,7 +14,7 @@
  *   // thrown or shot: startFall(character, { start: 'direct' }); knocked out: startFall(character, { consciousness: 0 })
  *
  * Research notes (what was taken from where; from memory, not re-read for this phase):
- *  - NaturalMotion Euphoria's public behaviour descriptions (bodyFall, catchFall, rollDownStairs, "yanked"/"shot" relax): a
+ *  - Public descriptions of active-ragdoll fall behaviours in games (body fall, catch fall, roll down stairs, relax): a
  *    fall is a continuously updated reaction (catch with the arms toward the predicted ground contact, then relax into the
  *    impact, then a rest state other behaviours can take over from) rather than an animation; stiffness tuned per phase.
  *  - Fall biomechanics: unexpected falls from standing reach the ground in about 0.7-1 s; people reliably put out their hands

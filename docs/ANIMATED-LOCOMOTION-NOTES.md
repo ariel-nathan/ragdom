@@ -72,7 +72,7 @@ measurements, in [EXTERNAL-POSE-NOTES.md](EXTERNAL-POSE-NOTES.md).
 
 ## Numbers (measured, `npm run -s anim:report`, 19-part rig; reports/anim-final)
 
-All numbers below were measured in this worktree. Undisturbed: 3 seeds per scenario. Take-overs: 10 seeds per cell (seed
+All numbers below were measured on the code as it was when this note was written. Undisturbed: 3 seeds per scenario. Take-overs: 10 seeds per cell (seed
 shifts the disturbance by 0 to 0.7 s, so it lands at a different gait phase, and scales the speed by up to ±3 %).
 Determinism: 85/85 scenarios reproduce their seed-1 hash.
 

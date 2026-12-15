@@ -1,6 +1,6 @@
 /**
- * Rig-oriented physics backend interface. FROZEN CONTRACT — owned by the
- * coordinator. Do not edit; propose changes in your report instead.
+ * Rig-oriented physics backend interface. Shared contract: every module depends on these
+ * types, so change them with care.
  *
  * This is deliberately NOT a general physics abstraction: it is the minimum a
  * motor-driven articulated character needs. Jolt is the first implementation

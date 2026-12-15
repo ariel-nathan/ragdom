@@ -1,6 +1,5 @@
 /**
- * Tunable parameters of bodyBalance (cf. NaturalMotion's configureBalance /
- * staggerFall). Every value has a unit, a range and a doc line; defaults are
+ * Tunable parameters of bodyBalance. Every value has a unit, a range and a doc line; defaults are
  * tuned for the 75 kg / 1.78 m humanoid on the reference Jolt world.
  */
 export const BALANCE_PARAMS = {

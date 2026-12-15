@@ -1,6 +1,6 @@
 /**
- * Rig variants of the standard humanoid: the four-segment spine (21 parts, 20 joints; the Euphoria /
- * GTA V layout with spine 0-3). OFF by default: `createHumanoid()` with no options (or 2 segments)
+ * Rig variants of the standard humanoid: the four-segment spine (21 parts, 20 joints;
+ * spine 0-3). OFF by default: `createHumanoid()` with no options (or 2 segments)
  * returns the very same HUMANOID object, so nothing changes on the default path.
  *
  *  spineSegments: 2 (today) | 4. With 4, each of today's two trunk bodies is split in two and each of

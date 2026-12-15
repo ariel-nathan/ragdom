@@ -1,6 +1,6 @@
 /**
- * Public runtime API: World and Character. FROZEN CONTRACT — owned by the
- * coordinator. Do not edit; propose changes in your report instead.
+ * Public runtime API: World and Character. Shared contract: every module depends on these
+ * types, so change them with care.
  *
  * Per fixed step, `World.step()` does, for every character:
  *   1. read part states + contacts from the backend  → sensors.update

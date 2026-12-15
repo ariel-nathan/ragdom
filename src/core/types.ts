@@ -1,6 +1,6 @@
 /**
- * Project-wide conventions and primitive types. FROZEN CONTRACT — owned by the
- * coordinator. Do not edit; propose changes in your report instead.
+ * Project-wide conventions and primitive types. Shared contract: every module depends on these
+ * types, so change them with care.
  *
  *  - SI units: metres, kilograms, seconds, radians, newtons, N·m, N·s.
  *  - Right-handed, Y up (same as Three.js). Gravity is (0, -9.81, 0).

@@ -59,10 +59,9 @@ representative at an online or offline event.
 ## Enforcement
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported to the community leaders responsible for enforcement at
-**[ENFORCEMENT CONTACT: TO BE FILLED IN BY THE PROJECT OWNER BEFORE THE
-REPOSITORY IS PUBLISHED. Use an address or channel that reaches a person who
-is not the subject of a report. Remove this bracketed text once set.]**.
+reported privately to the project maintainer with the private report form at
+<https://github.com/ariel-nathan/ragdom/security/advisories/new>. Only you and
+the maintainer can see a report made there.
 All complaints will be reviewed and investigated promptly and fairly.
 
 All community leaders are obligated to respect the privacy and security of the

@@ -1,6 +1,6 @@
 /**
  * Phase 2 acceptance targets. ALL numbers the balance suite judges against live in this file
- * (coordinator-owned; adjust here, nothing else needs to change). Units: metres, seconds,
+ * (adjust here, nothing else needs to change). Units: metres, seconds,
  * newton-seconds, degrees, newtons.
  *
  * Conventions used by the whole suite:
@@ -189,7 +189,7 @@ export const RANDOM = {
  *    closer than `mergeFrames` frames form one span.
  *  - COUNTED as a step: longest air time >= `airTime` AND peak clearance >= `clearance`.
  *  - SHUFFLE: not counted, but the foot moved more than `shuffleDistance` horizontally (reported separately).
- *  - MEETS THE QUALITY TARGET (the coordinator's recovery-step target): air time >= `target.airTime` AND clearance >= `target.clearance`.
+ *  - MEETS THE QUALITY TARGET (the recovery-step target): air time >= `target.airTime` AND clearance >= `target.clearance`.
  */
 export const STEP_CLASS = {
   airTime: 0.1,

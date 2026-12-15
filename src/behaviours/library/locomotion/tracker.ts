@@ -1,7 +1,7 @@
 /**
  * Tracked gait (`gaitTrack` layer): the physically simulated body follows a kinematic gait reference (a
  * GaitPoseSource: the procedural walk / jog of proceduralGait.ts, or a host animation) with stiff muscles. This is how
- * the published record describes Euphoria-era locomotion: animation drives the walk, the body stays a simulated body
+ * active-ragdoll games are publicly described to do locomotion: animation drives the walk, the body stays a simulated body
  * (contacts, hits and pushes act on it), and physics takes over on a disturbance (hand-over to the balancer).
  *
  * Per step:
