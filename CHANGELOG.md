@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While the major version is 0, minor releases may change the
 API; the changes are listed here.
 
+## [Unreleased]
+
+### Fixed
+
+- Height fields now support grids as small as 2 × 2. Padding for Jolt no longer creates collision surfaces
+  past the positive X and Z edges of a tile.
+
 ## [0.1.0] - 2026-12-15
 
 First release. Everything below exists in the code today; see `docs/API.md` for the API and `docs/INTEGRATION.md` for

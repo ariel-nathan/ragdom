@@ -98,9 +98,11 @@ export function makeShape(J: JoltModule, s: ShapeDesc, dynamic: boolean): Jolt.S
       const cell = s.size / (n - 1);
       settings.mOffset.Set(-s.size / 2, 0, -s.size / 2);
       settings.mScale.Set(cell, 1, cell);
-      // Jolt wants the sample count to be a multiple of the block size: pad by repeating the last row/column.
+      // Jolt needs at least two whole blocks per axis. Keep the original spacing and
+      // mark padding as holes so it cannot form a ledge beyond the +X and +Z edges.
       const block = 4;
-      const m = Math.max(block, Math.ceil(n / block) * block);
+      const m = Math.max(2 * block, Math.ceil(n / block) * block);
+      const hole = J.HeightFieldShapeConstantValues.prototype.cNoCollisionValue;
       settings.mSampleCount = m;
       settings.mBlockSize = block;
       const arr = settings.mHeightSamples;
@@ -108,8 +110,7 @@ export function makeShape(J: JoltModule, s: ShapeDesc, dynamic: boolean): Jolt.S
       arr.reserve(m * m);
       // Row-major, row = z, column = x: sample (x, z) sits at local (x*cell - size/2, h, z*cell - size/2).
       for (let z = 0; z < m; z++) {
-        const sz = Math.min(z, n - 1);
-        for (let x = 0; x < m; x++) arr.push_back(s.heights[sz * n + Math.min(x, n - 1)]!);
+        for (let x = 0; x < m; x++) arr.push_back(x < n && z < n ? s.heights[z * n + x]! : hole);
       }
       return fromSettings(J, settings, 'heightField');
     }
