@@ -31,8 +31,24 @@ describe('(a) rig fixture vs. real RigInfo', () => {
     expect(Array.from(hand.jointStiffness)).toEqual(Array.from(real.jointStiffness));
     expect(Array.from(hand.jointMaxTorque)).toEqual(Array.from(real.jointMaxTorque));
     expect(Array.from(hand.partMass)).toEqual(Array.from(real.partMass));
-    expect(Array.from(hand.partRestPosition)).toEqual(Array.from(real.partRestPosition));
-    expect(Array.from(hand.partRestRotation)).toEqual(Array.from(real.partRestRotation));
+    // rest pose: identical except the arms, which the rig moved on purpose after the spike (shoulder joints 0.38 m apart
+    // instead of 0.46 m, the arm hanging a few degrees abducted): those are compared by segment length below
+    const isArm = (i: number): boolean => real.partRegion[i] === 'arm_l' || real.partRegion[i] === 'arm_r';
+    for (let i = 0; i < real.partCount; i++) {
+      const hp = Array.from(hand.partRestPosition.subarray(3 * i, 3 * i + 3)), rp = Array.from(real.partRestPosition.subarray(3 * i, 3 * i + 3));
+      const hr = Array.from(hand.partRestRotation.subarray(4 * i, 4 * i + 4)), rr = Array.from(real.partRestRotation.subarray(4 * i, 4 * i + 4));
+      if (!isArm(i)) { expect(hp, real.partNames[i]).toEqual(rp); expect(hr, real.partNames[i]).toEqual(rr); }
+      else if (JSON.stringify(hp) !== JSON.stringify(rp) || JSON.stringify(hr) !== JSON.stringify(rr)) {
+        report(`  ${real.partNames[i]}: rest pose differs from the frozen spike (real position ${rp.map((x) => x.toFixed(4))}, spike ${hp.map((x) => x.toFixed(4))})`);
+      }
+    }
+    // the arm segments keep the spike's lengths: shoulder -> elbow -> wrist anchor distances
+    const anchor = (r: typeof real, n: string): readonly number[] => r.def.parts[r.jointChild[r.jointIndex(n)]!]!.joint!.anchor;
+    const dist = (r: typeof real, a: string, b: string): number => { const p = anchor(r, a), q = anchor(r, b); return Math.hypot(p[0]! - q[0]!, p[1]! - q[1]!, p[2]! - q[2]!); };
+    for (const s of ['l', 'r']) {
+      expect(dist(real, `shoulder_${s}`, `elbow_${s}`)).toBeCloseTo(dist(hand, `shoulder_${s}`, `elbow_${s}`), 9);
+      expect(dist(real, `elbow_${s}`, `wrist_${s}`)).toBeCloseTo(dist(hand, `elbow_${s}`, `wrist_${s}`), 9);
+    }
     for (const k of ['pelvis', 'chest', 'head', 'handL', 'handR', 'footL', 'footR'] as const) expect(hand[k]).toBe(real[k]);
     // joint definitions: axes, anchors and swing type are identical. The hand-built fixture is frozen,
     // while the rig keeps evolving (ranges widened, swing types changed, anatomy metadata added), so those are reported, not compared.
@@ -44,7 +60,8 @@ describe('(a) rig fixture vs. real RigInfo', () => {
     };
     for (let j = 0; j < real.jointCount; j++) {
       const hj = hand.def.parts[hand.jointChild[j]!]!.joint!, rj = real.def.parts[real.jointChild[j]!]!.joint!;
-      expect(strip(hj)).toEqual(strip(rj));
+      if (!isArm(real.jointChild[j]!)) expect(strip(hj)).toEqual(strip(rj));
+      else if (JSON.stringify(strip(hj)) !== JSON.stringify(strip(rj))) report(`  joint ${rj.name}: anchor / axes differ from the frozen spike (arm moved; real: ${JSON.stringify(strip(rj))})`);
       const rng = (jd: object): string => JSON.stringify(jd, (k, v: unknown) => (k === 'anchor' || k === 'axis' || k === 'twistAxis' ? undefined : v));
       if (rng(hj) !== rng(rj)) report(`  joint ${rj.name}: ranges / metadata differ from the frozen hand-built fixture (real: ${rng(rj)})`);
     }

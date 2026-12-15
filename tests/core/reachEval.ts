@@ -5,7 +5,7 @@
 import { DEG } from '../../src/core/math.js';
 import { createLimitFrames, limitViolationDelta, type JointLimitFrame } from '../../src/rig/limits.js';
 import type { RigInfo } from '../../src/rig/types.js';
-import { anatDelta, CHAIN_BOUNDS, isHingeClass, isMidline, MUST_NOT_REACH, MUST_REACH, sideName, type AnatClass, type ReachCase } from './reachSpec.js';
+import { anatDelta, CHAIN_BOUNDS, inRestFrame, isHingeClass, isMidline, MUST_NOT_REACH, MUST_REACH, sideName, type AnatClass, type ReachCase } from './reachSpec.js';
 
 export interface CaseResult {
   readonly name: string;
@@ -22,7 +22,7 @@ export function evalCase(rig: RigInfo, frames: readonly JointLimitFrame[], c: Re
     const name = sideName(j.joint, side, isMidline(j.cls));
     const ji = rig.jointIndex(name);
     if (ji < 0) throw new Error(`reach spec: no joint ${name}`);
-    const x = limitViolationDelta(frames[ji]!, j.delta(side)) / DEG;
+    const x = limitViolationDelta(frames[ji]!, inRestFrame(rig, ji, j.cls, j.delta(side))) / DEG;
     if (x > v) {
       v = x;
       worst = name;
@@ -51,7 +51,7 @@ export function pureReach(rig: RigInfo, frames: readonly JointLimitFrame[], base
   for (let x = 0; x <= 200; x += 0.25) {
     a[0] = extra?.[0] ?? 0; a[1] = extra?.[1] ?? 0; a[2] = extra?.[2] ?? 0;
     a[dof] = sign * x;
-    if (limitViolationDelta(f, anatDelta(cls, side, a)) > 1e-7) return last;
+    if (limitViolationDelta(f, inRestFrame(rig, ji, cls, anatDelta(cls, side, a))) > 1e-7) return last;
     last = x;
   }
   return last;

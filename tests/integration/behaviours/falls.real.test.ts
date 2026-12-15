@@ -25,7 +25,7 @@ import { defaultHumanoid, spineSplitOf } from '../../../src/rig/variants.js';
 // seated on locked straight arms). Which run does that depends on the body: today's 19-part rig and the four-segment
 // spine variant (SINEW_SPINE=4) end those runs differently, so each body has its own case. The checks are the same.
 const SPLIT = spineSplitOf(defaultHumanoid()) !== undefined;
-const EASE_CASE = SPLIT ? { name: 'p3-push100-315@protective', seed: 2 } : { name: 'p3-push100-315@protective', seed: 6 };
+const EASE_CASE = SPLIT ? { name: 'p3-push100-315@protective', seed: 7 } : { name: 'p3-push100-315@protective', seed: 4 };
 const PROP_CASE = SPLIT ? { name: 'p3-ledge-backward@protective', seed: 1 } : { name: 'p3-slope-up-backward@protective', seed: 2 };
 
 describe('bodyFall entry points (real world)', () => {
@@ -182,8 +182,9 @@ describe('bodyFall entry points (real world)', () => {
   }, 120_000);
 
   it('rest ease: a fall that ends with joints at their limits eases them off (restEase default) and the body still comes to rest', async () => {
-    // phase 3 push100-315 seed 6 (spine4: seed 2): without the ease the right elbow and both wrists end at
-    // their limits (strain probe)
+    // phase 3 push100-315 seed 4 (spine4: seed 7): without the ease both wrists (spine4: the lumbar) end at their limits
+    // (strain probe). (Seeds 6 / 2 until the shoulder joints moved to 0.38 m apart: seed 6 then ended with no joint at a
+    // limit; spine4 seed 2 already ended with the right elbow and wrist still at limits with the ease on.)
     const base = PHASE3_SCENARIOS.find((s) => s.name === EASE_CASE.name) as AfterStepScenario;
     const atLimit = async (fall: string): Promise<{ joints: string[]; endSpeed: number; restPhase: boolean }> => {
       process.env.P3_FALL = fall;

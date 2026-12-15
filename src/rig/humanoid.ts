@@ -4,7 +4,7 @@
  * `region` per part and the rig `roles`.
  *
  * Conventions: Y up, metres, kg; the character faces +Z and its LEFT side is +X.
- * Rest pose: standing, arms hanging, palms facing the thighs, feet flat and
+ * Rest pose: standing, arms hanging (3 deg out from the vertical, ARM_ABDUCTION_DEG), palms facing the thighs, feet flat and
  * hip-width apart, soles on y = 0, character at the origin.
  *
  * Joint angle convention: every range is a right-handed rotation (degrees) of the
@@ -54,6 +54,9 @@ const Y_ANKLE = 0.039 * H;
 // Shoulder JOINT centres (glenohumeral), about 0.38 m apart at this stature. 0.259 H is the breadth across the outside of
 // the shoulders, which put the joints 0.46 m apart and held the arms out from the torso.
 const X_SHOULDER = (0.2135 * H) / 2;
+// Rest abduction of the arms (deg): with the joints 0.38 m apart and the arms straight down, the forearm rested 10 mm inside
+// the pelvis and the hand 3 mm inside the thigh; 3 deg out leaves 10 mm (forearm / pelvis) and 30 mm (hand / thigh).
+const ARM_ABDUCTION_DEG: number = 3;
 const HIP_BREADTH = 0.191 * H;
 const X_HIP = 0.26 * HIP_BREADTH;
 const HAND_LENGTH = 0.108 * H;
@@ -271,9 +274,46 @@ function mirrorPart(p: PartDef): PartDef {
   };
 }
 
+const ARM_PARTS = new Set(['upperarm_l', 'forearm_l', 'hand_l']);
+
+/**
+ * Rest abduction of the arm: the left arm (upper arm, forearm, hand, their joints) turned rigidly by ARM_ABDUCTION_DEG
+ * about +Z through the shoulder joint centre (the hand moves out, +X). The joint axes turn with the arm (so the joint
+ * frames stay aligned with the segments) and the shoulder's abduction range is shifted by the same angle (the arm's
+ * extreme positions relative to the clavicle are unchanged).
+ */
+function abductArm(p: PartDef): PartDef {
+  if (!ARM_PARTS.has(p.name) || ARM_ABDUCTION_DEG === 0) return p;
+  const a = ARM_ABDUCTION_DEG * (Math.PI / 180), c = Math.cos(a), s = Math.sin(a);
+  const rv = (v: Vec3): Vec3 => [c * v[0] - s * v[1], s * v[0] + c * v[1], v[2]];
+  const rp = (v: Vec3): Vec3 => {
+    const d = rv([v[0] - X_SHOULDER, v[1] - Y_SHOULDER, v[2]]);
+    return [d[0] + X_SHOULDER, d[1] + Y_SHOULDER, d[2]];
+  };
+  const q = qAxisAngleDeg([0, 0, 1], ARM_ABDUCTION_DEG);
+  const r = p.rotation;
+  const rot: Quat = [ // q * r
+    q[3] * r[0] + q[0] * r[3] + q[1] * r[2] - q[2] * r[1],
+    q[3] * r[1] - q[0] * r[2] + q[1] * r[3] + q[2] * r[0],
+    q[3] * r[2] + q[0] * r[1] - q[1] * r[0] + q[2] * r[3],
+    q[3] * r[3] - q[0] * r[0] - q[1] * r[1] - q[2] * r[2],
+  ];
+  const j = p.joint!;
+  const shift = p.name === 'upperarm_l' ? ARM_ABDUCTION_DEG : 0;
+  const joint: JointDef = j.type === 'hinge'
+    ? { ...j, anchor: rp(j.anchor), axis: rv(j.axis) }
+    : {
+      ...j, anchor: rp(j.anchor), twistAxis: rv(j.twistAxis),
+      swing1: { axis: rv(j.swing1.axis), range: j.swing1.range },
+      swing2: { axis: rv(j.swing2.axis), range: [j.swing2.range[0] - shift, j.swing2.range[1] - shift] },
+    };
+  return { ...p, position: rp(p.position), rotation: rot, joint };
+}
+
 function buildParts(): PartDef[] {
   const out: PartDef[] = [];
-  for (const p of leftAndMidline()) {
+  for (const p0 of leftAndMidline()) {
+    const p = abductArm(p0);
     out.push(p);
     if (p.name.endsWith('_l')) out.push(mirrorPart(p));
   }

@@ -13,9 +13,12 @@ import { definePose, type HumanoidPoseSpec, type PoseSpec } from './pose.js';
 export const POSE_SPECS = {
   /** Standing rest pose (identity everywhere). */
   rest: {},
-  /** Arms straight out to the sides at shoulder height, palms down. */
+  /**
+   * Arms straight out to the sides at shoulder height, palms down. Aimed (not `abduction: 90`): the rest arm hangs a few
+   * degrees abducted, so a 90 degree abduction from rest would lift the hands above the shoulders.
+   */
   tPose: {
-    shoulder: { abduction: 90 },
+    shoulder: { aim: [1, 0, 0] },
   },
   /**
    * Athletic ready crouch with the pelvis level: hips 19° and knees 38° flexed,
@@ -37,7 +40,8 @@ export const POSE_SPECS = {
     thoracic: { flexion: 18 },
     neck: { flexion: 40 },
     head: { flexion: 30 },
-    shoulder: { flexion: 70, abduction: -20 },
+    // no adduction: with the shoulder joints 0.38 m apart an adducted upper arm goes into the chest (this keeps ~5 mm)
+    shoulder: { flexion: 80, abduction: 0 },
     elbow: { flexion: 130 },
     wrist: { flexion: 40 },
   },
