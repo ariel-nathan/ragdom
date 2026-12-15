@@ -275,6 +275,9 @@ const CLEAR_MAX = 0.025;
  *  the unsupported head round under it and slid further off, 2.1 cm; with no press left, a palm on a knee slid to
  *  either side, the two sides' ends 1.7 cm apart). */
 const HOLD_DRIFT = 0.012, DRIFT_GAIN = 2, DRIFT_GAP = 0.008;
+/** ... and DRIFT_AWAY (m) further off than the nearest it has been: a hand that came to rest 1.7 cm short (lying on
+ *  the side, a palm on the forehead) is not drifting, and pulled in like one it went across to 1.3 cm on the other side. */
+const DRIFT_AWAY = 0.004;
 /** A hand reported unreachable whose command is more than BLOCK_GAP (m) past it and that gains nothing (BLOCK_PROGRESS)
  *  for BLOCK_STALL s is stopped by the body (the foot lifted behind, standing, with the shin across the way: the arm
  *  pressed the palm on along the shin, the wrist 3.7° past its limit); from then on its aim stays within BLOCK_LEASH (m)
@@ -880,6 +883,7 @@ export const armReach = defineBehaviour({
     let armParent = -1; // a target on an arm: the part it hangs from (contactRest's clearance)
     const SDP = new Float64Array(4);
     const drifting = new Uint8Array(2), DG0 = new Float64Array(2); // a held hand drifting off its point (HOLD_DRIFT); its command gap then
+    const emBest = new Float64Array(2); // ... the nearest it has been since the plan (one that stopped short is not drifting)
     const stuck = new Uint8Array(2), stuckT = new Float64Array(2); // ... and the arm not following the pull back; for how long
     const blocked = new Uint8Array(2), HRS = new Float64Array(6); // a hand reported unreachable, stopped by the body; its last place (chest rest)
     const BKS = new Float64Array(4); // per hand: best distance while it may be blocked, time without progress
@@ -1919,7 +1923,7 @@ export const armReach = defineBehaviour({
             corr[3 * h] = 0; corr[3 * h + 1] = 0; corr[3 * h + 2] = 0;
             if (!slipPlan[h]) { reached[h] = 0; if (replans === 0) unreachableSent[h] = 0; nearTime[h] = 0; if (replans === 0) arriveT[h] = -1; }
             if (!slipPlan[h]) gotThere[h] = 0;
-            drifting[h] = 0; stuck[h] = 0; stuckT[h] = 0;
+            drifting[h] = 0; stuck[h] = 0; stuckT[h] = 0; emBest[h] = Infinity;
             if (!unreachableSent[h]) { blocked[h] = 0; BKS[2 * h] = 1e9; BKS[2 * h + 1] = 0; } // (a re-plan keeps it: laid out again, the arm pushed on into the shin)
             CPR[h] = 1; slideRel[h] = 0; sliding[h] = 0;
             badTime[h] = 0; bestDist[h] = 1e9; offTime[h] = 0; offBest[h] = 1e9; LAG[h] = 0; LAG[2 + h] = 0; slipPlan[h] = 0; SLIP[h] = 0;
@@ -2176,11 +2180,12 @@ export const armReach = defineBehaviour({
             // pulled back at DRIFT_GAIN × the gain from HOLD_DRIFT out until it is inside the dead band again (scaled by the
             // band it followed at a third of the gain: 1.7 cm in 0.23 s, ending 2.2 cm off); not one held on the skin
             // and blocked (that only winds up: a hand on the foot wound up 5 cm and stayed 2.5 cm off)
-            if (reached[h] && gotThere[h] && em > HOLD_DRIFT && !held) { if (!drifting[h]) DG0[h] = gap; drifting[h] = 1; }
+            if (reached[h] && gotThere[h] && em > HOLD_DRIFT && em > emBest[h]! + DRIFT_AWAY && !held) { if (!drifting[h]) DG0[h] = gap; drifting[h] = 1; }
             else if (em < CORR_DEADBAND || held) drifting[h] = 0;
             // (the pull back stops adding once the arm does not follow it, its command DRIFT_GAP further past the hand than
             // when the drift began: a palm on a knee wound up 3.5 cm that way and slipped off; on the side of the head,
             // lying on the back, the hand pushed the head round under it and slid further off)
+            if (em < emBest[h]!) emBest[h] = em;
             stuck[h] = drifting[h] && gap > DG0[h]! + DRIFT_GAP ? 1 : 0;
             const db = drifting[h] ? (stuck[h] ? 0 : DRIFT_GAIN) : em > CORR_DEADBAND ? 1 - CORR_DEADBAND / em : 0;
             const k = params.correction * dt * db;
