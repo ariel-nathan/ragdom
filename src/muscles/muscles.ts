@@ -108,9 +108,13 @@ export function createMuscleSystem(
   // leader's chain, as passiveDampingCoefficients (2·ζ·sqrt(m g d I) of everything above the pair's lower joint), at HALF
   // the limbs' ratio: measured, 0.3-0.7× the ratio all let the limp body of endRange.real sleep (about 5 s) and the arms of
   // limpSwing.real hang within their times; at 1× the knocked-out body of falls.real (koRelease, seed 3) still slid at 6 s.
-  // Known side effect: the limp body of world.test's sleep-onset case now comes to rest propped on the pelvis, a forearm and a
-  // thigh, where the foot load estimate (world/footLoad.ts) reads 4-6 % over M·g once asleep (scripts/dev/sleep-statics.ts).
+  // The damping torque is capped at PAIR_DAMPING_MAX_TORQUE: it is there for the slow rocking of a body at rest (0.1-0.3 rad/s,
+  // under 3 N·m), and uncapped it also stiffened the trunk through a fall (several rad/s): in the phase-3 limp mode the head
+  // impulse limit then failed in 445 of 480 runs (pair damping off: 347; the 19-part body: 411). Capped at 6 N·m: 416, with
+  // 29 runs failing the time to rest (off: 39; 19-part body: 46), the tests above still passing (caps of 2-3 N·m let the
+  // koRelease body slide past 6 s) and the phase-3 knockouts at rest as uncapped (84/100; 4 N·m: 80).
   const PAIR_DAMPING_SHARE = 0.5;
+  const PAIR_DAMPING_MAX_TORQUE = 6;
   const pairDamp = Float64Array.from(pairL, (l) => chainDampingCoefficient(rig, l, PAIR_DAMPING_SHARE * dampRatio));
   for (let i = 0; i < npair; i++) pairTop[i] = rig.jointChild[pairF[i]!]!;
   const pairShift = new Float64Array(npair * 3); // last leader target shift sent (rotation vector, held while it moves less than 1e-3 rad)
@@ -247,7 +251,7 @@ export function createMuscleSystem(
       const fa = rig.jointChild[fo]! * STATE_STRIDE + 10, fb = jParent[fo]! * STATE_STRIDE + 10;
       const dx = states[fa]! - states[fb]! - (states[la]! - states[lb]!), dy = states[fa + 1]! - states[fb + 1]! - (states[la + 1]! - states[lb + 1]!);
       const dz = states[fa + 2]! - states[fb + 2]! - (states[la + 2]! - states[lb + 2]!);
-      const add = pairDamp[i]! * Math.sqrt(dx * dx + dy * dy + dz * dz);
+      const add = Math.min(PAIR_DAMPING_MAX_TORQUE, pairDamp[i]! * Math.sqrt(dx * dx + dy * dy + dz * dz));
       let f = fric0[l]! + add;
       if (f !== fricSent[l]) { fricSent[l] = f; backend.setJointFriction(joints[l]!, f); }
       f = fric0[fo]! + add;

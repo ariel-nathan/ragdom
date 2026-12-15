@@ -192,6 +192,7 @@ export class GroundLoadEstimator {
     this.partCopRaw = new Float64Array(3 * P).fill(Number.NaN);
     this.partValid = new Uint8Array(P);
     this.wjn = new Float64Array(P);
+    this.dropped = new Uint8Array(P);
   }
 
   /** Forget the previous velocities (after a teleport / reset). */
@@ -423,6 +424,13 @@ export class GroundLoadEstimator {
         const wt = this.weight(p, wsum, K);
         PI[k] = PI[k]! + wt * rx; PI[k + 1] = PI[k + 1]! + wt * ry; PI[k + 2] = PI[k + 2]! + wt * rz;
       }
+      // A contact cannot pull. A part whose share still has a non-positive normal impulse (the joint reactions
+      // misplaced load between parts: a hand propped under a limp body read -30 N while the pelvis, forearm and
+      // thigh carried 1.04 M·g) gives its whole impulse back to the other touching parts, by their weights; the
+      // sum stays J_tot. Repeated while one more part drops out; the angular closure below then excludes them.
+      this.arg2[0] = wsum;
+      this.dropPulling(K, st);
+      wsum = this.arg2[0]!;
       let ax = Ltx, ay = Lty, az = Ltz;
       for (let t = 0; t < K; t++) {
         const p = touch[t]!, k = 3 * p, o = p * STATE_STRIDE;
@@ -433,7 +441,8 @@ export class GroundLoadEstimator {
       }
       for (let t = 0; t < K; t++) {
         const p = touch[t]!, k = 3 * p;
-        const wt = this.weight(p, wsum, K);
+        if (this.dropped[p] === 1) continue;
+        const wt = this.weight(p, wsum, K - this.nDropped);
         LI[k] = LI[k]! + wt * ax; LI[k + 1] = LI[k + 1]! + wt * ay; LI[k + 2] = LI[k + 2]! + wt * az;
       }
     }
@@ -447,6 +456,57 @@ export class GroundLoadEstimator {
   /** double arguments of weights() / blendLeastNorm(), passed through memory: doubles passed to a
    *  method that is not inlined are boxed (one HeapNumber each per call) */
   private readonly arg2 = new Float64Array(2);
+
+  /** Parts given no contact impulse by dropPulling (1), and how many. */
+  private readonly dropped: Uint8Array;
+  private nDropped = 0;
+
+  /**
+   * After the linear closure: drop every touching part whose normal impulse is not positive, moving its impulse
+   * (linear and angular, so the totals hold) to the remaining parts by weight. Returns the weight sum of the parts
+   * left in arg2[0] (in: the weight sum; out: 0 for equal shares). The last part left is never dropped.
+   */
+  private dropPulling(K: number, st: Float32Array): void {
+    let wsum = this.arg2[0]!;
+    const PI = this.partImpulse, LI = this.kinL, touch = this.touch, nrm = this.nrm;
+    this.dropped.fill(0);
+    this.nDropped = 0;
+    for (let iter = 0; iter < K; iter++) {
+      let rx = 0, ry = 0, rz = 0, lx = 0, ly = 0, lz = 0, any = false;
+      for (let t = 0; t < K; t++) {
+        const p = touch[t]!, k = 3 * p;
+        if (this.dropped[p] === 1) continue;
+        if (PI[k]! * nrm[k]! + PI[k + 1]! * nrm[k + 1]! + PI[k + 2]! * nrm[k + 2]! > JN_MIN) continue;
+        if (this.nDropped + 1 >= K) break;
+        // its angular impulse about the origin: x × J + L (moved as a whole, so the moment about any point holds)
+        const o = p * STATE_STRIDE, x0 = st[o]!, x1 = st[o + 1]!, x2 = st[o + 2]!;
+        rx += PI[k]!; ry += PI[k + 1]!; rz += PI[k + 2]!;
+        lx += x1 * PI[k + 2]! - x2 * PI[k + 1]! + LI[k]!;
+        ly += x2 * PI[k]! - x0 * PI[k + 2]! + LI[k + 1]!;
+        lz += x0 * PI[k + 1]! - x1 * PI[k]! + LI[k + 2]!;
+        PI[k] = 0; PI[k + 1] = 0; PI[k + 2] = 0; LI[k] = 0; LI[k + 1] = 0; LI[k + 2] = 0;
+        this.dropped[p] = 1;
+        this.nDropped++;
+        wsum -= this.wjn[p]!;
+        this.wjn[p] = 0;
+        any = true;
+      }
+      if (!any) break;
+      const left = K - this.nDropped;
+      for (let t = 0; t < K; t++) {
+        const p = touch[t]!, k = 3 * p;
+        if (this.dropped[p] === 1) continue;
+        const wt = this.weight(p, wsum, left), o = p * STATE_STRIDE;
+        const jx = wt * rx, jy = wt * ry, jz = wt * rz;
+        PI[k] = PI[k]! + jx; PI[k + 1] = PI[k + 1]! + jy; PI[k + 2] = PI[k + 2]! + jz;
+        // L_k takes the share of the moment less what the linear share already carries about x_k
+        LI[k] = LI[k]! + wt * lx - (st[o + 1]! * jz - st[o + 2]! * jy);
+        LI[k + 1] = LI[k + 1]! + wt * ly - (st[o + 2]! * jx - st[o]! * jz);
+        LI[k + 2] = LI[k + 2]! + wt * lz - (st[o]! * jy - st[o + 1]! * jx);
+      }
+    }
+    this.arg2[0] = wsum > 1e-12 ? wsum : 0;
+  }
 
   /** Share of the closure residual for touching part p (weights from the step-2 normal impulses). */
   private weight(p: number, wsum: number, K: number): number {
