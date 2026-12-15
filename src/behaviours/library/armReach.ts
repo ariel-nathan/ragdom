@@ -183,12 +183,15 @@ const BOTH_HALF_GAP = 0.07;
 const STACK_LIFT = 2 * HAND_RADIUS, STACK_WAIT = 0.3, STACK_SIDE = 2 * BOTH_HALF_GAP;
 /** releaseHand: the released hand backs off DROP_LIFT (m) along the normal over DROP_LIFT_TIME (s), then its commands
  *  ease into the layers below over DROP_FADE (s). A bottom hand under a stacked one waits DROP_EASE (s) while the top
- *  hand stops pressing and lifts DROP_HOVER (m) off it, then slides out DROP_SLIDE back along its own length (toward the
- *  wrist, in the surface) over DROP_SLIDE_TIME; then the top hand comes down onto the wound at DROP_LAY (1/s, of one
- *  hand thickness), pressing again as it lands. (Pressed through a hand that slid away, the top hand fell onto the wound,
- *  5 cm in 0.1 s.) */
+ *  hand stops pressing and lifts DROP_HOVER (m) off it, then slides out back along its own length (toward the wrist, in
+ *  the surface) by that length (the hand capsule's, end to end: 0.19 m on the stock body) over DROP_SLIDE_TIME; then the
+ *  top hand comes down onto the wound at DROP_LAY (1/s, of one hand thickness), pressing again as it lands. (Pressed
+ *  through a hand that slid away, the top hand fell onto the wound, 5 cm in 0.1 s.) A shorter slide leaves the hands still
+ *  crossed: with the shoulder joints 0.38 m apart the hands lie more nearly end to end across the chest, and after a fixed
+ *  0.15 m slide (set on 0.46 m shoulders) the bottom hand, easing back to the layers below, came up off the chest into the
+ *  top hand and carried it 3.9-4.3 cm off the wound's normal (reach stack, bottom released). */
 const DROP_LIFT = 0.1, DROP_LIFT_TIME = 0.4, DROP_FADE = 0.6, DROP_LAY = 2.5;
-const DROP_EASE = 0.2, DROP_HOVER = 0.01, DROP_SLIDE = 0.15, DROP_SLIDE_TIME = 0.4;
+const DROP_EASE = 0.2, DROP_HOVER = 0.01, DROP_SLIDE_TIME = 0.4;
 /** ... and the top hand comes down DROP_LAY_WAIT (s) after the bottom hand is out (as that eases away, its hand passes
  *  under the top one). */
 const DROP_LAY_WAIT = 0.3;
@@ -627,6 +630,9 @@ export const armReach = defineBehaviour({
     const dropWait = new Float64Array(2), dropMove = new Float64Array(2), PL = new Float64Array(2), PLH = new Float64Array(2);
     const evReleasing: { hand: string }[] = [{ hand: 'left' }, { hand: 'right' }];
     const handPart = Int32Array.of(rig.handL, rig.handR);
+    // releaseHand from under a stacked hand: the slide out is the hand's own length (DROP_SLIDE_TIME doc)
+    const handShape = rig.def.parts[rig.handL]!.shape;
+    const dropSlide = handShape.kind === 'capsule' ? 2 * (handShape.halfHeight + handShape.radius) : 0.19;
     // a moved approach point (straight way in, leg detour): its offset from the contact centre (chest rest), split into the
     // part along the site normal (AON, it turns with the surface) and the rest (AO); AOS 0 = the usual point, approach out
     // along the live normal (frozen whole, the point lagged a hand or foot that turned under it: the reach table lost 7 rows)
@@ -1370,9 +1376,10 @@ export const armReach = defineBehaviour({
      * Final configuration of hand h (multi-start): seeds are the measured arm, the analytic
      * solution (searched swivel) and the analytic solution at the elbow swivel ± 0.8 rad (and the
      * previous goal); each is refined toward the goal aim (W_4_7, palm normal in negN / null).
-     * The best (position error, penetration, palm facing, closeness to the start) goes to qGoal.
+     * The best (position error, penetration, palm facing, closeness to the start) goes to qGoal. `measuredOnly`: the
+     * measured arm is the only seed (a refinement of where the arm is, no other configuration).
      */
-    const solveGoal = (st: ArrayLike<number>, h: number, normal: Float64Array | null): void => {
+    const solveGoal = (st: ArrayLike<number>, h: number, normal: Float64Array | null, measuredOnly = false): void => {
       const sv = solvers[h]!, side = h === 0 ? 'left' : 'right';
       const qg = qGoal[h]!, qs = qStart[h]!, qt = qTmp[h]!, qr = qRef[h]!;
       let best = Infinity, bestErr = Infinity, bestFace = 1;
@@ -1395,6 +1402,7 @@ export const armReach = defineBehaviour({
           CFH[h] = COMF_FAR; CEL[h] = COMF_FAR; best = Infinity; bestErr = Infinity; bestFace = 1;
         }
         const sm = s % 5;
+        if (measuredOnly && sm !== 0) continue;
         if (sm === 0) { for (let k = 0; k < ARM_DOFS; k++) qt[k] = qs[k]!; }
         else if (sm === 4) { if (!goalInit[h]) continue; for (let k = 0; k < ARM_DOFS; k++) qt[k] = qg[k]!; }
         else {
@@ -1584,7 +1592,7 @@ export const armReach = defineBehaviour({
               const d = W[36]! * NR[0]! + W[37]! * NR[1]! + W[38]! * NR[2]!;
               let tx = W[36]! - d * NR[0]!, ty = W[37]! - d * NR[1]!, tz = W[38]! - d * NR[2]!;
               const tl = Math.sqrt(tx * tx + ty * ty + tz * tz) || 1;
-              DD[3 * hr] = DROP_SLIDE * tx / tl; DD[3 * hr + 1] = DROP_SLIDE * ty / tl; DD[3 * hr + 2] = DROP_SLIDE * tz / tl;
+              DD[3 * hr] = dropSlide * tx / tl; DD[3 * hr + 1] = dropSlide * ty / tl; DD[3 * hr + 2] = dropSlide * tz / tl;
               dropWait[hr] = DROP_EASE; dropMove[hr] = DROP_SLIDE_TIME;
             } else { DD[3 * hr] = DROP_LIFT * NR[0]!; DD[3 * hr + 1] = DROP_LIFT * NR[1]!; DD[3 * hr + 2] = DROP_LIFT * NR[2]!; dropWait[hr] = 0; dropMove[hr] = DROP_LIFT_TIME; }
             if (!active[hr]) dropped[hr] = 1; // not reaching with it (yet): nothing to ease out
@@ -1626,13 +1634,16 @@ export const armReach = defineBehaviour({
             lay[h] = dl > st1 ? lay[h]! + st1 : dl < -st1 ? lay[h]! - st1 : layT[h]!;
             if (was > 0 && lay[h] === 0 && h === stackTop && dropT[1 - h]! > 0) {
               // laid down on the wound: the goal configuration is solved again from where the arm is (refined on from the
-              // stacked one, the palm kept that tilt and its heel sat 2.3 mm in the neck; a re-plan sent the hand off its place)
+              // stacked one, the palm kept that tilt and its heel sat 2.3 mm in the neck; a re-plan sent the hand off its place).
+              // Only from the measured arm: the multi-start's analytic seeds may win by a hair with another elbow swivel (on the
+              // belly, swivel +0.8 rad: 2.7 rad of joint motion for 1.3 mm less error and penetration), and the arm turning
+              // into it under a hand on the wound slid the hand 2 cm up the belly (reach stack, abdomen, bottom released)
               const st = ctx.sensors.states;
               for (let k = 0; k < 4; k++) measureJoint(st, JOINTS[4 * h + k]!, measPose);
               solvers[h]!.readPose(measPose, qStart[h]!);
               contactRest(ctx, h);
               if (part >= 0) { negN[0] = -N[0]!; negN[1] = -N[1]!; negN[2] = -N[2]!; }
-              setupSolver(h); goalAim(st, h); solveGoal(st, h, part >= 0 ? negN : null);
+              setupSolver(h); goalAim(st, h); solveGoal(st, h, part >= 0 ? negN : null, true);
             }
           }
         }
