@@ -25,7 +25,7 @@ import { forwardKinematics, jointWorldPosition } from '../../kinematics.js';
 import { clampPoseToLimits } from '../../pose.js';
 import { mulInto, normalizeAt, rotateInto } from '../../quat.js';
 import type { GetUpPose } from './classify.js';
-import { CONTACT_FOOT_L, CONTACT_FOOT_R, CONTACT_HAND_L, CONTACT_HAND_R, CONTACT_KNEE_L, CONTACT_KNEE_R, CONTACT_NAMES, KeyframeClip, type BakedFrames, type ContactName, type GetUpStageMark } from './clip.js';
+import { CONTACT_FOOT_L, CONTACT_FOOT_R, CONTACT_HAND_L, CONTACT_HAND_R, CONTACT_KNEE_L, CONTACT_KNEE_R, CONTACT_NAMES, KeyframeClip, type BakedFrames, type ContactName, type GetUpDemand, type GetUpStageMark } from './clip.js';
 import { bodyCom, partLowestY, partShapes } from './geom.js';
 
 /** Debug printing (GU_DEBUG=1 under node). Guarded: there is no `process` in a browser. */
@@ -131,6 +131,8 @@ export interface ClipSpec {
    * pose into the keyed one over 0.3 s.
    */
   readonly armFromPrev?: boolean;
+  /** What the clip asks of the body (selection; default 'normal'). */
+  readonly demand?: GetUpDemand;
   readonly keys: readonly KeySpec[];
 }
 
@@ -689,7 +691,7 @@ export function buildClip(rig: RigInfo, spec: ClipSpec): BuiltClip {
   if (spec.standStage) { const m = stageNames.find((s) => s.name === spec.standStage); if (m) standTime = m.time; }
   const clip = new KeyframeClip({
     name: spec.name, startPose: spec.startPose, stages: stageNames, stepLeg: spec.stepLeg, supportArm: spec.supportArm,
-    standTime, endsStanding: spec.endsStanding ?? true,
+    standTime, endsStanding: spec.endsStanding ?? true, demand: spec.demand,
   }, frames, J);
   return { clip, stats, keys: solved.map((s, i) => ({ pose: s.pose, pos: s.pos, rot: s.rot, t: keys[i]!.t, contacts: keys[i]!.contacts })) };
 }

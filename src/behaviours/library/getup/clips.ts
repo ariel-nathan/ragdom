@@ -445,7 +445,7 @@ const PQ_PRESS = (t: number): KeySpec => ({
   ik: { handL: 'hold', handR: 'hold' },
 });
 export const PRONE_QUICK_CLIP: ClipSpec = {
-  name: 'proneQuick', startPose: 'prone', stepLeg: null, supportArm: 'both', standStage: 'stand', kneeFromPose: true, armFromPrev: true,
+  name: 'proneQuick', startPose: 'prone', stepLeg: null, supportArm: 'both', standStage: 'stand', demand: 'fit', kneeFromPose: true, armFromPrev: true,
   keys: [K_PRONE, { ...K_HANDS, t: 0.62 }, PQ_PRESS(0.88),
     { t: 1.12, stage: 'pop', at: [0, -0.1], y: 0.5, rot: [0, 98, 0], contacts: ['handL', 'handR'],
       pose: { lumbar: [30], thoracic: [10], neck: [-35], head: [-10], shoulder_l: [90, 15, 0], shoulder_r: [90, 15, 0], elbow_l: [10], elbow_r: [10],
@@ -471,7 +471,7 @@ export const PRONE_QUICK_CLIP: ClipSpec = {
 // hands and in the side sit, the side route 10 % slower.
 
 export const PRONE_SIDE_CLIP: ClipSpec = {
-  name: 'proneSideSit', startPose: 'prone', stepLeg: 'l', supportArm: 'r', standStage: 'stand', kneeFromPose: true, armFromPrev: true,
+  name: 'proneSideSit', startPose: 'prone', stepLeg: 'l', supportArm: 'r', standStage: 'stand', demand: 'tired', kneeFromPose: true, armFromPrev: true,
   keys: [K_PRONE, { ...K_HANDS, t: 0.7, still: true }, { ...PQ_PRESS(1.35), release: ['handL'] },
     ...placeKeys(sideTail(2.3, 1.1), 90, -0.32, 0.06)],
 };

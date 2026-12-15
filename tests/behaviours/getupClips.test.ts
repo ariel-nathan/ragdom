@@ -2,7 +2,8 @@
  * Get-up clips as data (getup/clip.ts, author.ts, clips.ts) and their use (select.ts, player.ts), on both bodies (19 parts;
  * 21 parts with the four-segment spine): every built-in clip bakes with the stated physical checks (no part through the
  * ground, planted hands do not slide, joint limits respected after clamping, a believable duration), the mirror image is
- * exact, the selector picks the clip of the class and aligns it, the player starts where the body lies and stays
+ * exact, the selector picks the clip of the class and aligns it, varies among the clips that fit (seeded, avoiding a
+ * repeat, gated by the condition, forced / excluded by name), the player starts where the body lies and stays
  * allocation-free per step.
  */
 import v8 from 'node:v8';
@@ -14,7 +15,8 @@ import type { RigInfo } from '../../src/rig/types.js';
 import { buildClip } from '../../src/behaviours/library/getup/author.js';
 import { BUILTIN_CLIPS } from '../../src/behaviours/library/getup/clips.js';
 import { createGetUpSample, CONTACT_FOOT_L, CONTACT_FOOT_R, CONTACT_HAND_L, CONTACT_HAND_R, mirrorGetUpSource } from '../../src/behaviours/library/getup/clip.js';
-import { builtinLibrary, GetUpSelector } from '../../src/behaviours/library/getup/select.js';
+import { baseClipName, builtinLibrary, GetUpSelector, varyOrder } from '../../src/behaviours/library/getup/select.js';
+import { rigDims } from '../../src/behaviours/library/getup/author.js';
 import { GetUpPlayer } from '../../src/behaviours/library/getup/player.js';
 import { forwardKinematics } from '../../src/behaviours/kinematics.js';
 import { partLowestY } from '../../src/behaviours/library/getup/geom.js';
@@ -118,6 +120,58 @@ for (const [label, rig] of RIGS) {
       const prone = lib.find((s) => s.name === 'prone')!;
       const r = sel.rank(statesOf(rig, prone, 0), undefined, 0, lib, { disabledLeg: 0, disabledArm: -1 });
       expect(r[0]!.source.stepLeg).toBe('r');
+    });
+
+    it('variety: the clips that fit are drawn by seed (deterministic), a repeat is avoided, the condition gates them, the host forces and excludes', () => {
+      const lib = builtinLibrary(rig), sel = new GetUpSelector(rig);
+      const drawn = (src: string, seeds: number, opt: { last?: string; vigour?: number; disabledLeg?: number; disabledArm?: number; force?: string[]; exclude?: string[] } = {}): Map<string, number> => {
+        const st = statesOf(rig, lib.find((s) => s.name === src)!, 0, 0.5, 0.2, 0.1);
+        const ranked = sel.rank(st, undefined, 0, lib, { disabledLeg: opt.disabledLeg ?? -1, disabledArm: opt.disabledArm ?? -1, vigour: opt.vigour ?? 1 });
+        const m = new Map<string, number>();
+        for (let seed = 1; seed <= seeds; seed++) {
+          const first = varyOrder(ranked, { seed, last: opt.last ?? '', vigour: opt.vigour ?? 1, force: opt.force, exclude: opt.exclude })[0]!;
+          const k = baseClipName(first.cand.source.name);
+          m.set(k, (m.get(k) ?? 0) + 1);
+        }
+        return m;
+      };
+      // lying on the back: the three supine routes all come up; same seed, same order
+      const sup = drawn('supine', 200);
+      for (const k of ['supine', 'supineSit', 'supineKnee']) expect(sup.get(k) ?? 0, `${k}: ${[...sup]}`).toBeGreaterThan(20);
+      const st = statesOf(rig, lib.find((s) => s.name === 'supine')!, 0);
+      const ranked = sel.rank(st, undefined, 0, lib, { disabledLeg: -1, disabledArm: -1 });
+      const a = varyOrder(ranked, { seed: 7, last: '', vigour: 1 }).map((e) => e.cand.source.name).join();
+      expect(varyOrder(ranked, { seed: 7, last: '', vigour: 1 }).map((e) => e.cand.source.name).join()).toBe(a);
+      // the clip played last time is drawn less often
+      expect(drawn('supine', 200, { last: 'supineSit~m' }).get('supineSit') ?? 0).toBeLessThan((sup.get('supineSit') ?? 0) * 0.6);
+      // face down: the quick clip only for a healthy character; the tired one more often for a weakened one
+      const fit = drawn('prone', 200), weak = drawn('prone', 200, { vigour: 0.7 });
+      expect(fit.get('proneQuick') ?? 0).toBeGreaterThan(20);
+      expect(weak.get('proneQuick') ?? 0).toBe(0);
+      expect(weak.get('proneSideSit') ?? 0).toBeGreaterThan(fit.get('proneSideSit') ?? 0);
+      // a disabled leg: nothing that rises on both legs or steps with it; a disabled right arm: nothing that leans on it
+      for (const [k] of drawn('supine', 100, { disabledLeg: 0 })) expect(lib.find((s) => s.name === k)!.stepLeg, k).not.toBeNull();
+      const arm = sel.rank(st, undefined, 0, lib, { disabledLeg: -1, disabledArm: 1 })[0]!;
+      expect(arm.source.supportArm, arm.source.name).toBe('l');
+      // forced: plays when it fits, ignored when it does not (supineSit forced while face down); excluded: never
+      expect(drawn('supine', 50, { force: ['supineKnee'] }).get('supineKnee')).toBe(50);
+      expect(drawn('prone', 50, { force: ['supineSit'] }).get('supineSit') ?? 0).toBe(0);
+      expect(drawn('supine', 100, { exclude: ['supine', 'supineSit'] }).get('supineKnee')).toBe(100);
+    });
+
+    it('rig-relative targets: rigDims reads the rig (shoulder and hip joints, limb lengths, standing height)', () => {
+      const d = rigDims(rig);
+      expect(d.shoulderX).toBeGreaterThan(0.15);
+      expect(d.shoulderX).toBeLessThan(0.3);
+      expect(d.thigh + d.shin).toBeGreaterThan(0.8);
+      expect(d.standY).toBeGreaterThan(0.9);
+      // every clip ends standing over its feet at the rig's own standing height (within the stance dip and the toe rise)
+      for (const spec of BUILTIN_CLIPS) {
+        const smp = createGetUpSample(rig);
+        const c = buildClip(rig, spec).clip;
+        c.sample(c.duration, smp);
+        expect(Math.abs(smp.rootPosition[1]! - d.standY), spec.name).toBeLessThan(0.03);
+      }
     });
 
     it('player, every clip from its own start pose on flat ground: nothing through the ground, no kick, planted hands still', () => {

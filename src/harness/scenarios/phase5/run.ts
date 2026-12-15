@@ -68,6 +68,8 @@ export interface Phase5Scenario {
   readonly anim?: boolean;
   /** Expected refusal reason (refuse kind). */
   readonly reason?: string;
+  /** Clips forced for the get-up (AnimatedGetUp forceClips: played when they fit the way the body lies). */
+  readonly clips?: readonly string[];
 }
 
 const DIRS = [0, 45, 90, 135, 180, 225, 270, 315] as const;
@@ -91,6 +93,13 @@ export const PHASE5_SCENARIOS: readonly Phase5Scenario[] = [
   { name: 'blocked/ceiling', family: 'blocked', kind: 'blocked', pushDir: 180, obstacle: 'ceiling', description: 'Push backward; a slab 0.75 m above the ground over the resting body: getUpBlocked, stays down.' },
   { name: 'anim/push150/0', family: 'anim', kind: 'getUp', pushDir: 0, anim: true, description: 'Walking under AnimatedLocomotion, 150 N·s forward: take-over, fall, get-up into the animated idle.' },
   { name: 'anim/push150/180', family: 'anim', kind: 'getUp', pushDir: 180, anim: true, description: 'Walking under AnimatedLocomotion, 150 N·s backward.' },
+  // the varied clips, forced (each plays when the rest pose is its start class; the table shows which played)
+  { name: 'forced/supineSit', family: 'forced', kind: 'getUp', pushDir: 180, clips: ['supineSit'], description: 'Push backward; supineSit forced: sit up, feet in, rock over the feet, stand.' },
+  { name: 'forced/supineKnee', family: 'forced', kind: 'getUp', pushDir: 180, clips: ['supineKnee'], description: 'Push backward; supineKnee forced: sit up on one hand, knees drop aside, up over the knee.' },
+  { name: 'forced/sideSit/45', family: 'forced', kind: 'getUp', pushDir: 45, clips: ['sideSit'], description: 'Push from 45 deg (often a side rest); sideSit forced: push up on the lower arm to a side sit, up over the knee.' },
+  { name: 'forced/sideSit/315', family: 'forced', kind: 'getUp', pushDir: 315, clips: ['sideSit'], description: 'Push from 315 deg (often a side rest); sideSit forced.' },
+  { name: 'forced/proneQuick', family: 'forced', kind: 'getUp', pushDir: 0, clips: ['proneQuick'], description: 'Push forward; proneQuick forced: press, pop the feet under, stand.' },
+  { name: 'forced/proneSideSit', family: 'forced', kind: 'getUp', pushDir: 0, clips: ['proneSideSit'], description: 'Push forward; proneSideSit forced: press, swing round to a side sit, up over the knee.' },
 ];
 
 export interface Phase5Analysis {
@@ -204,6 +213,7 @@ function runIn(world: World, s: Phase5Scenario): Phase5Analysis {
   const gu = new AnimatedGetUp(world, c, {
     anim: anim ?? undefined,
     condition: () => ({ ...(s.condition ?? {}), consciousness: unconscious(simT) ? 0 : 1 }),
+    forceClips: s.clips,
   });
   const N = Math.round(DURATION * 60);
   let quietT = 0;

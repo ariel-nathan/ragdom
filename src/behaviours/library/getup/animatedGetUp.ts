@@ -28,7 +28,13 @@
  * and the balancer favours it after. One arm below minArmCap: held in a guard pose, never bears weight; clips that need it
  * are ranked down.
  *
- * Events (this.events, cleared every update): getUpStart {pose, clip, cost}, getUp {stage}, getUpBlocked {clip, part,
+ * Variety: among the clips that fit the way the body lies about equally well, one is drawn at random (select.ts
+ * varyOrder; seeded from options.seed, the character, the attempt count and where the body lies, so a run replays
+ * exactly), avoiding the clip played last time; a 'fit' clip only for a strong uninjured character, a 'tired' one more
+ * likely for a weakened one. options.forceClips / excludeClips (or setClipChoice) let the host pick or ban clips by name.
+ *
+ * Events (this.events, cleared every update): getUpStart {pose, clip, cost, rank (in cost order), choice ('forced' |
+ * 'drawn' | 'next'), near (how many clips were in the draw), sweptBlocked}, getUp {stage}, getUpBlocked {clip, part,
  * time}, getUpRefused {reason}, getUpInterrupted {reason, stage}, getUpHandover {clip, time}, getUpFailed {reason}.
  */
 import { FIXED_DT, STATE_STRIDE } from '../../../core/types.js';
@@ -39,7 +45,7 @@ import { startFall } from '../falls/index.js';
 import type { GetUpPose } from './classify.js';
 import type { GetUpPoseSource } from './clip.js';
 import { GetUpPlayer, type GetUpPlayerParams } from './player.js';
-import { builtinLibrary, GetUpSelector, libraryOf, sweepClip, type GetUpCandidate } from './select.js';
+import { builtinLibrary, GetUpSelector, libraryOf, sweepClip, varyOrder, VARY_MARGIN, type GetUpCandidate } from './select.js';
 
 export interface GetUpCondition {
   consciousness?: number;
@@ -91,6 +97,12 @@ export interface AnimatedGetUpOptions {
   readonly handleFalls?: boolean;
   /** Called every update: the character's condition. */
   readonly condition?: () => GetUpCondition;
+  /** Seed of the clip draw (default 1); see Variety. */
+  readonly seed?: number;
+  /** Clip names to play when they fit the way the body lies ('supineSit' also covers 'supineSit~m'). */
+  readonly forceClips?: readonly string[];
+  /** Clip names never to play. */
+  readonly excludeClips?: readonly string[];
 }
 
 export type GetUpState = 'idle' | 'settling' | 'refused' | 'blocked' | 'playing' | 'standing';
@@ -130,6 +142,8 @@ export class AnimatedGetUp {
   private readonly hit: QueryHit = { body: -1, userData: -1, distance: 0, point: [0, 0, 0], normal: [0, 1, 0] };
   private readonly filter: QueryFilter = { layers: ['world', 'prop'] };
   private disabled = false;
+  private force: readonly string[] | undefined;
+  private exclude: readonly string[] | undefined;
 
   constructor(world: World, character: Character, options: AnimatedGetUpOptions = {}) {
     this.world = world;
@@ -141,7 +155,12 @@ export class AnimatedGetUp {
     this.selector = new GetUpSelector(character.rig);
     this.library = options.clips ? libraryOf(character.rig, options.clips, options.mirror ?? true) : builtinLibrary(character.rig);
     this.states = new Float32Array(STATE_STRIDE * character.rig.partCount);
+    this.force = options.forceClips;
+    this.exclude = options.excludeClips;
   }
+
+  /** Replace the forced / excluded clip names (undefined = none); applies from the next attempt. */
+  setClipChoice(force?: readonly string[], exclude?: readonly string[]): void { this.force = force; this.exclude = exclude; }
 
   /** The AnimatedLocomotion playing the clip (the host's or the private one; null between get-ups without a host one). */
   get locomotion(): AnimatedLocomotion | null { return this.hostAnim ?? this.anim; }
@@ -257,23 +276,29 @@ export class AnimatedGetUp {
     if (this.world.raycast([px, py + 0.5, pz], DOWN, 3, this.hit, this.filter)) {
       gy = this.hit.point[1]; nx = this.hit.normal[0]; ny = this.hit.normal[1]; nz = this.hit.normal[2];
     }
-    const ranked = this.selector.rank(this.states, c.sensors.partForce, gy, this.library, { disabledLeg, disabledArm });
+    const vigour = Math.min(cond.strength ?? 1, cond.capArmL ?? 1, cond.capArmR ?? 1, ll, lr);
+    const ranked = this.selector.rank(this.states, c.sensors.partForce, gy, this.library, { disabledLeg, disabledArm, vigour });
     this.candidates = ranked;
     this.lastPose = this.selector.pose;
+    // the draw's seed: options.seed, the character, the attempt and where the pelvis lies (mm)
+    let seed = Math.imul((this.options.seed ?? 1) ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(c.id + 1, 0xc2b2ae35) ^ Math.imul(this.counts.started + this.counts.blocked + 1, 0x27d4eb2f);
+    seed ^= Math.imul(Math.round(px * 1000), 0x165667b1) ^ Math.imul(Math.round(pz * 1000), 0x9e3779b1);
+    const order = varyOrder(ranked, { seed: seed >>> 0, last: this.lastClip, vigour, force: this.force, exclude: this.exclude });
+    const near = ranked.length > 0 ? ranked.filter((r) => r.cost <= ranked[0]!.cost + VARY_MARGIN).length : 0;
     const pl = this.player.placement;
     pl.normal[0] = nx; pl.normal[1] = ny; pl.normal[2] = nz;
     pl.disabledArm = disabledArm;
     pl.holdAt = Number.POSITIVE_INFINITY;
-    let chosen: GetUpCandidate | null = null, rank = -1;
+    let chosen: GetUpCandidate | null = null, rank = -1, how = '';
     let block = { part: '', time: 0, clip: '' };
-    const n = Math.min(p.maxCandidates, ranked.length);
+    const n = Math.min(p.maxCandidates, order.length);
     for (let k = 0; k < n; k++) {
-      const cand = ranked[k]!;
-      if (disabledLeg >= 0 && cand.source.stepLeg === (disabledLeg === 0 ? 'l' : 'r')) continue;
+      const { cand, costRank } = order[k]!;
+      if (disabledLeg >= 0 && (cand.source.stepLeg === null || cand.source.stepLeg === (disabledLeg === 0 ? 'l' : 'r'))) continue;
       pl.source = cand.source; pl.yaw = cand.yaw; pl.ox = cand.ox; pl.oz = cand.oz;
       pl.groundY = gy - (nx * (cand.ox - px) + nz * (cand.oz - pz)) / Math.max(0.2, ny);
       const sw = sweepClip(rig, this.world.backend, pl);
-      if (!sw.blocked) { chosen = cand; rank = k; break; }
+      if (!sw.blocked) { chosen = cand; rank = costRank; how = order[k]!.how; break; }
       if (!block.clip) block = { part: sw.part, time: sw.time, clip: cand.source.name };
     }
     if (!chosen) {
@@ -290,7 +315,7 @@ export class AnimatedGetUp {
     this.stage = -1;
     this.counts.started++;
     this.startTime = this.world.time;
-    this.emit('getUpStart', { pose: this.lastPose, clip: chosen.source.name, cost: chosen.cost, rank, sweptBlocked: block.clip });
+    this.emit('getUpStart', { pose: this.lastPose, clip: chosen.source.name, cost: chosen.cost, rank, choice: how, near, sweptBlocked: block.clip });
     a.playClip(this.player, this.hostAnim ? 'animate' : 'physics');
     this.state = 'playing';
   }

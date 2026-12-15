@@ -1,6 +1,6 @@
 /**
  * Phase 5 (get-up) report.
- *   npm run phase5:report -- [--family push150,collapse,slope,knockout,injured,refuse,interrupt,blocked,anim] [--seeds 1,...,10] [--jobs N]
+ *   npm run phase5:report -- [--family push150,collapse,slope,knockout,injured,refuse,interrupt,blocked,anim,forced] [--seeds 1,...,10] [--jobs N]
  *                            [--name x] [--no-determinism]
  *
  * Runs the phase 5 scenarios (src/harness/scenarios/phase5) over the seeds in parallel, then re-runs the first seed of every
@@ -22,7 +22,7 @@ const { values } = parseArgs({
   strict: true,
 });
 if (values.help) {
-  console.log('Usage: npm run phase5:report -- [--family push150,collapse,slope,knockout,injured,refuse,interrupt,blocked,anim] [--seeds 1,2] [--jobs N] [--name x] [--no-determinism]');
+  console.log('Usage: npm run phase5:report -- [--family push150,collapse,slope,knockout,injured,refuse,interrupt,blocked,anim,forced] [--seeds 1,2] [--jobs N] [--name x] [--no-determinism]');
   process.exit(0);
 }
 const fams = values.family?.split(',');
