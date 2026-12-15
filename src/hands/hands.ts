@@ -4,8 +4,9 @@
  *     body is doing (wound hold -> pressing, protective fall / brace / reach -> splayed, flinch -> fist, limp or dead ->
  *     limp, grab -> grip round the object's radius);
  *   - the grab primitive: a hand reaches a world point, a point on a dynamic body or an edge (armReach, or the direct arm
- *     IK for fast reaches and catches), and on contact a breakable point constraint (hinge about the edge for bars and
- *     ledges) joins the hand body to the target (static world or a dynamic body) through the physics engine; a grip
+ *     IK for fast reaches and catches), and on contact a breakable point constraint (anchored on the edge axis for bars
+ *     and ledges; options.edgeJoint 'hinge' about the edge instead) joins the hand body to the target (static world or a
+ *     dynamic body) through the physics engine; a grip
  *     budget (grip.ts) breaks it when the load the constraint carries exceeds the hand's capacity, which decays with
  *     fatigue and with the host-set condition (wounds, bleeding);
  *   - optionally the brace layer (armBrace) with its stagger hook, and the ledge / rail catch (tryCatch, autoCatch).
@@ -64,7 +65,8 @@ export interface HandsOptions {
   readonly braceArmTime?: number;
   /** Catch registered edges automatically while falling (supportless or capture point well outside, COM going down). Default false. */
   readonly autoCatch?: boolean;
-  /** Edges are within catch reach up to arm length + this (m). Default 0.2. */
+  /** Edges are within catch reach up to arm length + this (m): the body keeps falling toward them while the arm swings.
+   *  Default 0.9 (measured: at 0.2 / 0.6 the trigger came too late for a 1.5 m crumble). */
   readonly catchSlack?: number;
   /** A reaching hand attaches when its surface is within this of the target surface (m). Default 0.04. */
   readonly attachDistance?: number;
