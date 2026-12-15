@@ -1427,13 +1427,14 @@ export const armReach = defineBehaviour({
           sv.setTarget(st, W_33_36, normal);
           solveC(sv, h, q, qr, WCONT, 6);
           CE[0] = sv.out[0]!; CE[1] = sv.out[1]!;
-          if (ownArm === 0 && (CE[0]! > CONT_STUCK || CE[1]! > CONT_STUCK_PEN)) {
+          if (headRoute[h] && (CE[0]! > CONT_STUCK || CE[1]! > CONT_STUCK_PEN)) {
             // stuck (a joint limit pins the local step: on the way up the side to the head the elbow went straight at
             // the hip and the error grew to 40 cm; the keyframes then pulled the command through a 130 deg humeral
             // twist, over the top of the head): re-seed from the analytic solution at this point (searched swivel),
-            // refined, kept when it does better. Not for a target on the other arm: there the steps run against the
-            // presented arm, whose penetration is expected on the way in, and a re-seed left the hand 2.5-3 cm off the
-            // elbow (reach table, elbow_l/elbow_r standing and supine)
+            // refined, kept when it does better. Only on the route round the head: elsewhere the steps run against the
+            // body or the presented arm on the way in, whose penetration is expected, and a re-seed there left the hand
+            // 2.5-3 cm off the other elbow and 1.3-1.6 cm off the other shoulder (reach table, elbow_l/elbow_r standing
+            // and supine, shoulder_l/shoulder_r standing balanced)
             ikOpts.palmNormal = normal; ikOpts.swivel = params.swivel; ikOpts.searchSwivel = true;
             solveArmIKInto(rig, side, st, W_33_36, scratch, ikOpts, res);
             sv.readPose(scratch, QB);
