@@ -7,7 +7,7 @@ The core is TypeScript and does not depend on a render engine. A Three.js bindin
 
 **Demo: <https://ragdom.arielnathan.com>**
 
-> **Status:** pre-1.0. The API can change. The npm package `ragdom` is not published yet.
+> **Status:** pre-1.0. The API can change.
 
 ## Features
 
@@ -21,16 +21,11 @@ The core is TypeScript and does not depend on a render engine. A Three.js bindin
 
 ## Install
 
-Use the source until the first npm release.
-
 ```sh
-git clone https://github.com/ariel-nathan/ragdom
-cd ragdom
-npm ci
-npm run dev
+npm install ragdom three
 ```
 
-`npm run dev` starts the playground at <http://localhost:5173>.
+`three` is necessary only for the Three.js binding.
 
 ## Quick start
 
@@ -76,6 +71,17 @@ Units are SI. Y is up. A character faces +Z.
 - [Architecture](docs/ARCHITECTURE.md)
 - [Development](docs/DEVELOPMENT.md): tests and quality checks
 - [Use without a bundler](docs/HOSTS.md)
+
+## Development
+
+```sh
+git clone https://github.com/ariel-nathan/ragdom
+cd ragdom
+npm ci
+npm run dev
+```
+
+`npm run dev` starts the playground at <http://localhost:5173>. `npm test` runs the tests.
 
 ## Limits
 

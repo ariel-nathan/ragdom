@@ -1,7 +1,7 @@
 # Releasing
 
-How the package is built, what ships, and the exact steps the owner does by hand. Nothing here publishes by itself:
-`package.json` has `"private": true`, and the release workflow does nothing until you turn it on (step 4 below).
+How the package is built, what ships, and the exact steps the owner does by hand. Version 0.1.0 was published by hand on
+2026-12-15 (one-time steps 1, 3 and 5 below are done). The release workflow does nothing until you turn it on (step 4 below).
 
 ## What ships
 

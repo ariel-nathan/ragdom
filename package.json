@@ -1,7 +1,6 @@
 {
   "name": "ragdom",
   "version": "0.1.0",
-  "private": true,
   "description": "Physically simulated active-ragdoll humanoids for browser games: Jolt Physics (WASM), PD muscles, balance, falls, hits and wounds, get-up and walking, with an optional Three.js binding.",
   "keywords": [
     "ragdoll",
