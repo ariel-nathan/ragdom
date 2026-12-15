@@ -2,12 +2,14 @@
 //
 //   dist/sinew.js            core (src/index.ts), minified ES module, Jolt WASM inlined: one file, no imports
 //   dist/sinew-wasm.js       the same with Jolt's WASM as a separate file (dist/jolt-physics.wasm.wasm, next to it)
-//   dist/sinew-three.js      core + the Three.js binding, WASM inlined; `three` is the only import left
-//   dist/types/**            .d.ts for src (tsc, emit declarations only)
+//   dist/sinew-three.js      the Three.js binding plus a re-export of the core. It imports `./sinew.js` (the same copy of the
+//                            engine, so a page has one) and `three`: a page that uses it loads both files
+//   dist/types/**            .d.ts for the two entry graphs (tsc, emit declarations only), self-contained: Jolt's type
+//                            declarations are copied to dist/types/vendor/jolt-physics (see vendorJoltTypes)
 //
 // A host needs no bundler: <script type="module"> / import('./sinew.js'). See docs/HOSTS.md and docs/INTEGRATION.md.
-import { copyFileSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, posix, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { spawnSync } from 'node:child_process';
@@ -41,6 +43,37 @@ const nodeOnlyImport = {
   },
 };
 
+/**
+ * The two-entry build adds to sinew.js the exports that sinew-three.js needs from modules the public surface does not export
+ * (rollup 'allow-extension'). They are not API: rename them `__sinew_<n>` in both files, so `Object.keys(module)` of the
+ * core stays what src/index.ts declares apart from names starting with `__`.
+ */
+function hideExtraExports(legit) {
+  return {
+    name: 'hide-extra-exports',
+    generateBundle(_o, bundle) {
+      const core = bundle['sinew.js'];
+      const three = bundle['sinew-three.js'];
+      if (!core || !three || core.type !== 'chunk' || three.type !== 'chunk') return;
+      const extras = core.exports.filter((n) => !legit.has(n) && n !== 'default');
+      extras.forEach((name, i) => {
+        const hidden = `__sinew_${i}`;
+        const exp = new RegExp(`(\\bas\\s+)${name}(?=\\s*[,}])`);
+        const imp = new RegExp(`(?<=[{,]\\s*)${name}(?=\\s*(?:as\\s|[,}]))`);
+        // export clause: the last `export { ... }` of sinew.js; import clause: the one from "./sinew.js" in sinew-three.js
+        const at = core.code.lastIndexOf('export');
+        const tail = core.code.slice(at);
+        if (!exp.test(tail)) throw new Error(`hide-extra-exports: cannot find export "${name}" in sinew.js`);
+        core.code = core.code.slice(0, at) + tail.replace(exp, `$1${hidden}`);
+        const m = /import\s*\{[^}]*\}\s*from\s*["']\.\/sinew\.js["']/.exec(three.code);
+        if (!m || !imp.test(m[0])) throw new Error(`hide-extra-exports: sinew-three.js does not import "${name}"`);
+        three.code = three.code.replace(m[0], m[0].replace(imp, hidden));
+      });
+      if (extras.length > 0) console.log(`(${extras.length} internal export(s) shared with sinew-three.js renamed __sinew_*)`);
+    },
+  };
+}
+
 /** One build (single file per entry unless two entries are given: then the second imports the first, see below). */
 async function bundle({ entries, alias = {}, external = [], plugins = [] }) {
   const multi = Object.keys(entries).length > 1;
@@ -70,7 +103,10 @@ async function bundle({ entries, alias = {}, external = [], plugins = [] }) {
 }
 
 if (want('core') && want('three')) {
-  await bundle({ entries: { sinew: 'src/index.ts', 'sinew-three': 'scripts/lib/entry-three.ts' }, external: ['three'] });
+  // the core alone first: its exports are the public surface
+  const alone = await build({ root, configFile: false, logLevel: 'silent', plugins: [nodeOnlyImport], build: { write: false, target: 'es2022', minify: false, lib: { entry: resolve(root, 'src/index.ts'), formats: ['es'], fileName: () => 'x.js' }, rollupOptions: { output: { codeSplitting: false } } } });
+  const legit = new Set([alone].flat().flatMap((o) => o.output).filter((c) => c.type === 'chunk' && c.isEntry).flatMap((c) => c.exports));
+  await bundle({ plugins: [hideExtraExports(legit)], entries: { sinew: 'src/index.ts', 'sinew-three': 'scripts/lib/entry-three.ts' }, external: ['three'] });
 } else if (want('core')) await bundle({ entries: { sinew: 'src/index.ts' } });
 else if (want('three')) await bundle({ entries: { 'sinew-three': 'scripts/lib/entry-three.ts' }, external: ['three'] });
 if (want('wasm')) {
@@ -92,8 +128,35 @@ if (want('wasm')) {
 }
 if (want('types')) {
   const tsc = resolve(root, 'node_modules/typescript/bin/tsc');
-  const r = spawnSync(process.execPath, [tsc, '-p', 'tsconfig.types.json'], { cwd: root, stdio: 'inherit' });
+  const r = spawnSync(process.execPath, [tsc, '-p', 'tsconfig.types.json', '--outDir', resolve(dist, 'types')], { cwd: root, stdio: 'inherit' });
   if (r.status !== 0) { console.error('type declarations failed'); process.exit(r.status ?? 1); }
+  vendorJoltTypes();
+}
+
+/**
+ * Two emitted declaration files say `import ... from 'jolt-physics'`. The package has no `jolt-physics` dependency (it is
+ * inlined in the JS), so a user without it would get "cannot find module" unless skipLibCheck hides it. Copy Jolt's declarations
+ * into dist/types/vendor/jolt-physics and point those imports at them. Two fixes on the way: Jolt's wrapper imports './types'
+ * without an extension (rejected by node16 resolution), and its `declare module Jolt {` is the legacy spelling of `namespace`
+ * (an error from TypeScript 6 on).
+ */
+function vendorJoltTypes() {
+  const typesDir = resolve(dist, 'types');
+  const vendor = resolve(typesDir, 'vendor', 'jolt-physics');
+  const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(resolve(d, e.name)) : [resolve(d, e.name)]));
+  const users = walk(typesDir).filter((f) => f.endsWith('.d.ts') && /from ['"]jolt-physics['"]/.test(readFileSync(f, 'utf8')));
+  if (users.length === 0) return;
+  mkdirSync(vendor, { recursive: true });
+  const types = readFileSync(resolve(joltDist, 'types.d.ts'), 'utf8');
+  if (!/^declare module Jolt \{/m.test(types)) throw new Error('jolt-physics types.d.ts changed: `declare module Jolt {` not found');
+  writeFileSync(resolve(vendor, 'types.d.ts'), types.replace(/^declare module Jolt \{/m, 'declare namespace Jolt {'));
+  writeFileSync(resolve(vendor, 'index.d.ts'), "import Jolt from './types.js';\n\nexport default Jolt;\nexport * from './types.js';\n");
+  copyFileSync(resolve(root, 'node_modules/jolt-physics/LICENSE'), resolve(vendor, 'LICENSE'));
+  for (const f of users) {
+    let rel = relative(dirname(f), resolve(vendor, 'index.js')).split(sep).join(posix.sep);
+    if (!rel.startsWith('.')) rel = './' + rel;
+    writeFileSync(f, readFileSync(f, 'utf8').replace(/from (['"])jolt-physics\1/g, `from '${rel}'`));
+  }
 }
 
 const kb = (n) => (n / 1024).toFixed(1).padStart(9) + ' kB';

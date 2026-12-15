@@ -7,5 +7,5 @@
     "rootDir": "src",
     "outDir": "dist/types"
   },
-  "include": ["src"]
+  "include": ["src/index.ts", "src/three/index.ts"]
 }

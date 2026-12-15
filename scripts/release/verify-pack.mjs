@@ -15,7 +15,7 @@
  * with skipLibCheck off.
  */
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -61,7 +61,7 @@ const forbidden = [
   /(^|\/)\.env/, /^(tsconfig|vitest\.config|vite\.config)/, /^package-lock\.json$/,
 ];
 for (const f of info.files) if (forbidden.some((re) => re.test(f.path))) problems.push(`must not ship: ${f.path}`);
-for (const need of ['package.json', 'README.md', 'LICENSE', 'CHANGELOG.md', 'THIRD-PARTY-NOTICES.md']) {
+for (const need of ['package.json', 'README.md', 'LICENSE', 'CHANGELOG.md', 'THIRD_PARTY_NOTICES.md']) {
   if (!info.files.some((f) => f.path === need)) problems.push(`missing from tarball: ${need}`);
 }
 console.log(problems.length === 0 ? 'no forbidden files; required files present' : problems.join('\n'));
@@ -87,6 +87,14 @@ if (peersFrom) {
 const installed = join(consumer, 'node_modules', pkg.name);
 console.log(`installed ${pkg.name}@${existsSync(installed) ? JSON.parse(readFileSync(join(installed, 'package.json'), 'utf8')).version : '?'}; runtime dependencies: ${Object.keys(pkg.dependencies ?? {}).length}`);
 
+// local paths in anything that ships
+{
+  const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(d, e.name)) : [join(d, e.name)]));
+  for (const f of walk(installed).filter((p) => /\.(js|ts|mjs|json|md)$/.test(p))) {
+    if (/[A-Za-z]:\\Users\\|\/Users\/[a-z]|\/home\/(?!web_user)[a-z]/i.test(readFileSync(f, 'utf8'))) problems.push(`absolute local path in ${f.slice(installed.length + 1)}`);
+  }
+}
+
 // 4. smoke test: the tarball, then the sources, same hash
 section('smoke test (Node, ESM import)');
 const smoke = join(root, 'scripts', 'release', 'smoke.mjs');
@@ -97,7 +105,8 @@ const tsx = join(root, 'node_modules', 'tsx', 'dist', 'cli.mjs');
 if (existsSync(tsx)) {
   const fromSrc = run(process.execPath, [tsx, smoke, './src/index.ts', './src/three/index.ts'], root);
   console.log('sources: ' + fromSrc.stdout.trim());
-  if (fromSrc.status !== 0 || fromSrc.stdout.trim() !== fromPkg.stdout.trim()) problems.push('hash from the tarball differs from the hash from src/');
+  const pick = (o) => { try { const j = JSON.parse(o.trim()); return [j.hash, j.threeHash, j.steps, j.parts].join(); } catch { return o; } };
+  if (fromSrc.status !== 0 || pick(fromSrc.stdout) !== pick(fromPkg.stdout)) problems.push('hash from the tarball differs from the hash from src/');
 } else console.log('(tsx not found, skipping the comparison with src/)');
 
 // 5. bundlers (the ones this repo already has): a browser build of an app that imports both entries

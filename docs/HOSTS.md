@@ -8,23 +8,30 @@ named, and what was not verified is said so. API reference: [API.md](API.md). Th
 
 `npm run build:lib` writes `dist/` (not committed; build it in your checkout or in CI):
 
-| file | what | use when |
-|---|---|---|
-| `dist/sinew.js` | the whole renderer-free API, minified ES module, the Jolt WASM inlined (base64) | default: one file, no other request, no bundler, no import map |
-| `dist/sinew-wasm.js` + `dist/jolt-physics.wasm.wasm` | the same, WASM as a separate file | you want the browser to compile the WASM while it downloads, or to cache it apart from the code. The `.wasm` must sit next to the `.js` (the module finds it relative to its own URL; the loader takes no option to move it). Serve it as `application/wasm`; with another type the browser falls back to a slower path |
-| `dist/sinew-three.js` | the above plus the Three.js binding; `three` is an external import | Three.js hosts. Needs `three` in an import map or a bundler |
-| `dist/types/**/*.d.ts` | declarations (`tsc`, declarations only), entry `dist/types/index.d.ts` | TypeScript hosts |
+| file | what | raw / gzip | use when |
+|---|---|---|---|
+| `dist/sinew.js` | the whole renderer-free API, minified ES module, the Jolt WASM inlined (base64) | 4,936 / 1,308 kB | default: one file, no other request, no bundler, no import map |
+| `dist/sinew-wasm.js` + `dist/jolt-physics.wasm.wasm` | the same, WASM as a separate file | 2,285 + 1,980 / 512 + 736 kB | you want the browser to compile the WASM while it downloads, or to cache it apart from the code. The `.wasm` must sit next to the `.js` (the module finds it relative to its own URL; the loader takes no option to move it). Serve it as `application/wasm`; with another type the browser falls back to a slower path |
+| `dist/sinew-three.js` | the Three.js binding, plus a re-export of everything in `sinew.js`. It imports `./sinew.js` (same folder) and `three` | 31 / 11 kB | Three.js hosts. Load it **together with** `dist/sinew.js`; `three` comes from an import map or a bundler |
+| `dist/types/**/*.d.ts` | declarations (`tsc`, declarations only; entries `dist/types/index.d.ts` and `dist/types/three/index.d.ts`), self-contained (Jolt's own declarations are copied to `dist/types/vendor/jolt-physics`) | | TypeScript hosts |
+
+On npm (package name not final), the same files are the package entries: `.` is `dist/sinew.js`, `./three` is
+`dist/sinew-three.js`, `./wasm` is `dist/sinew-wasm.js`. In a checkout, `package.json` `exports` point at the same files, so
+`npm run build:lib` first. Nothing in this repository imports itself by package name; tests and the sandbox use relative
+paths into `src/`.
 
 ```js
 import { createWorld, FIXED_DT, POSE_STRIDE } from './sinew.js';
 const world = await createWorld({ seed: 1 });   // instantiates Jolt (once per loaded copy of the module)
 ```
 
-Load only one of `sinew.js` and `sinew-three.js` in a page: each carries its own copy of the engine and its own Jolt.
+One copy of the engine per page. `sinew.js` and `sinew-three.js` share it (`sinew-three.js` imports `./sinew.js`; it holds
+no engine code of its own), so a page using both entries has one engine and one Jolt. Do not also load `sinew-wasm.js` in
+the same page: it carries its own copy of the engine, and two copies do not share state (bodies of one are unknown to the other).
 `sinew.js` contains no import specifier at all (tests/lib-bundle.test.ts scans for them and loads the file in node);
-`sinew-three.js` imports only `three`. In a browser Jolt's loader never runs its node-only branch.
+`sinew-three.js` imports only `./sinew.js` and `three`. In a browser Jolt's loader never runs its node-only branch.
 
-Sizes (this commit, minified): the table in the README. Jolt is about two thirds of the 4.9 MB (its WASM alone is 2.0 MB
+Sizes (this commit, minified): the table above. Jolt is about two thirds of the 4.9 MB (its WASM alone is 2.0 MB
 before base64); the clip packs (walk, get-up) are about 150 kB of the roughly 0.9 MB of sinew's own code, so they are not
 worth splitting out.
 

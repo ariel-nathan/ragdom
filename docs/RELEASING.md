@@ -5,39 +5,36 @@ How the package is built, what ships, and the exact steps the owner does by hand
 
 ## What ships
 
-ESM only, prebuilt, no runtime dependencies.
+ESM only, prebuilt by `npm run build:lib` (`scripts/build-lib.mjs`), no runtime dependencies. `prepack` runs it, so every
+`npm pack` and `npm publish` builds fresh.
 
-| `package.json` field | points at | made by |
-|---|---|---|
-| `exports["."].import` / `default`, `main`, `module`, `unpkg`, `jsdelivr` | `dist/sinew.js` | `npm run build:lib` |
-| `exports["./three"].import` / `default` | `dist/sinew-three.js` | `npm run build:lib` |
-| `exports[*].types`, `types` | `dist/types/index.d.ts`, `dist/types/three/index.d.ts` | `npm run build:lib` |
-| (inside `dist/types`) | `dist/types/vendor/jolt-physics/` | `scripts/release/finish-dist.mjs` |
+| `package.json` field | points at |
+|---|---|
+| `exports["."]` (`import`, `default`), `main`, `module`, `unpkg`, `jsdelivr` | `dist/sinew.js` (core, Jolt WASM inlined, no imports) |
+| `exports["./three"]` | `dist/sinew-three.js` (binding; imports `./sinew.js` and `three`) |
+| `exports["./wasm"]` | `dist/sinew-wasm.js` (core with the WASM as `dist/jolt-physics.wasm.wasm` next to it) |
+| `exports[*].types`, `types` | `dist/types/index.d.ts`, `dist/types/three/index.d.ts` |
 
-What the build must give (`build:lib` is not part of this work; these are the requirements the release side relies on, and
-`finish-dist.mjs` fails the pack when one is not met):
+Design decisions:
 
-1. `dist/sinew.js`, `dist/sinew-three.js` and `dist/types/` at exactly these paths. Shared code may sit in chunks
-   (`dist/chunks/*.js`): the two entries must **share one copy of the core**, because the core has module-level state
-   (for example the set of kinematic bodies, the Jolt module). A `sinew-three` bundle with its own copy of the core would
-   split that state in two. Bundlers with code splitting (esbuild `splitting`, rollup) do this by default.
-2. `jolt-physics` is **inlined**, not external. Its `wasm-compat` build is one file with the WebAssembly base64-encoded in
-   it (about 3.2 MB), so the bundle needs no `.wasm` file next to it, works from a CDN path, and the package has no runtime
-   dependencies. That is why `jolt-physics` is a `devDependency`. (A `dependency` would install a 40+ MB package with
-   debug and multithread builds, and the user would end up with two copies of Jolt.)
-3. `three` stays an import (`import ... from 'three'`) in `sinew-three` only. Nothing else may import it.
-4. Declarations emitted with `tsc --declaration --emitDeclarationOnly --outDir dist/types` (relative imports keep their `.js`
-   endings, which is what `node16` resolution needs). Only the two entry graphs, not `harness`, `spike`, tests.
-5. Consider `charset: 'utf8'` if esbuild builds it: the inlined Jolt shrinks by about 0.5 MB.
-
-`npm run prepack` runs `build:lib` and then `scripts/release/finish-dist.mjs`, which: copies Jolt's type declarations into
-`dist/types/vendor/jolt-physics/` and points the two declaration files that import `jolt-physics` at them (otherwise users
-without `skipLibCheck` get a missing-module error); hides Jolt's Node-only `import("node:module")` from consumers'
-bundlers (esbuild with `platform: 'browser'` fails on it otherwise); and checks `dist/` against `exports` (every target
-exists, no bare import other than `three`, no local paths).
+1. **One engine copy.** The core has module-level state (the Jolt module, the kinematic-body set), so `sinew-three.js` must not
+   carry a second copy. The build is one two-entry bundle: every module the core reaches lands in `sinew.js`, and
+   `sinew-three.js` (31 kB) imports it. `sinew.js` stays one file with no imports, so buildless use needs no import map for the
+   core. `sinew-wasm.js` is a separate single-file build with its own copy; a page loads either it or `sinew.js`, not both.
+2. **Jolt is inlined, not a dependency.** `jolt-physics`' `wasm-compat` build is one file with the WebAssembly base64-encoded
+   in it, so the bundle works from a CDN path and the package has no runtime dependencies. `jolt-physics` is a
+   `devDependency`; a `dependency` would install a 40+ MB package (debug and multithread builds) and give the user a second Jolt.
+3. **Self-contained declarations.** The build copies Jolt's type declarations to `dist/types/vendor/jolt-physics/` and points the
+   two `.d.ts` files that import `jolt-physics` at them (fixing on the way the extensionless import that `node16` rejects and the
+   legacy `declare module` spelling TypeScript 6+ rejects). Users need no `jolt-physics` and no `skipLibCheck`. Declarations are
+   emitted for the two entry graphs only (`tsconfig.types.json`).
+4. **Node-only import hidden.** Jolt's loader does `await import("node:module")` when it detects Node; the build turns the
+   specifier into an expression so a consumer's esbuild/Vite/webpack does not try to resolve it.
+5. **No package-name self-imports in this repo**, so `exports` points at `dist/` even in a checkout: tests, the sandbox and
+   scripts import `src/` by relative path. (`npm run build:lib` before anything that imports the package by name.)
 
 The tarball (`files` in `package.json`): `dist/`, `docs/API.md`, `docs/INTEGRATION.md`, `docs/HOSTS.md`, `CHANGELOG.md`,
-`THIRD-PARTY-NOTICES.md`, `LICENSE`, `README.md`, and `package.json`. No sources, tests, sandbox, scripts, reports, models or
+`THIRD_PARTY_NOTICES.md`, `LICENSE`, `README.md`, and `package.json`. No sources, tests, sandbox, scripts, reports, models or
 design notes.
 
 ### How it is consumed
@@ -48,8 +45,8 @@ design notes.
 - **Node (tests, SSR):** importing has no side effects (no globals, no WebAssembly instantiated until `createWorld` or
   `SinewSim.create` is awaited), so it is safe to import on a server. `verify:pack` runs the Node smoke test.
 - **Buildless, from a CDN:** `<script type="module">` with `https://cdn.jsdelivr.net/npm/<name>@<version>/dist/sinew.js`
-  (or unpkg). The core entry has no bare imports. `dist/sinew-three.js` imports `three`, so the page needs an import map for
-  `three`. Not checked in a browser here.
+  (or unpkg). The core entry has no imports. `dist/sinew-three.js` imports `./sinew.js` (same folder) and `three`, so the page
+  needs an import map for `three`. Not checked in a browser here.
 - **Types:** resolve under `moduleResolution` `bundler` and `node16`/`nodenext` (checked by `verify:pack` with
   `skipLibCheck: false`). The package is ESM-only; `require()` works only on Node versions that can `require` ES modules.
   Using the Three.js binding's types needs `@types/three` (an optional peer dependency).

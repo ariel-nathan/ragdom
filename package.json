@@ -60,7 +60,7 @@
     "docs/INTEGRATION.md",
     "docs/HOSTS.md",
     "CHANGELOG.md",
-    "THIRD-PARTY-NOTICES.md",
+    "THIRD_PARTY_NOTICES.md",
     "LICENSE",
     "README.md"
   ],
