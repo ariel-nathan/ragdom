@@ -119,6 +119,10 @@ export class AnimPoseSolver {
   private readonly bPel = new Float64Array(7);
   /** Additive pose hook (flinch), applied after the legs, before the spine split. */
   additive: ((pose: PoseArray, qh: Float64Array) => void) | null = null;
+  /** Extra root velocity (world x, z; m/s) added to the source's root motion this step (a stagger), and an extra pelvis
+   *  drop (m; a buckling leg, a limp): the planted feet stay where they are, the legs follow by IK. 0 = off. */
+  readonly rootOffset = new Float64Array(2);
+  extraDrop = 0;
 
   constructor(rig: RigInfo, private readonly world: GroundQuery, private readonly params: AnimParams) {
     this.rig = rig;
@@ -314,7 +318,7 @@ export class AnimPoseSolver {
     this.setHeading();
     const qh = this.qh;
     rotateInto(this.t3, 0, qh, 0, s.rootVelocity, 0);
-    root[0] = root[0]! + this.t3[0]! * dt; root[1] = root[1]! + this.t3[2]! * dt;
+    root[0] = root[0]! + (this.t3[0]! + this.rootOffset[0]!) * dt; root[1] = root[1]! + (this.t3[2]! + this.rootOffset[1]!) * dt;
     this.clipFeet(s);
     const gr = this.gref[0]!;
     // ---- feet ----
@@ -490,7 +494,7 @@ export class AnimPoseSolver {
     const wd = 25, ad = wd * wd * (drop - this.drop[0]!) - 2 * wd * this.drop[1]!;
     this.drop[1] = this.drop[1]! + ad * dt;
     this.drop[0] = Math.max(0, this.drop[0]! + this.drop[1]! * dt);
-    pp[1] = pp[1]! - this.drop[0]!;
+    pp[1] = pp[1]! - this.drop[0]! - this.extraDrop;
     // a planted foot the leg cannot reach any more (the clip's stance outlasts the leg) is released: it lifts early
     for (let k = 0; k < 2; k++) {
       if (this.planted[k] === 0) continue;

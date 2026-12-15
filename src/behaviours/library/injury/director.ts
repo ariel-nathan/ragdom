@@ -35,7 +35,9 @@ import { JOINT_SLOT_RIG, KIND_SPECS, LIMB_ARM_L, LIMB_ARM_R, zoneOf, ZONE_SPECS,
 /** What the director needs of a walking controller (locomotion's CharacterController satisfies it; injury does not
  *  import locomotion): the condition it walks with. */
 export interface InjuryLocomotionHandle {
-  setCondition(c: { strength?: number; favourLeft?: number; favourRight?: number; holding?: boolean }): void;
+  /** legLeft / legRight: the legs' capabilities (0..1, 1 = sound) before the favour rules (an animated walker limps on
+   *  them; a walker that does not know them ignores them). */
+  setCondition(c: { strength?: number; favourLeft?: number; favourRight?: number; holding?: boolean; legLeft?: number; legRight?: number }): void;
   /** Optional: a wound the hand will go to was just made. An animation-driven walker hands the body to physics here
    *  (a kinematic arm cannot reach); a physical walker needs nothing. */
   onWound?(): void;
@@ -256,7 +258,7 @@ export class InjuryDirector {
   /** Rig joint indices per JOINT_SLOTS entry (the clavicle with the shoulder). */
   private readonly slotJoints: readonly Int32Array[];
   private loco: InjuryLocomotionHandle | null = null;
-  private readonly locoCond = { strength: 1, favourLeft: 0, favourRight: 0, holding: false };
+  private readonly locoCond = { strength: 1, favourLeft: 0, favourRight: 0, holding: false, legLeft: 1, legRight: 1 };
   /** Why the fall started: '' none, 'descent', 'legGone', 'balanceLost', 'unconscious'. */
   private fallCause = '';
   private favourCmdL = 0;
@@ -1054,6 +1056,7 @@ export class InjuryDirector {
     if (this.loco) {
       const k = this.locoCond;
       k.strength = m.strength; k.favourLeft = fl; k.favourRight = fr; k.holding = this.reachWound >= 0;
+      k.legLeft = on ? m.limb[2]! : 1; k.legRight = on ? m.limb[3]! : 1;
       this.loco.setCondition(k);
     }
     if (fl === this.favourCmdL && fr === this.favourCmdR) return;
