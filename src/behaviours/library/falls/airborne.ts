@@ -6,7 +6,11 @@
  *
  * Stages (mode):
  *  1 FLIGHT  activates once the body has been airborne airDelay s with at least airMinFlight s of fall left (a ballistic
- *            prediction from the clearance of the lowest part over the ground probed under the predicted landing point).
+ *            prediction from the clearance of the lowest part over the ground probed under the predicted landing point), and
+ *            only for an upright body (pelvis within 30 deg, trunk not tumbling) unless airLongFlight s of fall are left: a
+ *            body tipping over a ledge or down a slope is briefly airborne too, and is left to the protective fall. A
+ *            contact while more than AIR_BRUSH_T s of flight were predicted (a foot brushing the ledge) ends the stage
+ *            instead of counting as the landing.
  *            - Flail: the arms windmill (shoulder flexion / abduction ellipse, elbow following) in the sense of the trunk's
  *              pitch rate (the arms circling with the rotation take angular momentum from the trunk), the legs pedal in
  *              alternation; seeded frequency, phase and amplitude per limb, amplitude growing with the body's rotation rate.
@@ -20,15 +24,21 @@
  *              the bracing. A long drop (predicted landing speed above airHighSpeed) guards the head with the forearms.
  *  2 LAND    from the first foot contact, by the measured landing speed (COM vertical speed at contact):
  *            - small (< airSmallSpeed), upright, slow sideways (< airRecoverSpeed), airRecover on: absorb with the legs
- *              (overdamped, airLandTone), then rise toward a slight crouch with the centre of mass kept over the feet
- *              (capture-point feedback on ankles and hips); once the pelvis is back up (AIR_STAND_HEIGHT of its standing
- *              height over the feet) and the body slow, 'airRecovered' is emitted: the host hands the body back to balance
+ *              (overdamped, airLandTone), then rise over AIR_RISE_TIME toward a slight crouch with the centre of mass kept
+ *              over the feet (capture-point feedback on ankles and hips; the ankles also take the ground pitch measured under
+ *              the feet at contact); once the pelvis is back up (AIR_STAND_HEIGHT of its standing height over the feet) and
+ *              the COM slower than airQuietSpeed for airQuietTime, 'airRecovered' is emitted: the host hands the body back to balance
  *              (recoverFromAir). A stand that goes wrong (chest tilt past 55 deg, capture point 0.25 m from the feet midpoint, a
  *              non-foot contact, airStandTime) is given up: the stage fades out and the protective fall carries on.
- *            - medium: deep absorb (airAbsorbTone, overdamped) for airAbsorbTime, then fades into the protective fall
- *              (controlled collapse, the fall's own impact / roll / rest).
+ *            - medium: deep absorb (airAbsorbTone, overdamped; knees and ankles yield only: their targets never extend past
+ *              the measured angle), hips and spine firm (airHipTone) against a jackknife. Trunk, arms and head fade to the
+ *              protective pose after airAbsorbTime; the legs keep yielding until the first non-foot impact (controlled
+ *              collapse into the fall's own impact / roll / rest).
  *            - high (>= airHighSpeed): crumple: legs and trunk drop to airCrumpleTone (heavily damped), trunk folds forward,
- *              chin tucked, forearms by the head; fades into the protective fall.
+ *              ankles plantarflex so the body sits back off its feet, chin tucked, forearms by the head; the upper body
+ *              fades to the protective pose after airAbsorbTime + 0.1 s, the legs at the first impact.
+ *            The landing class predicted in flight also sets the leg lead (airLead x AIR_LEAD_MEDIUM for a medium landing,
+ *            the full lead for a high one).
  * Events: 'airborne' {timeToLand, landingSpeed} (activation), 'airLanded' {speed, landing: small|medium|high, part}, and with
  * airRecover 'airRecovered' {after}, 'airStandAbandoned' {reason}.
  * Not active: at consciousness 0, in a staged descent, after the first impact. Allocation-free.
@@ -58,6 +68,8 @@ const AIR_RISE_TIME = 0.6;
 const AIR_BRUSH_T = 0.12;
 /** Largest horizontal lead of the feet ahead of the COM at landing (m). */
 const AIR_LEAD_MAX = 0.45;
+/** Share of the lead used for a medium landing (see plan()). */
+const AIR_LEAD_MEDIUM = 0.7;
 
 export const AIR_FLIGHT = 1, AIR_LAND = 2;
 const L_SMALL = 0, L_MEDIUM = 1, L_HIGH = 2;
@@ -314,8 +326,13 @@ export class AirborneStage {
     const vf = s.comVel[0]! * fx + s.comVel[2]! * fz, vl = s.comVel[0]! * lx + s.comVel[2]! * lz;
     const leadF = Math.atan2(Math.min(AIR_LEAD_MAX, Math.max(-AIR_LEAD_MAX, vf / 3.3)), 0.85);
     const leadL = Math.atan2(Math.min(AIR_LEAD_MAX, Math.max(-AIR_LEAD_MAX, vl / 3.3)), 0.85);
-    this.hipF = Math.min(70 * DEG, Math.max(-15 * DEG, pitchF + p.airLead * leadF));
-    this.hipL = Math.min(25 * DEG, Math.max(-25 * DEG, rollL + p.airLead * leadL));
+    // lead share by the predicted landing: AIR_LEAD_MEDIUM for a medium landing (the body stays on its feet and the lead
+    // throws it back), the whole lead for a high one (it crumples at once), blended over the last 1 m/s below airHighSpeed
+    // (measured on the 3 m/s walk-offs: from 1 m 10/10 at 0.7 x, 5-7/10 at 1 x; from 3 m 3/10 at 0.7 x, 10/10 at 1 x)
+    const hk = Math.min(1, Math.max(0, this.vLand - (p.airHighSpeed - 1)));
+    const lk = p.airLead * (AIR_LEAD_MEDIUM + (1 - AIR_LEAD_MEDIUM) * hk);
+    this.hipF = Math.min(70 * DEG, Math.max(-15 * DEG, pitchF + lk * leadF));
+    this.hipL = Math.min(25 * DEG, Math.max(-25 * DEG, rollL + lk * leadL));
     const gT = Math.min(1, Math.max(0, (this.vLand - p.airSmallSpeed) / Math.max(0.1, p.airHighSpeed - p.airSmallSpeed)));
     this.guard += (gT * Math.min(1, Math.max(this.brace, 1 - tl / 0.6)) - this.guard) * kr;
     // flail phases: arms in the sense of the pitch rate (seeded sense while it is slow), legs alternate

@@ -20,7 +20,7 @@ import { buildTerrain, type Terrain, type TerrainPreset } from '../../src/harnes
 import type { Recording } from '../../src/harness/types';
 import type { FootEvent } from './footMarkers';
 import { characterState, conditionWords, worstBleed, type CharacterState } from './words';
-import { startFall } from '../../src/behaviours/library/falls/index';
+import { recoverFromAir, startFall } from '../../src/behaviours/library/falls/index';
 import { AnimatedLocomotion, createClipGait } from '../../src/behaviours/library/locomotion/animated/index';
 import { AnimatedGetUp } from '../../src/behaviours/library/getup/index';
 import { InjuryDirector, JOINT_SLOTS, type HitKind, type InjuryEvent, type Wound } from '../../src/behaviours/library/injury/index';
@@ -286,6 +286,13 @@ export class LiveSession {
     } else if (!this.falls[ci] && lost) {
       this.falls[ci] = { handle: startFall(c), phase: 'falling' };
       this.mark('fall', { character: ci, owner: 'viewer' });
+    }
+    // a free-fall that landed small and stood back up (airRecover, set by drop()): back to bodyBalanceB, started warm
+    if (this.opts.balance && this.opts.balanceImpl === 'B' && recoverFromAir(c, this.tireOn ? TIRE_PARAMS : {})) {
+      this.falls[ci] = undefined;
+      if (!c.behaviours.layers.some((l) => l.behaviour === armsCounterbalance.id && l.status === 'running')) this.startArms(ci, true); // the fall stopped it
+      this.mark('airRecovered', { character: ci });
+      return;
     }
     const cur = this.falls[ci];
     if (!cur) return;
@@ -636,12 +643,30 @@ export class LiveSession {
     for (const c of this.characters) c.setPinned('pelvis', on);
   }
 
-  reset(): void {
+  /**
+   * Free-fall control: reset the scene (as Reset) with character ci standing `h` m above its spawn point at rest, and let go:
+   * its protective fall starts at once (the fall's airborne stage takes the flight and the landing; a small landing that
+   * stands back up hands back to bodyBalanceB, see manageFalls). With falls 'old' it only lifts and lets go.
+   */
+  drop(ci: number, h: number): void {
+    this.reset({ ci, h });
+    const c = this.characters[ci];
+    if (!c || this.fallsChoice === 'old') return;
+    // standing back up hands to bodyBalanceB: only without walking (the walker owns the balance there) and with balance B
+    const airRecover = !this.walkingOn && this.opts.balance && this.opts.balanceImpl === 'B';
+    this.falls[ci] = { handle: startFall(c, { airRecover }), phase: 'falling' };
+    this.mark('drop', { character: ci, h });
+  }
+
+  reset(lift?: { ci: number; h: number }): void {
     for (const w of this.walkers) w?.dispose(); // bodies dynamic again before the reset
     this.walkers = [];
     this.userLayers.length = 0;
     this.sustained = undefined;
-    this.characters.forEach((c, i) => c.reset(this.terrain.spawnAt(i * SPACING, 0), 0));
+    this.characters.forEach((c, i) => {
+      const p = this.terrain.spawnAt(i * SPACING, 0);
+      c.reset(lift && lift.ci === i ? [p[0], p[1] + lift.h, p[2]] : p, 0);
+    });
     this.startBase();
     this.startInjuries();
     this.startWalkers();
