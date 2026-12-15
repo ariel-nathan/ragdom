@@ -831,6 +831,11 @@ export class InjuryDirector {
     const c = this.character;
     if (this.fallLayer && (this.fallLayer.status === 'stopped' || this.fallLayer.status === 'failed')) this.fallLayer = null;
     const consc = m.stage >= STAGE_UNCONSCIOUS ? 0 : m.consciousness, str = m.strength;
+    // adopt a fall someone else started (an interrupted get-up): the director then feeds it strength / consciousness
+    if (!this.fallLayer) {
+      const ls = c.behaviours.layers;
+      for (let i = 0; i < ls.length; i++) if (ls[i]!.behaviour === 'bodyFall' && ls[i]!.status === 'running') { this.fallLayer = startFall(c); break; }
+    }
     if (!this.fallLayer) {
       let cause = '';
       const evs = c.behaviours.events;

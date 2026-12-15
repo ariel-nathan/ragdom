@@ -322,6 +322,9 @@ export class AnimatedGetUp {
         } else {
           this.counts.interrupted++;
           this.emit('getUpInterrupted', { reason: e.reason, part: e.part, stage, clipTime: pl.t });
+          // The body must never be left without an owner: with handleFalls off the host starts falls on balanceLost, but an
+          // interrupted clip has no balance to lose (seen: a stiff body in the rest pose). Idempotent on a running fall.
+          startFall(this.character);
           this.releasePrivate();
           this.state = 'idle';
         }
