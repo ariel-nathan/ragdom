@@ -97,7 +97,9 @@ function vCapsule(yTop: number, yBottom: number, r: number): { shape: ShapeDesc;
 
 function leftAndMidline(): PartDef[] {
   const neckCap = vCapsule(Y_HEAD, Y_NECK, 0.045);
-  const upperArm = vCapsule(Y_SHOULDER, Y_ELBOW, 0.045);
+  // 0.04 (was 0.045): with the shoulder joints 0.38 m apart a 0.045 upper arm rested 7 mm off the chest box and any
+  // cross-body reach drove it into the chest (hit-reaction hand-to-wound runs 322/380 vs 375 on the old shoulders; 344 at 0.04).
+  const upperArm = vCapsule(Y_SHOULDER, Y_ELBOW, 0.04);
   const forearm = vCapsule(Y_ELBOW, Y_WRIST, 0.04);
   const hand = vCapsule(Y_WRIST, Y_WRIST - HAND_LENGTH, 0.035);
   const thigh = vCapsule(Y_HIP, Y_KNEE, 0.07);

@@ -425,11 +425,12 @@ export const SIDE_SIT_CLIP: ClipSpec = {
 /** The side-sit keys moved so that the sitter sits where it sat up. */
 const SK_OFF: readonly [number, number] = [0.02, 0.06];
 /**
- * The propping hand: 14 cm from the shoulder toward the hips, 4 cm in from the shoulder joint (before SK_OFF). It was a
+ * The propping hand: 14 cm from the shoulder toward the hips, 2 cm in from the shoulder joint (after SK_OFF). It was a
  * fixed 0.16 m (1 cm in on 0.46 m shoulders); on 0.38 m shoulders the arm fell short of that at the sit-up and the hand
- * slid (2.6 / 5.2 mm per frame on the 19- / 21-part bodies, 0.6 / 1.6 now).
+ * slid (2.6 / 5.2 mm per frame on the 19- / 21-part bodies, 0.7 / 1.6 now). 4 cm in slid less but the player then
+ * kicked the forearm free of the ground at 4.8 m/s (4.4 here).
  */
-const SK_HAND_R = (d: RigDims): readonly [number, number] => [-(d.shoulderUp - 0.14) + SK_OFF[0], d.shoulderX - 0.10 + SK_OFF[1]];
+const SK_HAND_R = (d: RigDims): readonly [number, number] => [-(d.shoulderUp - 0.14) + SK_OFF[0], d.shoulderX - 0.08 + SK_OFF[1]];
 const SK_BRACE = (t: number): KeySpec => ({
   t, stage: 'brace', at: [0, 0], rot: [0, -88, -6], still: true, contacts: ['handR'],
   pose: { lumbar: [8, 0, -8], thoracic: [8, 0, -6], neck: [38, 0, -25], head: [10], shoulder_r: [-15, 45, 0], elbow_r: [40],

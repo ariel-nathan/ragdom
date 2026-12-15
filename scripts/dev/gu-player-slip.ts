@@ -1,4 +1,4 @@
-/** Dev: get-up player hand slip (mm/frame) of every library clip from its own start pose, both bodies (as getupClips.test). */
+/** Dev: get-up player hand slip (mm/frame) / max kinematic part speed (m/s) of every library clip from its own start pose, both bodies (as getupClips.test). */
 import v8 from 'node:v8';
 import { HUMANOID } from '../../src/rig/humanoid.js';
 import { createRigInfo } from '../../src/rig/rigInfo.js';
@@ -60,7 +60,7 @@ for (const [label, rig] of RIGS) {
     pl.source = src; pl.yaw = -0.4; pl.ox = 0; pl.oz = 0; pl.groundY = 0;
     player.begin(st);
     while (player.step(1 / 60));
-    row.push(`${src.name} ${(1000 * player.stats.slipHand).toFixed(2)}`);
+    row.push(`${src.name} ${(1000 * player.stats.slipHand).toFixed(2)}/${Math.max(player.stats.playMaxSpeed, player.stats.blendMaxSpeed).toFixed(2)}`);
   }
   console.log(label, row.join(' '));
 }
