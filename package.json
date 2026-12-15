@@ -4,6 +4,10 @@
   "private": true,
   "description": "Physically simulated, behaviour-driven humanoid characters for browser games (working name).",
   "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./three": "./src/three/index.ts"
+  },
   "scripts": {
     "dev": "vite sandbox --port 5173",
     "build:sandbox": "vite build sandbox",
@@ -24,6 +28,14 @@
   },
   "dependencies": {
     "jolt-physics": "1.1.2"
+  },
+  "peerDependencies": {
+    "three": ">=0.187.0"
+  },
+  "peerDependenciesMeta": {
+    "three": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
