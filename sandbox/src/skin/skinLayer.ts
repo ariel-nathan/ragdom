@@ -299,17 +299,18 @@ export class SkinLayer implements ViewLayer {
    * (shapes style) or the frame is missing, `out` untouched. The result is kept per `key` in the body's frame and
    * found again only when the style or body list changes: one raycast per key, not per frame.
    */
-  skinPoint(key: string, body: number, p: ArrayLike<number>, out: Float64Array): boolean {
+  skinPoint(key: string, body: number, p: ArrayLike<number>, out: Float64Array, local?: ArrayLike<number>): boolean {
     const f = this.lastFrame;
     const c = this.chars.find((x) => body <= x.maxBody && Array.prototype.includes.call(x.bodyOfPart, body));
     if (!f || !c || f.length < (body + 1) * 7) return false;
     const o = body * 7;
     const q = this.tq.set(f[o + 3]!, f[o + 4]!, f[o + 5]!, f[o + 6]!);
-    const l = this.tl.set(p[0]! - f[o]!, p[1]! - f[o + 1]!, p[2]! - f[o + 2]!).applyQuaternion(q.clone().invert());
+    // `local`: the point in the body's own frame, when the caller has it from one instant. Without it the point is taken
+    // back through the last drawn frame, which is off by the body's motion when `p` is from another instant.
+    const l = local ? this.tl.set(local[0]!, local[1]!, local[2]!) : this.tl.set(p[0]! - f[o]!, p[1]! - f[o + 1]!, p[2]! - f[o + 2]!).applyQuaternion(q.clone().invert());
     let hit = this.surface.get(key);
-    // One cast per key, ever (until a rebuild clears the cache). A wound's point is fixed in its body, so `l` only seems to
-    // move: `p` is from the current physics step and `f` from the last drawn frame, and on a fast body (a fall) they differ
-    // by centimetres. Re-casting on that difference cost ~10 ms per wound per frame (measured: 80–130 ms frames with ten
+    // One cast per key, ever (until a rebuild clears the cache). A wound's point is fixed in its body; without `local` it
+    // only seems to move (`p` from the sensors, one step behind the drawn frame: centimetres on a fast body). Re-casting on that difference cost ~10 ms per wound per frame (measured: 80–130 ms frames with ten
     // wounds on a falling body).
     if (!hit) {
       hit = { phys: l.clone(), skin: this.castToSkin(c, body, l, q, f, o) };
@@ -318,6 +319,40 @@ export class SkinLayer implements ViewLayer {
     this.tp.copy(hit.skin).applyQuaternion(q);
     out[0] = this.tp.x + f[o]!; out[1] = this.tp.y + f[o + 1]!; out[2] = this.tp.z + f[o + 2]!;
     return true;
+  }
+
+  /**
+   * Where a view ray meets the drawn skin, in the frame of `body` (last drawn pose): the first skin face turned toward
+   * the viewer within SKIN_REACH of `phys` (the world point the same ray hit on the physics shape). Null when no skin is
+   * drawn for the body or the ray meets the skin elsewhere (another limb in front). For a click: the dot goes where the
+   * pointer was, not where a ray from the shape's axis through the physics point leaves the skin (lower, seen from above).
+   */
+  skinLocalOnRay(body: number, origin: ArrayLike<number>, dir: ArrayLike<number>, phys: ArrayLike<number>): THREE.Vector3 | null {
+    const f = this.lastFrame;
+    const c = this.chars.find((x) => body <= x.maxBody && Array.prototype.includes.call(x.bodyOfPart, body));
+    if (!f || !c || body < 0 || f.length < (body + 1) * 7) return null;
+    const o = body * 7;
+    const d = new THREE.Vector3(dir[0]!, dir[1]!, dir[2]!).normalize();
+    const p = new THREE.Vector3(phys[0]!, phys[1]!, phys[2]!);
+    const along = p.clone().sub(new THREE.Vector3(origin[0]!, origin[1]!, origin[2]!)).dot(d);
+    this.raycaster.set(new THREE.Vector3(origin[0]!, origin[1]!, origin[2]!), d);
+    this.raycaster.near = Math.max(0, along - SKIN_REACH);
+    this.raycaster.far = along + SKIN_REACH;
+    this.hits.length = 0;
+    for (const m of c.meshes) {
+      m.computeBoundingSphere();
+      m.raycast(this.raycaster, this.hits);
+    }
+    let best: THREE.Intersection | undefined;
+    for (const h of this.hits) if (!best || h.distance < best.distance) best = h;
+    if (!best) return null;
+    const q = new THREE.Quaternion(f[o + 3]!, f[o + 4]!, f[o + 5]!, f[o + 6]!).invert();
+    return best.point.clone().sub(new THREE.Vector3(f[o]!, f[o + 1]!, f[o + 2]!)).applyQuaternion(q);
+  }
+
+  /** Fix the skin point of `key` (body-local, from skinLocalOnRay): skinPoint(key, ...) returns it from then on. */
+  pinSkinPoint(key: string, local: THREE.Vector3): void {
+    this.surface.set(key, { phys: local.clone(), skin: local.clone() });
   }
 
   /** The body-local skin point for body-local physics point `l` (or `l` itself when no ray finds the skin). */

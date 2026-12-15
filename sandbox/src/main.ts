@@ -291,7 +291,7 @@ async function main(): Promise<void> {
     return { body: hit.body, dir: d.clone() };
   };
   let hoverX = 0, hoverY = 0, hoverDirty = false, hoverInside = false;
-  let aiming: { owner: { character: import('../../src/world/types').Character; part: number | string }; shotPoint: [number, number, number] } | undefined;
+  let aiming: { owner: { character: import('../../src/world/types').Character; part: number | string }; shotPoint: [number, number, number]; skin?: { body: number; local: THREE.Vector3 } } | undefined;
 
   /** Sustained force for the current aim: Shift-click uses a medium force, Shift-drag scales it with the drag. */
   const holdForceNow = (): number => ui.holdForce(push.state?.dragged ? push.state.strength : undefined);
@@ -323,6 +323,12 @@ async function main(): Promise<void> {
     view.controls.enabled = false;
     const point = new THREE.Vector3(hit.point[0], hit.point[1], hit.point[2]);
     aiming = { owner, shotPoint: [point.x, point.y, point.z] };
+    // with a drawn skin: where the pointer is on the skin, so the wound dot sits under the click
+    const sl = skinLayerOf(view);
+    const sb = sl && typeof owner.part === 'number' ? sl.bodyOf(owner.character.id, owner.part) : -1;
+    const ray = view.rayFromClient(e.clientX, e.clientY);
+    const local = sl && sb >= 0 ? sl.skinLocalOnRay(sb, ray.origin.toArray(), ray.direction.toArray(), hit.point) : null;
+    if (local) aiming.skin = { body: sb, local };
     const sustained = e.shiftKey && ui.tool === 'push';
     push.hitStyle = ui.tool === 'hit';
     push.begin(c.body, point, c.dir, e.clientX, e.clientY, sustained);
@@ -352,7 +358,9 @@ async function main(): Promise<void> {
     ui.setSelected(selected);
     if (ui.tool === 'hit') {
       // The exact surface point under the pointer, travelling along the camera ray (click) or the drag.
-      session.hit(selected, a.owner.part as number, a.shotPoint, [d.x, d.y, d.z], hitJ, ui.kind, ui.hitDamage);
+      const w = session.hit(selected, a.owner.part as number, a.shotPoint, [d.x, d.y, d.z], hitJ, ui.kind, ui.hitDamage);
+      const sl = skinLayerOf(view);
+      if (w && a.skin && sl && sl.bodyOf(selected, w.partIndex) === a.skin.body) sl.pinSkinPoint(`L${selected}:${w.id}`, a.skin.local);
       return;
     }
     a.owner.character.applyImpulse(a.owner.part, [d.x * mag, d.y * mag, d.z * mag], a.shotPoint);

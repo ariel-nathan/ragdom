@@ -9,13 +9,14 @@
  */
 import * as THREE from 'three';
 import type { InjuryDirector } from '../../src/behaviours/library/injury/index';
+import { STATE_STRIDE } from '../../src/core/types';
 import { recWoundWorld, type RecWound } from './recordedWounds';
 import { watchWoundsShown } from './woundsPref';
 
 /** The drawn body surface (sandbox/src/skin SkinLayer): body index of a part, and a point moved onto the skin. */
 export interface SkinSurface {
   bodyOf(character: number, part: number): number;
-  skinPoint(key: string, body: number, p: ArrayLike<number>, out: Float64Array): boolean;
+  skinPoint(key: string, body: number, p: ArrayLike<number>, out: Float64Array, local?: ArrayLike<number>): boolean;
 }
 
 const geo = new THREE.SphereGeometry(0.02, 12, 8);
@@ -32,6 +33,7 @@ export class WoundMarkers {
   private readonly group = new THREE.Group();
   private readonly meshes: THREE.Mesh[] = [];
   private readonly p = new Float64Array(3);
+  private readonly l = new Float64Array(3);
   private readonly unwatch: () => void;
 
   constructor(scene: THREE.Scene, private readonly skin?: SkinSurface) {
@@ -51,7 +53,15 @@ export class WoundMarkers {
       for (const w of d.wounds) {
         d.woundWorldPoint(w, this.p);
         const body = this.skin ? this.skin.bodyOf(ci, w.partIndex) : -1;
-        if (body >= 0) this.skin!.skinPoint(`L${ci}:${w.id}`, body, this.p, this.p);
+        if (body >= 0) {
+          // the wound in its body's frame, from the same sensor states as the world point (the drawn frame is a step ahead)
+          const st = d.character.sensors.states, s = STATE_STRIDE * w.partIndex, l = this.l;
+          const vx = this.p[0]! - st[s]!, vy = this.p[1]! - st[s + 1]!, vz = this.p[2]! - st[s + 2]!;
+          const qx = -st[s + 3]!, qy = -st[s + 4]!, qz = -st[s + 5]!, qw = st[s + 6]!;
+          const tx = 2 * (qy * vz - qz * vy), ty = 2 * (qz * vx - qx * vz), tz = 2 * (qx * vy - qy * vx);
+          l[0] = vx + qw * tx + (qy * tz - qz * ty); l[1] = vy + qw * ty + (qz * tx - qx * tz); l[2] = vz + qw * tz + (qx * ty - qy * tx);
+          this.skin!.skinPoint(`L${ci}:${w.id}`, body, this.p, this.p, l);
+        }
         this.put(n++, this.p, w);
       }
     });
