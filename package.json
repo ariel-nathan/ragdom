@@ -98,7 +98,8 @@
     "anim:report": "tsx scripts/anim-report.ts",
     "grab:report": "tsx scripts/grab-report.ts",
     "movehit:report": "tsx scripts/movehit-report.ts",
-    "movehit:calibrate": "tsx scripts/movehit-calibrate.ts"
+    "movehit:calibrate": "tsx scripts/movehit-calibrate.ts",
+    "fit:report": "tsx scripts/fit-report.ts"
   },
   "peerDependencies": {
     "three": ">=0.187.0",

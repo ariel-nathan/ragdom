@@ -6,9 +6,7 @@
 import type { JointDef, RigInfo } from '../rig/types.js';
 import { createLimitFrames } from '../rig/limits.js';
 import { hypot3 } from '../core/math.js';
-import { spineSplitOf } from '../rig/variants.js';
-import { HUMANOID } from '../rig/humanoid.js';
-import { createRigInfo } from '../rig/rigInfo.js';
+import { legacyRigInfoOf, spineSplitOf } from '../rig/variants.js';
 
 export const KIND_HINGE = 0;
 export const KIND_SWING_TWIST = 1;
@@ -60,7 +58,6 @@ export interface RigCache {
 }
 
 const caches = new WeakMap<RigInfo, RigCache>();
-let legacyRig: RigInfo | undefined;
 const DEG = Math.PI / 180;
 
 function unit3(v: readonly number[], what: string): [number, number, number] {
@@ -147,7 +144,7 @@ export function rigCache(rig: RigInfo): RigCache {
   const split = spineSplitOf(rig.def);
   const splitFollower = new Int32Array(J).fill(-1), splitLeader = new Int32Array(J).fill(-1);
   if (split) {
-    legacyRig ??= createRigInfo(HUMANOID);
+    const legacyRig = legacyRigInfoOf(rig.def);
     const lc = rigCache(legacyRig);
     for (const pr of split.pairs) {
       const j = rig.jointIndex(pr.leader), k = legacyRig.jointIndex(pr.leader);

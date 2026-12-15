@@ -15,6 +15,7 @@
  */
 import { STATE_STRIDE } from '../../../core/types.js';
 import type { RigInfo } from '../../../rig/types.js';
+import { legRatio } from '../../rigScale.js';
 
 export type GetUpPose = 'prone' | 'supine' | 'side_l' | 'side_r' | 'seated' | 'kneeling' | 'allFours' | 'standing' | 'other';
 export const GETUP_POSES: readonly GetUpPose[] = ['prone', 'supine', 'side_l', 'side_r', 'seated', 'kneeling', 'allFours', 'standing', 'other'];
@@ -44,6 +45,8 @@ export interface ClassifyParts {
   handL: number; handR: number; forearmL: number; forearmR: number;
   shinL: number; shinR: number; thighL: number; thighR: number;
   footL: number; footR: number; spineLower: number;
+  /** Leg length over the stock body's (rigScale.legRatio; 1 on the stock body): the height thresholds scale by it. */
+  heightScale?: number;
 }
 
 export function classifyParts(rig: RigInfo): ClassifyParts {
@@ -57,6 +60,7 @@ export function classifyParts(rig: RigInfo): ClassifyParts {
     handL: p('hand_l'), handR: p('hand_r'), forearmL: p('forearm_l'), forearmR: p('forearm_r'),
     shinL: p('shin_l'), shinR: p('shin_r'), thighL: p('thigh_l'), thighR: p('thigh_r'),
     footL: p('foot_l'), footR: p('foot_r'), spineLower: p('spine_lower'),
+    heightScale: legRatio(rig),
   };
 }
 
@@ -107,8 +111,9 @@ export function makeFeatures(): PoseFeatures {
 const LOADED = 40;
 
 /** Classify the features (see the header). */
-export function classifyFeatures(f: PoseFeatures): GetUpPose {
-  const lying = Math.abs(f.spineUp) < 0.5 && f.chestY < 0.45 && f.pelvisY < 0.4;
+export function classifyFeatures(f: PoseFeatures, k = 1): GetUpPose {
+  // heights (m) are the stock body's, times k (rig leg length / stock leg length; exactly 1 on the stock body)
+  const lying = Math.abs(f.spineUp) < 0.5 && f.chestY < 0.45 * k && f.pelvisY < 0.4 * k;
   if (lying) {
     // the chest axis pointing most toward the ground: -fwd (front down), +fwd (back down), -left (left side down), +left
     let best: GetUpPose = 'prone', score = -f.chestFwdY;
@@ -119,9 +124,9 @@ export function classifyFeatures(f: PoseFeatures): GetUpPose {
   }
   if (f.chestFwdY < -0.5 && f.hands > LOADED && (f.knees > LOADED || f.feet > LOADED)) return 'allFours';
   if (f.spineUp > 0.5) {
-    if (f.knees > LOADED && f.pelvisY < 0.7) return 'kneeling';
-    if (f.pelvisY < 0.35 && f.seat > LOADED) return 'seated';
-    if (f.pelvisY > 0.7 && f.feet > LOADED && f.hands < LOADED && f.knees < LOADED && f.seat < LOADED) return 'standing';
+    if (f.knees > LOADED && f.pelvisY < 0.7 * k) return 'kneeling';
+    if (f.pelvisY < 0.35 * k && f.seat > LOADED) return 'seated';
+    if (f.pelvisY > 0.7 * k && f.feet > LOADED && f.hands < LOADED && f.knees < LOADED && f.seat < LOADED) return 'standing';
   }
   return 'other';
 }

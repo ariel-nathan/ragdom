@@ -45,6 +45,7 @@
  * Not active: at consciousness 0, in a staged descent, after the first impact. Allocation-free.
  */
 import type { RigInfo } from '../../../rig/types.js';
+import { legRatio } from '../../rigScale.js';
 import { getJointAngles, jointDofs, writeJointDofs } from '../../anatomy.js';
 import { measureJoint } from './fall.js';
 import type { BehaviourContext } from '../../types.js';
@@ -125,7 +126,11 @@ export class AirborneStage {
   private brace = 0; private guard = 0; private ff = 1; private hipF = 0; private hipL = 0;
   private vPre = 0; private quiet = 0; private slopeF = 0; private fbF = 0; private fbL = 0; private wIn = 0; private landed = 0; private fx = 0; private fz = 1;
 
+  /** Leg length over the stock leg length (rigScale.legRatio; exactly 1 on the stock body). */
+  private readonly kL: number;
+
   constructor(private readonly rig: RigInfo, private readonly params: FallParams) {
+    this.kL = legRatio(rig);
     const J = rig.jointCount;
     this.J = J;
     this.dof = new Int8Array(J); this.reg = new Int8Array(J); this.sd = new Int8Array(J); this.kind = new Int8Array(J);
@@ -288,7 +293,7 @@ export class AirborneStage {
     const vy = s.comVel[1]!;
     this.ray[0] = s.com[0]!; this.ray[1] = s.com[1]!; this.ray[2] = s.com[2]!;
     const gy = ctx.world.raycast(this.ray, this.down, 60, this.hit) ? this.hit.point[1] : s.com[1]! - 60;
-    const d = Math.max(0, s.com[1]! - gy - PLAN_COM_H);
+    const d = Math.max(0, s.com[1]! - gy - PLAN_COM_H * this.kL);
     const tc = (vy + Math.sqrt(vy * vy + 2 * G * d)) / G;
     let tuck = 0, layout = 0;
     if (wh > 1) {
@@ -328,8 +333,10 @@ export class AirborneStage {
     // lead: the feet land ahead of the COM along the horizontal velocity, toward the distance that stops the body over them
     // (inverted pendulum: v / omega0, omega0 = sqrt(g / 0.9 m)), at most AIR_LEAD_MAX (the legs' reach)
     const vf = s.comVel[0]! * fx + s.comVel[2]! * fz, vl = s.comVel[0]! * lx + s.comVel[2]! * lz;
-    const leadF = Math.atan2(Math.min(AIR_LEAD_MAX, Math.max(-AIR_LEAD_MAX, vf / 3.3)), 0.85);
-    const leadL = Math.atan2(Math.min(AIR_LEAD_MAX, Math.max(-AIR_LEAD_MAX, vl / 3.3)), 0.85);
+    // (stock-leg numbers; per rig the lengths scale by kL = leg length / stock leg length and omega0 by 1 / sqrt(kL))
+    const leadMax = AIR_LEAD_MAX * this.kL, omega0 = 3.3 / Math.sqrt(this.kL), lever = 0.85 * this.kL;
+    const leadF = Math.atan2(Math.min(leadMax, Math.max(-leadMax, vf / omega0)), lever);
+    const leadL = Math.atan2(Math.min(leadMax, Math.max(-leadMax, vl / omega0)), lever);
     // lead share by the predicted landing: AIR_LEAD_MEDIUM for a medium landing (the body stays on its feet and the lead
     // throws it back), the whole lead for a high one (it crumples at once), blended over the last 1 m/s below airHighSpeed
     // (measured on the 3 m/s walk-offs: from 1 m 10/10 at 0.7 x, 5-7/10 at 1 x; from 3 m 3/10 at 0.7 x, 10/10 at 1 x)

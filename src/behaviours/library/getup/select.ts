@@ -185,7 +185,7 @@ export class GetUpSelector {
   rank(states: Float32Array, force: ArrayLike<number> | undefined, groundY: number, lib: readonly GetUpPoseSource[], opt: SelectOptions): GetUpCandidate[] {
     const rig = this.rig;
     measureFeatures(this.parts, rig.partRestRotation, states, force, groundY, this.classify);
-    this.pose = classifyFeatures(this.classify);
+    this.pose = classifyFeatures(this.classify, this.parts.heightScale ?? 1);
     measurePose(rig, states, this.mPose);
     const ps = STATE_STRIDE * rig.pelvis, q = this.q;
     for (let k = 0; k < 4; k++) q[k] = states[ps + 3 + k]!;

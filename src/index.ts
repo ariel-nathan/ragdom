@@ -61,3 +61,5 @@ export { autoDrives, normalizeBoneName } from './skeleton/humanoidMap.js';
 export { buildMannequin, type MannequinPiece, type SkinnedMeshData } from './skeleton/mannequin.js';
 export type { BindSkeleton, BoneDrive, FitOptions, SkeletonFitInfo } from './skeleton/types.js';
 export { buildBoneMap, distributeSpine, BONE_TABLES, type BoneMap, type BoneMapOptions, type BoneNameTable, type BoneTableName } from './three/boneMap.js';
+// rig fitting: scale or fit the humanoid to the landmarks of a character
+export { fitHumanoid, scaleHumanoid, humanoidLandmarks, inferLandmarks, landmarksFromSkeleton, restOverlaps, type HumanoidLandmarks, type FullHumanoidLandmarks, type FitOptions, type ScaleOptions, type SkeletonBone } from './rig/index.js';
