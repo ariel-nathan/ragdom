@@ -61,6 +61,11 @@ export interface GetUpPlayerParams {
   timeScale: number;
 }
 
+/** Arm give-back at the end of the blend-in: share of the blend it takes, least / most / per radian of joint-space gap. */
+const BACK_MIN = 0.3;
+const BACK_MAX = 0.8;
+const BACK_PER_RAD = 0.5;
+
 export const GETUP_PLAYER_PARAMS: GetUpPlayerParams = { blendTime: 0.9, blendRate0: 0.25, releaseTime: 0.15, timeScale: 1 };
 
 /** Where and how to play: from select.ts. */
@@ -139,6 +144,8 @@ export class GetUpPlayer implements KinematicClipProvider {
   private readonly tiltQ = new Float64Array(4);
   private readonly tq = new Float64Array(8);
   private readonly tv = new Float64Array(6);
+  /** Blend progress at which each arm began to go back to the clip pose (-1: not yet). */
+  private readonly backStart = new Float64Array([-1, -1]);
   private readonly blendRot = new Float64Array(4);
   private readonly blendPos = new Float64Array(3);
   private readonly side3 = new Float64Array(6);
@@ -288,7 +295,7 @@ export class GetUpPlayer implements KinematicClipProvider {
     if (w < 1e-6) { this.tiltQ[0] = 1; this.tiltQ[1] = 0; this.tiltQ[2] = 0; this.tiltQ[3] = 0; }
     else { this.tiltQ[0] = nz; this.tiltQ[1] = 0; this.tiltQ[2] = -nx; this.tiltQ[3] = w; normalizeAt(this.tiltQ, 0); }
     this.lockOn.fill(0); this.lockW.fill(0);
-    this.t = 0; this.elapsed = 0; this.stage = -1;
+    this.t = 0; this.elapsed = 0; this.stage = -1; this.backStart[0] = -1; this.backStart[1] = -1;
     this.started = true; this.finished = false;
     for (let a = 0; a < 2; a++) this.arms[a]!.readPose(this.m0Pose, this.trapQ[a]!);
   }
@@ -645,7 +652,6 @@ export class GetUpPlayer implements KinematicClipProvider {
    */
   private blendArms(st: Float64Array, ub: number, rootRot: Float64Array): void {
     const rig = this.rig, pp = this.ikPt, tv = this.tv, pose = this.pose;
-    const back = smoothstep01((ub - 0.7) / 0.3);
     for (let a = 0; a < 2; a++) {
       if (this.lockW[a]! > 0) continue;
       const sv = this.arms[a]!;
@@ -687,7 +693,17 @@ export class GetUpPlayer implements KinematicClipProvider {
         const f = MAX_DQ / Math.sqrt(n2);
         for (let k = 0; k < q.length; k++) q[k] = this.qPrev[k]! + (q[k]! - this.qPrev[k]!) * f;
       }
-      // the path takes over from the pose blend over the first 20 % (no jump at the start) and gives back over the last 30 %
+      // the path takes over from the pose blend over the first 20 % (no jump at the start) and gives back over the last 30 %;
+      // earlier (up to the last 80 %) when the path arm is far from the clip arm in joint space (another elbow branch): the
+      // whole gap crossed in 0.27 s threw the hand at 5.6 m/s
+      if (this.backStart[a]! < 0) {
+        let g2 = 0;
+        for (let k = 0; k < q.length; k++) { const d = this.qRef[k]! - q[k]!; g2 += d * d; }
+        const win = Math.min(BACK_MAX, Math.max(BACK_MIN, BACK_PER_RAD * Math.sqrt(g2)));
+        if (ub >= 1 - win) this.backStart[a] = win === BACK_MIN ? 1 - BACK_MIN : ub;
+      }
+      const b0 = this.backStart[a]!;
+      const back = b0 < 0 ? 0 : smoothstep01((ub - b0) / (1 - b0));
       const mix = 1 - smoothstep01(ub / 0.2) * (1 - back);
       if (mix > 0) {
         for (let k = 0; k < q.length; k++) this.qTmp[k] = q[k]! + (this.qRef[k]! - q[k]!) * mix;

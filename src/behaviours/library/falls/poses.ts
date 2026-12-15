@@ -157,6 +157,85 @@ export function mirrorSpec(spec: FallPoseSpec): FallPoseSpec {
 
 export const SIDE_RIGHT = mirrorSpec(SIDE_LEFT);
 export const REST_SIDE_RIGHT = mirrorSpec(REST_SIDE_LEFT);
+
+/**
+ * Relaxed rest (restPose 'relaxed'): per-limb variants of a comfortable lying pose, per rest class. Each limb (left / right
+ * leg, left / right arm), the trunk and the neck pick one variant independently (nearest to how the limb lies when the settle
+ * starts, plus a seeded draw), and the settle target goes only part of the way from the measured pose to it (fall.ts). Limb
+ * keys end in `_` and are expanded to the limb's side; for the side classes the left limbs are the LOWER ones (side_l) and the
+ * right side is the mirror image. Spine and neck keys are written as they are.
+ */
+export interface RestVariants {
+  readonly legL: readonly FallPoseSpec[]; readonly legR: readonly FallPoseSpec[];
+  readonly armL: readonly FallPoseSpec[]; readonly armR: readonly FallPoseSpec[];
+  readonly spine: readonly FallPoseSpec[]; readonly neck: readonly FallPoseSpec[];
+}
+
+const side = (s: 'l' | 'r', spec: Record<string, Dofs3>): FallPoseSpec => {
+  const out: Record<string, Dofs3> = {};
+  for (const [k, v] of Object.entries(spec)) out[k.endsWith('_') ? `${k}${s}` : k] = v;
+  return out;
+};
+const both = (specs: readonly Record<string, Dofs3>[]): [FallPoseSpec[], FallPoseSpec[]] => [specs.map((x) => side('l', x)), specs.map((x) => side('r', x))];
+
+/** On the back. Legs: straight with the feet fallen out, bent and fallen out, bent with the thigh lying out to the side, bent
+ *  and fallen in over the other leg, straight and wide (no knee standing up: it is held up by the muscles only and falls over
+ *  when they let go, e.g. a knockout after the rest). Arms: out low, along the side, across the body (hand on the belly), up beside the head, out wide and bent. */
+const SUPINE_LEGS = both([
+  { hip_: [5, 8, -15], knee_: [8], ankle_: [-15] },
+  { hip_: [25, 25, -30], knee_: [40], ankle_: [-10] },
+  { hip_: [40, 40, -35], knee_: [75], ankle_: [0] },
+  { hip_: [5, 25, -15], knee_: [12], ankle_: [-20] },
+]);
+const SUPINE_ARMS = both([
+  { shoulder_: [5, 35, 0], elbow_: [20] },
+  { shoulder_: [0, 8, 0], elbow_: [10] },
+  { shoulder_: [30, 95, -30], elbow_: [75] },
+  { shoulder_: [0, 70, -20], elbow_: [60] },
+]);
+/** Face down. Legs: straight, knee drawn up to the side, a little bent, straight and wide. Arms: bent beside the head, along the
+ *  side, the forearm under the chest, out to the side. Head turned to either side. */
+const PRONE_LEGS = both([
+  { hip_: [3, 5, 0], knee_: [10], ankle_: [-25] },
+  { hip_: [45, 35, -20], knee_: [80], ankle_: [-15] },
+  { hip_: [10, 12, -10], knee_: [30], ankle_: [-25] },
+  { hip_: [0, 22, 5], knee_: [5], ankle_: [-25] },
+]);
+const PRONE_ARMS = both([
+  { shoulder_: [20, 85, -30], elbow_: [90] },
+  { shoulder_: [-5, 10, 30], elbow_: [10] },
+  { shoulder_: [10, 45, 0], elbow_: [25] },
+]);
+/** On the left side (the left limbs underneath). Lower leg: a little bent, bent, straight. Upper leg: drawn up forward onto
+ *  the floor, forward and bent, on top of the lower leg, behind it. Lower arm: forward, under the head, bent along the floor in
+ *  front. Upper arm: in front on the floor, along the side, across the chest to the floor. */
+const SIDE_L: RestVariants = {
+  legL: [{ hip_l: [15, 0, 0], knee_l: [25] }, { hip_l: [40, 0, 0], knee_l: [70] }, { hip_l: [0, 0, 0], knee_l: [10] }],
+  legR: [{ hip_r: [70, -10, 10], knee_r: [80] }, { hip_r: [45, -8, 5], knee_r: [60] }, { hip_r: [25, -5, 0], knee_r: [35] }, { hip_r: [-10, -5, 0], knee_r: [30] }],
+  armL: [{ shoulder_l: [80, 10, 0], elbow_l: [40] }, { shoulder_l: [110, 20, -20], elbow_l: [100] }, { shoulder_l: [60, 0, 20], elbow_l: [90] }],
+  armR: [{ shoulder_r: [50, -5, 10], elbow_r: [60] }, { shoulder_r: [5, 5, 0], elbow_r: [15] }, { shoulder_r: [80, -15, 20], elbow_r: [30] }],
+  spine: [{ lumbar: [10], thoracic: [5] }, { lumbar: [20], thoracic: [15] }, { lumbar: [0], thoracic: [0, 0, -8] }],
+  neck: [{ neck: [10, 10] }, { neck: [0, 0, 15] }, { neck: [20, 5, -10] }],
+};
+const mirrorVariants = (v: RestVariants): RestVariants => ({
+  legL: v.legR.map(mirrorSpec), legR: v.legL.map(mirrorSpec), armL: v.armR.map(mirrorSpec), armR: v.armL.map(mirrorSpec),
+  spine: v.spine.map(mirrorSpec), neck: v.neck.map(mirrorSpec),
+});
+/** Relaxed rest variants in REST class order: prone, supine, side_l, side_r. */
+export const REST_VARIANTS: readonly RestVariants[] = [
+  {
+    legL: PRONE_LEGS[0], legR: PRONE_LEGS[1], armL: PRONE_ARMS[0], armR: PRONE_ARMS[1],
+    spine: [{}, { lumbar: [0, 6, 5] }, { lumbar: [0, -6, -5] }],
+    neck: [{ neck: [-10, 0, 45], head: [0, 0, 15] }, { neck: [-10, 0, -45], head: [0, 0, -15] }],
+  },
+  {
+    legL: SUPINE_LEGS[0], legR: SUPINE_LEGS[1], armL: SUPINE_ARMS[0], armR: SUPINE_ARMS[1],
+    spine: [{}, { lumbar: [0, 6, 6] }, { lumbar: [0, -6, -6] }],
+    neck: [{ neck: [5] }, { neck: [5, 0, 30] }, { neck: [5, 0, -30] }, { neck: [15, 8, 15] }, { neck: [15, -8, -15] }],
+  },
+  SIDE_L,
+  mirrorVariants(SIDE_L),
+];
 export const DESCEND_SIT_SIDE_RIGHT = mirrorSpec(DESCEND_SIT_SIDE_LEFT);
 export const DESCEND_FOREARM_SIDE_RIGHT = mirrorSpec(DESCEND_FOREARM_SIDE_LEFT);
 export const DESCEND_FOREARM_LIE_RIGHT = mirrorSpec(DESCEND_FOREARM_LIE_LEFT);

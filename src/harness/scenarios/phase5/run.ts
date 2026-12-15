@@ -262,7 +262,10 @@ function runIn(world: World, s: Phase5Scenario): Phase5Analysis {
     const ev = c.behaviours.events;
     for (let k = 0; k < ev.length; k++) {
       const e = ev[k]!;
-      if (e.type === 'balanceLost' && !fell && !anim) { fell = true; startFall(c); }
+      // blocked/side places its wall 8 cm beyond the resting body's furthest part on the best clip's side: with the relaxed rest
+      // an arm or leg lying out to that side puts the wall beyond the clip's roll (nothing to refuse), so this scenario rests in
+      // the template pose it was built on
+      if (e.type === 'balanceLost' && !fell && !anim) { fell = true; startFall(c, s.obstacle === 'side' ? { restPose: 'template' } : {}); }
       if (e.type === 'balanceLost' && Number.isFinite(handoverT) && simT < handoverT + HOLD) lost = true;
       // the get-up arms at 'lowered' (trunk down) or atRest, whichever comes first: obstacles go in then
       if ((e.type === 'atRest' || e.type === 'lowered') && e.behaviour === 'bodyFall') {
