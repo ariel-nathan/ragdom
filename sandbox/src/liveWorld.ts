@@ -236,16 +236,19 @@ export class LiveSession {
    * (Wounded / Weakening / Going down, Bleeding, Hand on wound, Bandaged).
    */
   conditionsOf(ci: number): string[] {
+    // a hit while walking: its grade for 2 s (light: a flinch, medium: a stagger, heavy: physics takes over)
+    const w = this.walkers[ci], lh = w?.lastHit;
+    const hit = lh && lh.grade !== '' && this.world.time - lh.time < 2 ? [`Hit: ${lh.grade}`] : [];
     const d = this.injuries[ci];
-    if (!d) return [];
+    if (!d) return hit;
     const held = d.heldWound;
-    return conditionWords({
+    return [...hit, ...conditionWords({
       stage: d.stage,
       bleeding: d.wounds.some((w) => w.bleeding),
       handOnWound: held >= 0 && d.wounds.some((w) => w.id === held && w.pressure),
       bandaged: d.wounds.length > 0 && d.wounds.every((w) => w.bandaged),
       worst: worstBleed(d.wounds.filter((w) => w.bleeding).map((w) => w.bleedClass)),
-    });
+    })];
   }
 
   get fallsMode(): FallsChoice {
@@ -330,7 +333,7 @@ export class LiveSession {
     this.walkT0 = this.world.time;
     if (!this.walkingOn) return;
     for (const c of this.characters) {
-      const w = new AnimatedLocomotion(this.world, c, { handleFalls: false, ...(this.opts.gait === 'procedural' ? {} : { source: createClipGait(c.rig) }) });
+      const w = new AnimatedLocomotion(this.world, c, { handleFalls: false, seed: Math.imul(this.seed | 0, 9973) + c.id + 1, ...(this.opts.gait === 'procedural' ? {} : { source: createClipGait(c.rig) }) });
       this.walkers[c.id] = w;
       this.injuries[c.id]?.setLocomotion(w);
       this.walkHeading[c.id] = Number.isFinite(c.sensors.heading) ? c.sensors.heading : 0;

@@ -41,6 +41,21 @@
  * kinematic velocity of the last step), linear relative to the pelvis capped at maxRelSpeed, angular capped at
  * maxAngSpeed. The switch itself changes no velocity (before the caps).
  *
+ * Reactions while moving ('animated' mode: walking / running; docs/MOVING-REACTIONS-NOTES.md):
+ *  - Hits are graded by impulse and region (params gradeLight / gradeHeavy, measured on the physical body): light → the
+ *    additive flinch; medium → a stagger layered on the animation (moveReact.ts: the hit's momentum moves the root, the
+ *    trunk bends and twists by the hit's moment, a head hit snaps the neck and slows, a leg hit buckles that leg in its
+ *    next stance; then back to the commanded speed); heavy → the take-over above. Seeded (options.seed): two identical
+ *    hits do not give identical reactions.
+ *  - A wound the hand goes to (an armReach layer, e.g. the InjuryDirector's) does not take the body over: the reaching
+ *    arm's joints follow armReach's own joint pose (the muscles' last control frame), eased in and out over armReturn,
+ *    while the legs and the other arm stay on the animation. Kinematic like the rest of the body: a muscle-driven
+ *    (dynamic) arm was tried and lags the moving wound (a swinging thigh: reached, then held 2-5 % of the time).
+ *  - A wounded leg (setCondition favour, setLegs) limps: shorter stance on it, a pelvis dip, a speed cap (a
+ *    severe one cannot run). A leg below legGoneCap hands the body to physics.
+ *  - Bleeding out (setCondition strength): the speed cap falls, staggers come at a rising rate, and below stopStrength
+ *    the existing take-over ('weak') hands the body to the balance and the injury director's slow collapse.
+ *
  * Allocation: none per step in 'animated' (events and mode switches allocate a little).
  */
 import { hypot2 } from '../../../../core/math.js';
@@ -56,6 +71,12 @@ import { createGaitSample, type GaitPoseSource, type GaitSample } from '../gaitS
 import { createAnimatedGait } from './animatedGait.js';
 import { AnimPoseSolver } from './animPose.js';
 import { ANIM_PARAMS, type AnimParams } from './params.js';
+import { MoveReactions, ZONE_ARM, ZONE_HEAD, ZONE_LEG_L, ZONE_LEG_R, ZONE_TRUNK, type MoveReactParams } from './moveReact.js';
+import { slerpInto } from '../../../quat.js';
+import { clampJointToLimits } from '../../../pose.js';
+import type { PoseArray } from '../../../../rig/types.js';
+import { partPointToWorld } from '../../../bodyFrame.js';
+import { handContactPoint } from '../../../ik/arm.js';
 
 export type AnimMode = 'off' | 'animated' | 'blending' | 'physical' | 'fallen' | 'clip';
 export type TakeoverReason = 'impulse' | 'contact' | 'wall' | 'ledge' | 'slope' | 'host' | 'fall' | 'weak' | 'handover' | 'wound';
@@ -69,6 +90,8 @@ export type AnimEvent =
       /** Pelvis speed handed over (m/s). */
       pelvisSpeed: number }
   | { type: 'flinch'; part: string; impulse: number; time: number }
+  /** A medium hit while walking: a stagger over the animation (a 'flinch' event comes with it). grade 0..1 in the band. */
+  | { type: 'stagger'; part: string; impulse: number; grade: number; time: number }
   | { type: 'blendStart'; time: number }
   | { type: 'animated'; time: number }
   | { type: 'fallen'; reason: string; time: number }
@@ -107,12 +130,21 @@ export interface AnimatedLocomotionOptions {
   readonly stopStrength?: number;
   /** Params for every bodyBalanceB this object starts (merged under the saved params of a balance it stopped). */
   readonly balanceParams?: Record<string, unknown>;
+  /** Seed of the reactions' variation (default 1): give each character its own. */
+  readonly seed?: number;
+  /** Params of the reactions while moving (moveReact.ts MOVE_REACT_PARAMS). */
+  readonly moveReact?: Partial<MoveReactParams>;
 }
+
+/** Grade of the last hit while animated ('light' | 'medium' | 'heavy'), for a host's readout. */
+export interface AnimHitGrade { grade: '' | 'light' | 'medium' | 'heavy'; part: string; impulse: number; time: number }
 
 const ANIM_LAYER_ID = 'animPose';
 const FALL_LAYERS: readonly string[] = ['bodyFall', 'limp'];
 /** Kinematic bodies of every animated character (contacts with them are treated as static). */
 const kinematicBodies = new Set<number>();
+/** A gait without a flight phase for this long (s) is a walk: the limp's uneven clock applies (see advance). */
+const LIMP_WALK_TIME = 0.5;
 const PS = 7;
 const SPECULATIVE = 0.001;
 
@@ -169,6 +201,33 @@ export class AnimatedLocomotion {
   private disposed = false;
   private clipProv: KinematicClipProvider | null = null;
   private clipAfter: 'animate' | 'physics' = 'animate';
+  // ---- reactions while moving ----
+  /** Stagger / limp / bleed-out layer (moveReact.ts). */
+  readonly react: MoveReactions;
+  /** The last graded hit while animated. */
+  readonly lastHit: AnimHitGrade = { grade: '', part: '', impulse: 0, time: -1 };
+  /** Leg capabilities from the condition (left, right; 1 = sound). */
+  private readonly legCap = Float64Array.of(1, 1);
+  private readonly reactTrunkJ: Int32Array;
+  private readonly reactTrunkW: Float32Array;
+  private readonly reactTwistW: Float32Array;
+  private readonly reactHeadJ: Int32Array;
+  private readonly reactHeadW: Float32Array;
+  /** Flinch variation of the current flinch (gain, time factor), seeded per hit. */
+  private flinchTimeK = 1;
+  // ---- the arm on a wound: armReach's arm pose over the animation ----
+  /** Per arm (left, right): following armReach's joint pose (1), and the follow weight (0..1, eased over armReturn). */
+  readonly armFollow = new Uint8Array(2);
+  private readonly armFollowW = new Float64Array(2);
+  /** Time since the gait last had no foot planted (s). */
+  private sinceFlight = 0;
+  /** armReach layers whose press this object set to 0 while walking, and their press. */
+  private readonly pressSaved = new Map<LayerHandle, number>();
+  /** 'auto' reach layers: layer id → the hand that reached (1 left, 2 right). */
+  private readonly reachHand = new Map<number, number>();
+  private readonly tq = new Float64Array(12);
+  private readonly armP = new Float64Array(3);
+  private readonly armQ = new Float64Array(3);
 
   constructor(world: World, character: Character, options: AnimatedLocomotionOptions = {}) {
     this.world = world;
@@ -192,7 +251,23 @@ export class AnimatedLocomotion {
     this.jT.head = pairs(['thoracic', 0.2], ['neck', 0.5], ['head', 0.5]);
     this.jT.armL = pairs(['shoulder_l', 1], ['clavicle_l', 0.3], ['thoracic', 0.15]);
     this.jT.armR = pairs(['shoulder_r', 1], ['clavicle_r', 0.3], ['thoracic', 0.15]);
-    this.solver.additive = (pose, qh) => this.applyFlinch(pose, qh);
+    this.react = new MoveReactions(options.seed ?? 1, options.moveReact ?? {});
+    const jw = (a: [string, number, number][]): { j: Int32Array; w: Float32Array; t: Float32Array } => {
+      const ok = a.filter(([n]) => j(n) >= 0);
+      return { j: Int32Array.from(ok.map(([n]) => j(n))), w: Float32Array.from(ok.map(([, w]) => w)), t: Float32Array.from(ok.map(([, , t]) => t)) };
+    };
+    // trunk: bend share, twist share (the neck turns a little back: the gaze stays nearer the path)
+    const tr = jw([['lumbar', 0.45, 0.4], ['thoracic', 0.45, 0.6], ['neck', 0.1, -0.25]]);
+    this.reactTrunkJ = tr.j; this.reactTrunkW = tr.w; this.reactTwistW = tr.t;
+    const hd = jw([['neck', 0.5, 0], ['head', 0.5, 0]]);
+    this.reactHeadJ = hd.j; this.reactHeadW = hd.w;
+    this.solver.additive = (pose, qh) => {
+      this.applyFlinch(pose, qh);
+      if (this._mode === 'animated') {
+        this.react.applyAdditive(pose, this.reactTrunkJ, this.reactTrunkW, this.reactTwistW, this.reactHeadJ, this.reactHeadW);
+        this.applyArmFollow(pose);
+      } else { this.armFollowW[0] = 0; this.armFollowW[1] = 0; }
+    };
     // wrap applyImpulse on the instance (restored by dispose)
     this.origImpulse = character.applyImpulse;
     const self = this;
@@ -206,6 +281,8 @@ export class AnimatedLocomotion {
   get modeTime(): number { return this.modeT; }
   /** Animation heading (rad, 0 = +Z). */
   get heading(): number { return this.solver.root[2]!; }
+  /** Speed cap of the last animated step (m/s): strength and limp (the stagger's dip not included). */
+  speedCap = Infinity;
 
   setParams(p: Partial<AnimParams>): void { Object.assign(this.params, p); }
 
@@ -224,6 +301,12 @@ export class AnimatedLocomotion {
     if (c.favourRight !== undefined) this.favour[1] = c.favourRight;
   }
 
+  /** The legs' capabilities (InjuryLocomotionHandle.setLegs; 0..1, 1 = sound): a weak leg limps, one below legGoneCap
+   *  cannot carry the walk. */
+  setLegs(left: number, right: number): void {
+    this.legCap[0] = left; this.legCap[1] = right;
+  }
+
   /** Enter animation from the current (physical, standing) body: a pose blend of `blend` s (default returnBlend). */
   enable(blend = this.params.returnBlend): void {
     if (this._mode === 'animated' || this._mode === 'blending') return;
@@ -239,9 +322,9 @@ export class AnimatedLocomotion {
     if (this._mode === 'animated' || this._mode === 'blending' || this._mode === 'clip') this.switchToPhysics(reason, this.character.rig.pelvis, true);
   }
 
-  /** InjuryLocomotionHandle: a wound the hand will go to. Physics takes the body so the arm can reach; the usual return
-   *  blends back to animation once it stands quietly. */
-  onWound(): void { this.takeOver('wound'); }
+  /** InjuryLocomotionHandle: a wound the hand will go to. Walking ('animated', 'blending'): nothing here, the reaching
+   *  arm becomes dynamic over the animation when the reach starts (updateArms). A clip (get-up): physics takes the body. */
+  onWound(): void { if (this._mode === 'clip') this.takeOver('wound'); }
 
   /** Back to animation from a standing physical body (after a get-up, or any time the host knows it stands). */
   resumeAnimation(blend = this.params.returnBlend): void {
@@ -319,7 +402,10 @@ export class AnimatedLocomotion {
       if (l.status === 'running' && FALL_LAYERS.includes(l.behaviour)) { this.switchToPhysics('fall', c.rig.pelvis, false); this.setFallen('fall'); return; }
     }
     if (this.strength < this.stopStrength) { this.switchToPhysics('weak', c.rig.pelvis, true); return; }
+    // a leg that cannot bear weight: physics (the injury director's leg-gone stagger and descent need the balance)
+    if (m === 'animated' && (this.legCap[0]! < this.params.legGoneCap || this.legCap[1]! < this.params.legGoneCap)) { this.switchToPhysics('wound', this.legCap[0]! < this.legCap[1]! ? c.rig.footL : c.rig.footR, true); return; }
     if (this.checkContacts()) return;
+    this.updateArms();
     this.advance(dt);
   }
 
@@ -341,12 +427,34 @@ export class AnimatedLocomotion {
       turn = Math.max(-p.turnRateMax, Math.min(p.turnRateMax, p.turnGain * err));
       speed = sp * Math.max(0, Math.cos(err));
     }
-    const cap = p.maxSpeed * Math.sqrt(Math.max(0, (this.strength - this.stopStrength) / (1 - this.stopStrength)));
+    // reactions while moving: limp favour from the condition, the stagger / limp / bleed-out channels
+    const rc = this.react, animated = this._mode === 'animated';
+    const fl = Math.max(this.favour[0]!, Math.min(0.6, 1.5 * (1 - this.legCap[0]!))), fr = Math.max(this.favour[1]!, Math.min(0.6, 1.5 * (1 - this.legCap[1]!)));
+    rc.setFavour(animated ? fl : 0, animated ? fr : 0);
+    // the limp walks: it fades in once the gait is a walk (no flight phase for limpWalkTime s: a run slowing down through
+    // the run-to-walk switch is the source's own transition; an uneven clock on top of it, in flight, moved the pelvis by
+    // up to 2.4 m/s in one step, measured) at the speed cap, and out when the walk stops
+    const vNow = Math.hypot(s.rootVelocity[0]!, s.rootVelocity[2]!);
+    this.sinceFlight = this.solver.planted[0] === 0 && this.solver.planted[1] === 0 ? 0 : this.sinceFlight + dt;
+    const walking = speed > 0.3 && vNow < this.speedCap + 0.1 && this.sinceFlight >= LIMP_WALK_TIME;
+    rc.step(dt, s.phase, this.solver.planted[0] === 1, this.solver.planted[1] === 1, animated && walking, animated ? this.strength : 1, this.stopStrength);
+    const cap = Math.min(p.maxSpeed * Math.sqrt(Math.max(0, (this.strength - this.stopStrength) / (1 - this.stopStrength))), rc.limpCap(p.maxSpeed));
     if (speed > cap) speed = cap;
+    this.speedCap = cap;
+    if (animated) speed = rc.dipped(speed);
     if (blending) { speed = 0; turn = 0; }
     this.source.setCommand?.(speed, turn);
-    this.clock += dt;
+    const rate = animated ? rc.clockRate : 1;
+    this.clock += dt * rate;
     this.source.sample(this.clock, s);
+    // the limp's uneven clock carries the root motion with it (planted feet stay planted); the stagger moves the root
+    if (rate !== 1) { s.rootVelocity[0] = s.rootVelocity[0]! * rate; s.rootVelocity[2] = s.rootVelocity[2]! * rate; }
+    const sv = this.solver;
+    if (animated) {
+      const h = sv.root[2]!, ch = Math.cos(h), sh = Math.sin(h), lx = rc.velX, lz = rc.velZ;
+      sv.rootOffset[0] = ch * lx + sh * lz; sv.rootOffset[1] = -sh * lx + ch * lz;
+      sv.extraDrop = rc.pelvisDrop;
+    } else { sv.rootOffset[0] = 0; sv.rootOffset[1] = 0; sv.extraDrop = 0; }
     const pv = this.pelvis;
     const px = pv[0]!, py = pv[1]!, pz = pv[2]!;
     this.solver.step(s, dt);
@@ -390,6 +498,101 @@ export class AnimatedLocomotion {
       rot[0] = t[o + 3]!; rot[1] = t[o + 4]!; rot[2] = t[o + 5]!; rot[3] = t[o + 6]!;
       be.moveKinematic(bodies[i]!, pos, rot, dt);
     }
+  }
+
+  /**
+   * The arms over the animation: an arm an armReach layer drives (its `hand`; 'auto' as armReach picks it, then the hand
+   * that reports 'reached') follows armReach's joint pose (kinematic: the walking body moves the wound faster than a
+   * muscle-driven arm follows it, measured in docs/MOVING-REACTIONS-NOTES.md); one no layer drives eases back to the
+   * animation.
+   */
+  private updateArms(): void {
+    const c = this.character, ls = c.behaviours.layers, evs = c.behaviours.events;
+    for (let i = 0; i < evs.length; i++) {
+      const e = evs[i]!;
+      if (e.type !== 'reached' || e.behaviour !== 'armReach') continue;
+      const h = (e.data as { hand?: string } | undefined)?.hand;
+      const lid = e.layer;
+      // the hand that got there is the one that reaches (armReach's 'auto' may have switched hands)
+      if (lid !== undefined && (h === 'left' || h === 'right')) this.reachHand.set(lid, h === 'left' ? 1 : 2);
+    }
+    let want = 0;
+    for (let i = 0; i < ls.length; i++) {
+      const l = ls[i]!;
+      if (l.behaviour !== 'armReach' || l.status === 'stopped') continue;
+      const pr = (l as unknown as { params?: { hand?: string; press?: number; target?: string; part?: string } }).params;
+      // the arm follows armReach's pose kinematically: no contact stops the hand at the skin, so it aims at the surface
+      // (press 0) instead of press × 3 cm inside it; the press is given back when the body is physical again
+      if (pr && typeof pr.press === 'number' && pr.press !== 0 && l.setParams) {
+        if (!this.pressSaved.has(l)) this.pressSaved.set(l, pr.press);
+        l.setParams({ press: 0 } as never);
+      }
+      const hand = pr?.hand;
+      let m = 3;
+      if (hand === 'left') m = 1;
+      else if (hand === 'right') m = 2;
+      else if (hand === 'auto') {
+        let r = this.reachHand.get(l.id);
+        if (r === undefined || r === 3) { r = r === 3 ? 3 : this.autoHand(l); this.reachHand.set(l.id, r); }
+        m = r;
+      }
+      want |= m;
+      // a target on an arm: armReach presents that arm to the hand (its joints are in armReach's pose too); it follows as
+      // well (left on the animation's swing it moved through the holding hand, 5.7 cm deep at 2 m/s, measured)
+      const tp = pr?.target === 'part' && typeof pr.part === 'string' ? c.rig.partIndex(pr.part) : -1;
+      const treg = tp >= 0 ? c.rig.partRegion[tp] : undefined;
+      if (treg === 'arm_l') want |= 1; else if (treg === 'arm_r') want |= 2;
+    }
+    if (want === 0 && this.reachHand.size > 0) this.reachHand.clear();
+    if (want === 0 && this.pressSaved.size > 0) this.pressSaved.clear();
+    this.armFollow[0] = want & 1 ? 1 : 0; this.armFollow[1] = want & 2 ? 1 : 0;
+  }
+
+  /** Arms following armReach's joint pose (kinematic, see updateArms): the arm's joints of the pose go to the muscles'
+   *  last control pose (c.control: armReach's output for that arm) with a weight that ramps over armReturn. */
+  private applyArmFollow(pose: PoseArray): void {
+    const fw = this.armFollowW, rate = FIXED_DT / Math.max(1e-6, this.params.armReturn);
+    for (let k = 0; k < 2; k++) fw[k] = Math.max(0, Math.min(1, fw[k]! + (this.armFollow[k] ? rate : -rate)));
+    if (fw[0] === 0 && fw[1] === 0) return;
+    const cp = this.character.control.pose, jr = this.character.rig.jointRegion, J = this.character.rig.jointCount;
+    for (let j = 0; j < J; j++) {
+      const r = jr[j];
+      const k = r === 'arm_l' ? 0 : r === 'arm_r' ? 1 : -1;
+      if (k < 0 || fw[k] === 0) continue;
+      const x = fw[k]!, u = x * x * (3 - 2 * x);
+      slerpInto(pose, 4 * j, pose, 4 * j, cp, 4 * j, u);
+      // within the joint's limits (the muscles' targets may lie beyond them: a muscle-driven arm stops at the limit)
+      clampJointToLimits(this.character.rig, pose, j);
+    }
+  }
+
+  /** The hand armReach's 'auto' sends to a body point (1 left, 2 right; its rule, armReach.ts chooseHands): a target on
+   *  an arm → the other hand; below the knee → the opposite hand; else the hand on the target's side of the midline, near
+   *  it the nearer hand. */
+  private autoHand(l: LayerHandle): number {
+    const pr = (l as unknown as { params?: { target?: string; part?: string; x?: number; y?: number; z?: number; site?: string } }).params;
+    const rig = this.character.rig;
+    if (!pr || pr.target !== 'part' || typeof pr.part !== 'string') return 3;
+    const part = rig.partIndex(pr.part);
+    if (part < 0) return 3;
+    const reg = rig.partRegion[part];
+    if (reg === 'arm_l') return 2;
+    if (reg === 'arm_r') return 1;
+    const nm = rig.partNames[part] ?? '';
+    if (nm.startsWith('shin') || nm.startsWith('foot')) return reg === 'leg_l' ? 2 : 1;
+    const st = this.states, q = this.tq;
+    this.world.backend.readStates(this.character.bodies, st);
+    q[0] = pr.x ?? 0; q[1] = pr.y ?? 0; q[2] = pr.z ?? 0;
+    partPointToWorld(rig, st, part, q, this.armP);
+    const h = this.solver.root[2]!, ch = Math.cos(h), sh = Math.sin(h), pv = STATE_STRIDE * rig.pelvis;
+    const lat = ch * (this.armP[0]! - st[pv]!) - sh * (this.armP[2]! - st[pv + 2]!);
+    if (lat > 0.04) return 1;
+    if (lat < -0.04) return 2;
+    handContactPoint(rig, 'left', st, 0, this.armQ);
+    const dl = (this.armQ[0]! - this.armP[0]!) ** 2 + (this.armQ[1]! - this.armP[1]!) ** 2 + (this.armQ[2]! - this.armP[2]!) ** 2;
+    handContactPoint(rig, 'right', st, 0, this.armQ);
+    const dr = (this.armQ[0]! - this.armP[0]!) ** 2 + (this.armQ[1]! - this.armP[1]!) ** 2 + (this.armQ[2]! - this.armP[2]!) ** 2;
+    return dl <= dr ? 1 : 2;
   }
 
   /** Read the states, then every part kinematic with kinematic contacts (shared by the blend and the clip). */
@@ -443,6 +646,10 @@ export class AnimatedLocomotion {
 
   private setDynamic(): void {
     const c = this.character, be = this.world.backend;
+    this.armFollow[0] = 0; this.armFollow[1] = 0;
+    this.react.reset();
+    for (const [l, press] of this.pressSaved) if (l.status !== 'stopped') l.setParams?.({ press } as never);
+    this.pressSaved.clear();
     for (let i = 0; i < c.bodies.length; i++) {
       const b = c.bodies[i]!;
       be.setKinematicContacts?.(b, false);
@@ -550,6 +757,8 @@ export class AnimatedLocomotion {
       return;
     }
     if (!this.autoReturn || this.strength < this.stopStrength + 0.1) { this.quietT = 0; return; }
+    // a leg that cannot carry the walk stays on physics (the injury director's leg-gone handling)
+    if (this.legCap[0]! < p.legGoneCap || this.legCap[1]! < p.legGoneCap) { this.quietT = 0; return; }
     // a hand on a wound keeps the standing body physical (a kinematic arm cannot hold); a walk command returns as usual
     if (this.holding && (this.cmdDirect ? this.direct[0]! : hypot2(this.cmd[0]!, this.cmd[1]!)) < 0.05) { this.quietT = 0; return; }
     const s = c.sensors;
@@ -630,6 +839,7 @@ export class AnimatedLocomotion {
     const rig = this.character.rig;
     const i = typeof part === 'number' ? part : rig.partIndex(part);
     const mag = Math.hypot(impulse[0], impulse[1], impulse[2]);
+    if (m === 'animated') { this.gradedHit(part, i, impulse, mag, point); return; }
     if (mag >= this.threshold(i)) {
       this.switchToPhysics('impulse', i, true);
       this.origImpulse.call(this.character, part, impulse, point);
@@ -638,7 +848,48 @@ export class AnimatedLocomotion {
     if (mag > 0) this.flinch(i, impulse, mag);
   }
 
-  /** Take-over impulse (N·s) of part i. */
+  /** Region index of part i for the grades: 0 trunk, 1 head / neck, 2 arm, 3 leg. */
+  private regionIndex(i: number): number {
+    const r = this.character.rig.partRegion[i];
+    return r === 'head' || r === 'neck' ? 1 : r === 'arm_l' || r === 'arm_r' ? 2 : r === 'leg_l' || r === 'leg_r' ? 3 : 0;
+  }
+
+  /** Grade boundaries (N·s) of part i while walking: light / medium, and medium / heavy (take-over; partImpulse wins). */
+  gradeLightOf(i: number): number { return this.params.gradeLight[this.regionIndex(i)]!; }
+  gradeHeavyOf(i: number): number {
+    const own = this.params.partImpulse[this.character.rig.partNames[i] ?? ''];
+    return own !== undefined ? own : this.params.gradeHeavy[this.regionIndex(i)]!;
+  }
+
+  /** A hit while walking ('animated'): heavy → take-over; medium → stagger + flinch; light → flinch. */
+  private gradedHit(part: number | string, i: number, impulse: Vec3, mag: number, point?: Vec3): void {
+    const rig = this.character.rig, heavy = this.gradeHeavyOf(i), light = Math.min(heavy, this.gradeLightOf(i)), lh = this.lastHit;
+    const name = rig.partNames[i] ?? String(i);
+    if (mag >= heavy) {
+      lh.grade = 'heavy'; lh.part = name; lh.impulse = mag; lh.time = this.world.time;
+      this.switchToPhysics('impulse', i, true);
+      this.origImpulse.call(this.character, part, impulse, point);
+      return;
+    }
+    if (!(mag > 0)) return;
+    this.flinch(i, impulse, mag);
+    lh.part = name; lh.impulse = mag; lh.time = this.world.time;
+    if (mag < light) { lh.grade = 'light'; return; }
+    lh.grade = 'medium';
+    // the hit in the heading frame (x left, z forward), its point relative to the trunk axis (above the pelvis)
+    const h = this.solver.root[2]!, ch = Math.cos(h), sh = Math.sin(h);
+    const lx = ch * impulse[0] - sh * impulse[2], lz = sh * impulse[0] + ch * impulse[2];
+    const t = this.solver.targets, o = PS * i, pp = this.solver.pelvisPos;
+    const px = (point ? point[0] : t[o]!) - pp[0]!, pz = (point ? point[2] : t[o + 2]!) - pp[2]!;
+    const rx = ch * px - sh * pz, rz = sh * px + ch * pz;
+    const r = rig.partRegion[i];
+    const zone = r === 'head' || r === 'neck' ? ZONE_HEAD : r === 'arm_l' || r === 'arm_r' ? ZONE_ARM : r === 'leg_l' ? ZONE_LEG_L : r === 'leg_r' ? ZONE_LEG_R : ZONE_TRUNK;
+    const grade = heavy > light ? (mag - light) / (heavy - light) : 1;
+    this.react.stagger(lx, lz, rx, rz, rig.totalMass, grade, zone);
+    this.emit({ type: 'stagger', part: name, impulse: mag, grade, time: this.world.time });
+  }
+
+  /** Take-over impulse (N·s) of part i outside walking (blending, clips). */
   threshold(i: number): number {
     const p = this.params, rig = this.character.rig;
     const name = rig.partNames[i] ?? '';
@@ -656,7 +907,9 @@ export class AnimatedLocomotion {
     const lx = ch * impulse[0] - sh * impulse[2], lz = sh * impulse[0] + ch * impulse[2];
     const hl = Math.hypot(lx, lz);
     if (hl < 1e-9) return;
-    const th = Math.min(p.flinchMax, p.flinchGain * mag);
+    // walking: seeded spread of the size and timing (two identical hits do not look identical)
+    const walk = this._mode === 'animated', rv = walk ? 1 + this.react.params.variation * (2 * this.react.rand() - 1) : 1;
+    const th = Math.min(p.flinchMax, p.flinchGain * mag) * rv;
     // bend toward the push: rotate +Y toward d about (y × d) = (dz, 0, −dx)
     const ax = lz / hl, az = -lx / hl;
     // replace a weaker running flinch
@@ -664,6 +917,7 @@ export class AnimatedLocomotion {
     if (th < cur) return;
     this.flinchV[0] = ax * th; this.flinchV[1] = 0; this.flinchV[2] = az * th;
     this.flinchT0 = this.clock;
+    this.flinchTimeK = walk ? 1 + this.react.params.variation * (2 * this.react.rand() - 1) : 1;
     const r = rig.partRegion[i];
     const prof = r === 'head' || r === 'neck' ? this.jT.head : r === 'arm_l' ? this.jT.armL : r === 'arm_r' ? this.jT.armR : this.jT.trunk;
     this.flinchW.fill(0);
@@ -673,7 +927,7 @@ export class AnimatedLocomotion {
   }
 
   private envelope(): number {
-    const t = (this.clock - this.flinchT0) / this.params.flinchTime;
+    const t = (this.clock - this.flinchT0) / (this.params.flinchTime * this.flinchTimeK);
     if (t < 0) return 0;
     if (t > 8) { this.flinchT0 = -1; return 0; }
     return t * Math.exp(1 - t);

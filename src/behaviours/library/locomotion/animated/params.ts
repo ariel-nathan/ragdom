@@ -63,6 +63,20 @@ export interface AnimParams {
   turnGain: number;
   /** Speed cap (m/s) at full strength. */
   maxSpeed: number;
+  // ---- reactions while moving ('animated' mode only; blending and clips keep takeoverImpulse) ----
+  /** Grade boundaries of a hit while walking / running, per region [trunk, head and neck, arm, leg] (N·s; partImpulse
+   *  still overrides the take-over). Below gradeLight: light (additive flinch, the legs stay on the animation). From
+   *  gradeLight to gradeHeavy: medium (a stagger layered on the animation, see moveReact.ts). At or above gradeHeavy:
+   *  heavy (take-over). Measured (scripts/movehit-calibrate.ts, docs/MOVING-REACTIONS-NOTES.md): the physical body
+   *  standing on bodyBalanceB takes a recovery step from gradeLight and two or more from gradeHeavy (smallest over the
+   *  region's parts, four hit directions and seeds 1-3). */
+  gradeLight: readonly number[];
+  gradeHeavy: readonly number[];
+  /** A leg whose capability (InjuryDirector setLegs) is below this cannot carry the walk: the body
+   *  is handed to physics (the director's leg-gone stagger and descent then run). */
+  legGoneCap: number;
+  /** Seconds over which an arm eases onto armReach's joint pose (a hand going to a wound while walking) and back. */
+  armReturn: number;
 }
 
 export const ANIM_PARAMS: Readonly<AnimParams> = Object.freeze({
@@ -95,4 +109,8 @@ export const ANIM_PARAMS: Readonly<AnimParams> = Object.freeze({
   turnRateMax: 2.5,
   turnGain: 3,
   maxSpeed: 3.5,
+  gradeLight: Object.freeze([15.0, 13.1, 14.1, 16.9]),
+  gradeHeavy: Object.freeze([17.3, 16.6, 18.9, 22.3]),
+  legGoneCap: 0.15,
+  armReturn: 0.3,
 });
