@@ -78,8 +78,8 @@ export function createMuscleSystem(
       backend.setFriction(bodies[p]!, fricBase[p]! * v * v);
     }
   }
-  // spine4 variant: leader/follower joint pairs (split targets, copied tone) and drive damping multipliers; null on today's rig
-  // (empty pairs and multipliers of exactly 1 on today's rig: x * 1 is exact, so its drives are unchanged bit for bit)
+  // split spine: leader/follower joint pairs (split targets, copied tone) and drive damping multipliers; null on a rig without the split
+  // (empty pairs and multipliers of exactly 1 on a rig without the split: x * 1 is exact, so its drives are unchanged bit for bit)
   const split = spineSplitOf(rig.def);
   const pairL = Int32Array.from(split ? split.pairs.map((p) => rig.jointIndex(p.leader)) : []);
   const pairF = Int32Array.from(split ? split.pairs.map((p) => rig.jointIndex(p.follower)) : []);
@@ -91,8 +91,8 @@ export function createMuscleSystem(
     jParent[j] = rig.partParent[rig.jointChild[j]!]!;
   }
 
-  // spine4 variant, pair model: each follower is slaved to its leader's MEASURED angle (slaveFollowers), so a pair bends
-  // as two equal halves of today's joint under any load. Per pair: the leader's parent / child part and the rest-frame
+  // split spine, pair model: each follower is slaved to its leader's MEASURED angle (slaveFollowers), so a pair bends
+  // as two equal halves of the base's joint under any load. Per pair: the leader's parent / child part and the rest-frame
   // quaternions pre / post that map the leader's measured relative rotation onto the follower's joint target.
   const npair = pairL.length;
   const pairPP = new Int32Array(npair), pairPC = new Int32Array(npair);
@@ -100,6 +100,18 @@ export function createMuscleSystem(
   const qa = new Float64Array(4), qb = new Float64Array(4);
   const pairLast = new Float64Array(npair * 4); // last follower target sent (held while the leader's angle moves less than 1e-3 rad)
   const pairTop = new Int32Array(npair); // the follower's child (top body of the pair)
+  // Passive damping of a limp pair's differential mode (N·m·s/rad). Motor off, the two halves of a pair are two free joints,
+  // so the pair can bend one way at one half and the other way at the other: a mode the base's single joint does not have.
+  // Spine joints get no passive damping (it would slow the fold of a collapsing body), and this mode then rocked a limp body
+  // lying on the ground for well over 10 s (2-3 cm/s at the clavicles; the base's body sleeps in about 12 s). The damping
+  // acts on |ω_follower − ω_leader| only, so a pair folding as one joint (equal halves) is not slowed. Coefficient: the
+  // leader's chain, as passiveDampingCoefficients (2·ζ·sqrt(m g d I) of everything above the pair's lower joint), at HALF
+  // the limbs' ratio: measured, 0.3-0.7× the ratio all let the limp body of endRange.real sleep (about 5 s) and the arms of
+  // limpSwing.real hang within their times; at 1× the knocked-out body of falls.real (koRelease, seed 3) still slid at 6 s.
+  // Known side effect: the limp body of world.test's sleep-onset case now comes to rest propped on the pelvis, a forearm and a
+  // thigh, where the foot load estimate (world/footLoad.ts) reads 4-6 % over M·g once asleep (scripts/dev/sleep-statics.ts).
+  const PAIR_DAMPING_SHARE = 0.5;
+  const pairDamp = Float64Array.from(pairL, (l) => chainDampingCoefficient(rig, l, PAIR_DAMPING_SHARE * dampRatio));
   for (let i = 0; i < npair; i++) pairTop[i] = rig.jointChild[pairF[i]!]!;
   const pairShift = new Float64Array(npair * 3); // last leader target shift sent (rotation vector, held while it moves less than 1e-3 rad)
   const rvA = new Float64Array(6), rvB = new Float64Array(6);
@@ -116,13 +128,13 @@ export function createMuscleSystem(
    * Pair model of the split spine (rig/variants.ts): with its own spring the follower deflects by M_u / k_f while the leader
    * deflects by M_l / k_l; the moment at the upper joint M_u is smaller than at the lower one M_l under any load that is not a
    * pure torque on the top body (a push, a landing, gravity), so the leader reached its HALF limit and its torque cap first
-   * and the pair bent less than today's joint (e.g. at a landing −10° / −2° where today's lumbar bends −16°). Here the
+   * and the pair bent less than the base's joint (e.g. at a landing −10° / −2° where the base's lumbar bends −16°). Here the
    * follower tracks the leader's measured angle (stiffly, FOLLOW_STIFFNESS × the leader's drive stiffness, so it follows the
-   * tone), so θ_follower = θ_leader under load: the pair's total bend is 2 θ_leader, and the leader (2× today's stiffness on
-   * half the target, today's peak torque) then gives exactly today's joint law on the pair's total angle: bend = M_l / k,
-   * yield at today's peak torque, both halves reaching their half limits together (today's full range). The follower's cap
-   * is its own peak torque (today's, not scaled: it only holds the share). While the leader's motor is off (limp) the
-   * follower is off too (a limp pair, as before; the sleep policy still sees every motor off). Allocation-free.
+   * tone), so θ_follower = θ_leader under load: the pair's total bend is 2 θ_leader, and the leader (2× the base's stiffness on
+   * half the target, the base's peak torque) then gives exactly the base's joint law on the pair's total angle: bend = M_l / k,
+   * yield at the base's peak torque, both halves reaching their half limits together (the base's full range). The follower's cap
+   * is its own peak torque (the base's, not scaled: it only holds the share). While the leader's motor is off (limp) the
+   * follower is off too (a limp pair; the sleep policy still sees every motor off; its differential mode is damped, pairDamp). Allocation-free.
    */
   function slaveFollowers(states: Float32Array): void {
     for (let i = 0; i < npair; i++) {
@@ -164,10 +176,10 @@ export function createMuscleSystem(
   /**
    * Leader compensation of the pair model. The follower tracks the leader's measured angle one step late and through its
    * own (stiff, heavily damped) drive, so in a fast load (a push, the landing of a crossover step) it lags the leader by
-   * a few degrees for a few steps. Meanwhile the leader, sized for an equal split (2× today's stiffness on half the target,
-   * 2× today's damping coefficient on half the speed), gives 2 k θ_l + 2 c ω_l instead of today's k (θ_l + θ_f) + c (ω_l + ω_f):
-   * the lagging pair is stiffer and twice as damped as today's joint, it bends less into a landing and returns slower
-   * (push-090-75: lumbar −9° at the landing where today's joint bends −12.6°, the pelvis pitched back −7.5° vs −4.5°).
+   * a few degrees for a few steps. Meanwhile the leader, sized for an equal split (2× the base's stiffness on half the target,
+   * 2× the base's damping coefficient on half the speed), gives 2 k θ_l + 2 c ω_l instead of the base's k (θ_l + θ_f) + c (ω_l + ω_f):
+   * the lagging pair is stiffer and twice as damped as the base's joint, it bends less into a landing and returns slower
+   * (push-090-75: lumbar −9° at the landing where the base's joint bends −12.6°, the pelvis pitched back −7.5° vs −4.5°).
    * The leader's target is shifted by r = ½ (θ_l − θ_f) + c_l / (2 k_l) · (ω_l − ω_f) (measured rotation vectors / relative
    * angular velocities, leader in the pelvis-side body's frame, follower in the middle body's frame), so at the start of
    * each step the leader's drive gives k_l (θ_cmd / 2 + r − θ_l) − c_l ω_l = k (θ_cmd − θ_l − θ_f) − c (ω_l + ω_f): today's
@@ -226,6 +238,20 @@ export function createMuscleSystem(
       if (f === fricSent[j]) continue;
       fricSent[j] = f;
       backend.setJointFriction(joints[j]!, f);
+    }
+    // a limp split-spine pair: the halves' DIFFERENCE is damped (both joints get c_pair·|ω_f − ω_l| on top of f0), see pairDamp
+    for (let i = 0; i < npair; i++) {
+      const l = pairL[i]!, fo = pairF[i]!;
+      if (drives[l * 3]! !== 0 || drives[fo * 3]! !== 0) continue;
+      const la = rig.jointChild[l]! * STATE_STRIDE + 10, lb = jParent[l]! * STATE_STRIDE + 10;
+      const fa = rig.jointChild[fo]! * STATE_STRIDE + 10, fb = jParent[fo]! * STATE_STRIDE + 10;
+      const dx = states[fa]! - states[fb]! - (states[la]! - states[lb]!), dy = states[fa + 1]! - states[fb + 1]! - (states[la + 1]! - states[lb + 1]!);
+      const dz = states[fa + 2]! - states[fb + 2]! - (states[la + 2]! - states[lb + 2]!);
+      const add = pairDamp[i]! * Math.sqrt(dx * dx + dy * dy + dz * dz);
+      let f = fric0[l]! + add;
+      if (f !== fricSent[l]) { fricSent[l] = f; backend.setJointFriction(joints[l]!, f); }
+      f = fric0[fo]! + add;
+      if (f !== fricSent[fo]) { fricSent[fo] = f; backend.setJointFriction(joints[fo]!, f); }
     }
   }
 
@@ -352,7 +378,7 @@ export function createMuscleSystem(
 }
 
 /**
- * spine4 variant: behaviours drive today's two trunk joints (the leaders) and never name the followers. The stack's
+ * split spine: behaviours drive the two-segment trunk joints (the leaders) and never name the followers. The stack's
  * base writes every joint (rest pose, weight 1, tone 1), so the followers always arrive "written" with the base's
  * identity. The total bend asked of the old joint is D_l * D_f (D_f is identity unless something wrote it); each of
  * the two joints gets half of it, sqrt(D_l * D_f) (exact for these rest-aligned bodies), and the follower takes the
@@ -391,7 +417,7 @@ function splitSpine(frame: ControlFrame, pairL: Int32Array, pairF: Int32Array): 
 }
 
 /** Split-spine follower drive: stiffness = FOLLOW_STIFFNESS × the leader's drive stiffness (16: the pair's static bend
- *  matches today's joint within 0.5 % on the bench, scripts/dev/s4-bench.ts); damping ratio FOLLOW_DAMPING about the
+ *  matches the base's joint within 0.5 % on a pinned-pelvis bench); damping ratio FOLLOW_DAMPING about the
  *  follower's chain inertia. */
 const FOLLOW_STIFFNESS = 16;
 const FOLLOW_DAMPING = 2;
@@ -437,23 +463,25 @@ function qmulInto(a: ArrayLike<number>, ai: number, bx: number, by: number, bz: 
  * trunk, which never hangs from them, and damping them slows the fold of a collapsing body.
  */
 export function passiveDampingCoefficients(rig: RigInfo, ratio: number): Float64Array {
-  const J = rig.jointCount, parts = rig.def.parts;
+  const J = rig.jointCount;
   const out = new Float64Array(J);
-  const inChain = new Uint8Array(rig.partCount);
-  for (let j = 0; j < J; j++) {
-    if (rig.jointRegion[j] === 'spine') continue;
-    const c = rig.jointChild[j]!;
-    const a = parts[c]!.joint!.anchor;
-    inChain.fill(0);
-    let m = 0, x = 0, y = 0, z = 0;
-    for (let i = c; i < rig.partCount; i++) {
-      if (i !== c && (rig.partParent[i]! < 0 || !inChain[rig.partParent[i]!])) continue;
-      inChain[i] = 1;
-      const pm = rig.partMass[i]!, p = parts[i]!.position;
-      m += pm; x += pm * p[0]; y += pm * p[1]; z += pm * p[2];
-    }
-    const d = m > 0 ? hypot3(x / m - a[0], y / m - a[1], z / m - a[2]) : 0;
-    out[j] = 2 * ratio * Math.sqrt(m * GRAVITY * d * rig.jointChainInertia[j]!);
-  }
+  for (let j = 0; j < J; j++) if (rig.jointRegion[j] !== 'spine') out[j] = chainDampingCoefficient(rig, j, ratio);
   return out;
+}
+
+/** 2·ζ·sqrt(K_j·I_j) of joint j (see passiveDampingCoefficients), whatever its region. */
+export function chainDampingCoefficient(rig: RigInfo, j: number, ratio: number): number {
+  const parts = rig.def.parts;
+  const inChain = new Uint8Array(rig.partCount);
+  const c = rig.jointChild[j]!;
+  const a = parts[c]!.joint!.anchor;
+  let m = 0, x = 0, y = 0, z = 0;
+  for (let i = c; i < rig.partCount; i++) {
+    if (i !== c && (rig.partParent[i]! < 0 || !inChain[rig.partParent[i]!])) continue;
+    inChain[i] = 1;
+    const pm = rig.partMass[i]!, p = parts[i]!.position;
+    m += pm; x += pm * p[0]; y += pm * p[1]; z += pm * p[2];
+  }
+  const d = m > 0 ? hypot3(x / m - a[0], y / m - a[1], z / m - a[2]) : 0;
+  return 2 * ratio * Math.sqrt(m * GRAVITY * d * rig.jointChainInertia[j]!);
 }
