@@ -6,6 +6,12 @@
       "runtimeExecutable": "npm",
       "runtimeArgs": ["run", "dev"],
       "port": 5173
+    },
+    {
+      "name": "site",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": ["vite", "preview", "--config", "site/vite.config.ts", "--port", "4174", "--strictPort"],
+      "port": 4174
     }
   ]
 }
