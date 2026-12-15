@@ -14,6 +14,7 @@
  * with the TypeScript sources run through tsx; type-check a consumer file under moduleResolution bundler and node16
  * with skipLibCheck off.
  */
+import { copyFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -98,7 +99,11 @@ console.log(`installed ${pkg.name}@${existsSync(installed) ? JSON.parse(readFile
 // 4. smoke test: the tarball, then the sources, same hash
 section('smoke test (Node, ESM import)');
 const smoke = join(root, 'scripts', 'release', 'smoke.mjs');
-const fromPkg = run(process.execPath, [smoke, pkg.name, `${pkg.name}/three`], consumer);
+// run a copy inside the consumer: from its place in this repository the script would resolve the package name to this
+// checkout (a package can import itself by name), not to the installed tarball
+const smokeIn = join(consumer, 'smoke.mjs');
+copyFileSync(smoke, smokeIn);
+const fromPkg = run(process.execPath, [smokeIn, pkg.name, `${pkg.name}/three`], consumer);
 console.log(fromPkg.stdout.trim());
 if (fromPkg.status !== 0) problems.push('smoke test failed on the installed tarball');
 const tsx = join(root, 'node_modules', 'tsx', 'dist', 'cli.mjs');
@@ -112,7 +117,7 @@ if (existsSync(tsx)) {
 {
   const bun = process.platform === 'win32' ? 'bun.exe' : 'bun';
   if (spawnSync(bun, ['--version'], { encoding: 'utf8' }).status === 0) {
-    const fromBun = run(bun, [smoke, pkg.name, `${pkg.name}/three`], consumer);
+    const fromBun = run(bun, [smokeIn, pkg.name, `${pkg.name}/three`], consumer);
     console.log('bun: ' + fromBun.stdout.trim());
     const pick = (o) => { try { const j = JSON.parse(o.trim()); return [j.hash, j.threeHash, j.steps, j.parts].join(); } catch { return o; } };
     if (fromBun.status !== 0 || pick(fromBun.stdout) !== pick(fromPkg.stdout)) problems.push('smoke test under Bun failed or gave another hash than Node');
