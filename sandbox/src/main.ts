@@ -201,7 +201,7 @@ async function main(): Promise<void> {
   // Hands (src/hands): off unless chosen; a reset must let go first (it moves the bodies) and rebuild after
   const hands = new HandsPlay(() => session, view.scene, document.getElementById('chk-getup')?.closest('.row')?.parentElement ?? null);
   const sessionReset = session.reset.bind(session);
-  session.reset = () => { hands.release(); sessionReset(); hands.rebuild(); };
+  session.reset = (lift) => { hands.release(); sessionReset(lift); hands.rebuild(); }; // pass the drop's lift through
   const restored = ui.overlayChoice;
   Object.assign(overlays.flags, restored.flags);
   markers.visible = restored.steps;

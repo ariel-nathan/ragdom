@@ -153,6 +153,7 @@ export class LiveSession {
   private walkCmd: number[] = [];
   private fallenFor: number[] = [];
   private walkT0 = 0;
+  private dropped: boolean[] = [];
   /** Per character: the running fall layer (protective falls only). */
   private falls: (FallTrack | undefined)[] = [];
   private recorder: Recorder | undefined;
@@ -655,8 +656,9 @@ export class LiveSession {
     this.reset({ ci, h });
     const c = this.characters[ci];
     if (!c || this.fallsChoice === 'old') return;
-    // standing back up hands to bodyBalanceB: only without walking (the walker owns the balance there) and with balance B
-    const airRecover = !this.walkingOn && this.opts.balance && this.opts.balanceImpl === 'B';
+    // standing back up hands to bodyBalanceB (with walking on, the walker is still off: it starts once the body stands)
+    const airRecover = this.opts.balance && this.opts.balanceImpl === 'B';
+    this.dropped[ci] = true; // the walker waits for the landing (afterStep)
     this.falls[ci] = { handle: startFall(c, { airRecover }), phase: 'falling' };
     this.mark('drop', { character: ci, h });
   }
@@ -680,6 +682,7 @@ export class LiveSession {
     this.foot.length = 0;
     this.track = [];
     this.falls = []; // c.reset() cleared every layer, the fall included
+    this.dropped = [];
   }
 
   // ---- pushes --------------------------------------------------------------------------------------------------------------
@@ -713,7 +716,13 @@ export class LiveSession {
       if (!w) continue;
       const c = this.characters[i]!;
       // enable after half a second of standing; after a fall, back to animation once a balance has stood quietly for 1.5 s
-      if (w.mode === 'off' && this.world.time - this.walkT0 > 0.5) w.enable();
+      if (w.mode !== 'off') this.dropped[i] = false; // a get-up took the body
+      else if (this.dropped[i]) {
+        // dropped from a height: the animation must not take the body in the air; wait until it has stood for half a second
+        const standing = c.behaviours.layers.some((l) => l.status === 'running' && l.behaviour === bodyBalanceB.id) && !c.sensors.airborne && c.sensors.footL.contact && c.sensors.footR.contact;
+        this.fallenFor[i] = standing ? (this.fallenFor[i] ?? 0) + FIXED_DT : 0;
+        if ((this.fallenFor[i] ?? 0) > 0.5) { this.dropped[i] = false; this.fallenFor[i] = 0; w.enable(); }
+      } else if (this.world.time - this.walkT0 > 0.5) w.enable();
       if (w.mode === 'fallen') {
         const standing = c.behaviours.layers.some((l) => l.status === 'running' && l.behaviour === bodyBalanceB.id) && !c.sensors.airborne && c.sensors.footL.contact && c.sensors.footR.contact;
         this.fallenFor[i] = standing ? (this.fallenFor[i] ?? 0) + FIXED_DT : 0;
