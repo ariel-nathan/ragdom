@@ -653,8 +653,11 @@ export const armReach = defineBehaviour({
     const PRESENT_LOW = Float64Array.of(15 * DEG, 0, 80 * DEG, 95 * DEG);
     // for the shoulder, upper arm and elbow the arm comes higher, across and the elbow forward,
     // opening those faces to the other hand (solved offline: all three then reachable with the
-    // palm square on, inside the limits)
-    const PRESENT_HIGH = Float64Array.of(60 * DEG, -20 * DEG, 40 * DEG, 100 * DEG);
+    // palm square on, inside the limits). Re-solved for the shoulder joints 0.38 m apart (scripts/dev/present-solve.ts:
+    // FK clearance to the trunk; the candidates then run on the real-physics reach table of the arm sites, both bodies): 60/-20/40/100, solved on 0.46 m
+    // shoulders with the upper arm resting on the chest (0.2 mm in), drove it 21 mm into the chest here and the other
+    // hand missed the elbow (arm sites 44/50); 75/-8/50/100 lies on the chest as before (2 mm off) and reaches 50/50.
+    const PRESENT_HIGH = Float64Array.of(75 * DEG, -8 * DEG, 50 * DEG, 100 * DEG);
     // for the upper arm the arm comes out to the side and a little forward with the elbow half bent:
     // the front-outer face opens to the other hand and the forearm points forward, out of the way
     // (held across the chest, as for the shoulder, the forearm and hand caught the reaching hand
@@ -662,11 +665,13 @@ export const armReach = defineBehaviour({
     // a point on the upper arm: the arm comes forward and in across the front, half bent and turned in a little, so
     // the front of the upper arm faces the other hand and the forearm stays below it. (Out to the side, 30/30/0/60,
     // the hand got there in 2.5 s or not at all; with the elbow bent past 90 the forearm lay in front of a wound on
-    // the lower front of the upper arm: 0/40 holds.)
-    const PRESENT_UPPER = Float64Array.of(30 * DEG, -20 * DEG, 30 * DEG, 60 * DEG);
+    // the lower front of the upper arm: 0/40 holds.) Adduction -15 (was -20 on 0.46 m shoulders, where it pressed the upper arm
+    // 33 mm into the chest box; -20 here is 45 mm in and the self-arm hold on upperarm_l never reached): -15 is 32 mm, as before.
+    const PRESENT_UPPER = Float64Array.of(30 * DEG, -15 * DEG, 30 * DEG, 60 * DEG);
     // named arm sites keep the presentations their points were solved offline for (palm square on within 2 cm):
     // forward and turned in less, and for the upper-arm site out to the side and half bent
-    const PRESENT_SITE_LOW = Float64Array.of(30 * DEG, 0, 50 * DEG, 90 * DEG);
+    // (site-low abduction 5, was 0 on 0.46 m shoulders: the arm sites' mean reach time 2.38 -> 2.09 s here, none lost)
+    const PRESENT_SITE_LOW = Float64Array.of(30 * DEG, 5 * DEG, 50 * DEG, 90 * DEG);
     const PRESENT_SITE_UPPER = Float64Array.of(30 * DEG, 30 * DEG, 0, 60 * DEG);
     let PRESENT = PRESENT_LOW;
     // forearm rest frame: height of the elbow above the forearm's centre (m)

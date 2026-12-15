@@ -208,12 +208,13 @@ const PRONE_ARMS = both([
 ]);
 /** On the left side (the left limbs underneath). Lower leg: a little bent, bent, straight. Upper leg: drawn up forward onto
  *  the floor, forward and bent, on top of the lower leg, behind it. Lower arm: forward, under the head, bent along the floor in
- *  front. Upper arm: in front on the floor, along the side, across the chest to the floor. */
+ *  front. Upper arm: in front on the floor, along the side, across the chest to the floor (adduction -5: -15, authored on
+ *  0.46 m shoulders where it cleared the chest by 16 mm, put the upper arm 8 mm into it with the joints 0.38 m apart; -5 is 5 mm off). */
 const SIDE_L: RestVariants = {
   legL: [{ hip_l: [15, 0, 0], knee_l: [25] }, { hip_l: [40, 0, 0], knee_l: [70] }, { hip_l: [0, 0, 0], knee_l: [10] }],
   legR: [{ hip_r: [70, -10, 10], knee_r: [80] }, { hip_r: [45, -8, 5], knee_r: [60] }, { hip_r: [25, -5, 0], knee_r: [35] }, { hip_r: [-10, -5, 0], knee_r: [30] }],
   armL: [{ shoulder_l: [80, 10, 0], elbow_l: [40] }, { shoulder_l: [110, 20, -20], elbow_l: [100] }, { shoulder_l: [60, 0, 20], elbow_l: [90] }],
-  armR: [{ shoulder_r: [50, -5, 10], elbow_r: [60] }, { shoulder_r: [5, 5, 0], elbow_r: [15] }, { shoulder_r: [80, -15, 20], elbow_r: [30] }],
+  armR: [{ shoulder_r: [50, -5, 10], elbow_r: [60] }, { shoulder_r: [5, 5, 0], elbow_r: [15] }, { shoulder_r: [80, -5, 20], elbow_r: [30] }],
   spine: [{ lumbar: [10], thoracic: [5] }, { lumbar: [20], thoracic: [15] }, { lumbar: [0], thoracic: [0, 0, -8] }],
   neck: [{ neck: [10, 10] }, { neck: [0, 0, 15] }, { neck: [20, 5, -10] }],
 };
