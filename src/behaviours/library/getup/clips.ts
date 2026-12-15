@@ -14,15 +14,19 @@
  *   sideL      lying on the left side → roll toward the front, hands down → push up → hands and knees → (prone tail)
  * Shared tail keys are the same objects, so the clips meet exactly. Times in seconds.
  */
-import type { ClipSpec, KeySpec, PoseSpec } from './author.js';
+import type { ClipSpec, KeySpec, PoseSpec, RigDims } from './author.js';
 
 // ---- the common tail: hands and knees → half-kneel → rise → stand ---------------------------------------------------
 
-/** Hands under the shoulders (clip frame x, z): kept planted from the push-up until the trunk rises off them. */
-const HAND_L: readonly [number, number] = [0.2, 0.48];
-const HAND_R: readonly [number, number] = [-0.2, 0.48];
-/** Where the left foot steps (sole centre): the final stance is beside it. */
-const FOOT_FWD: readonly [number, number] = [0.11, 0.34];
+/**
+ * Hands under the shoulders (clip frame x, z, lying face down with the pelvis at the origin): 3 cm inside the shoulder
+ * joint, 0.9 cm beyond it (rig-relative: they follow the shoulder width and trunk length). Kept planted from the push-up
+ * until the trunk rises off them.
+ */
+const HAND_L = (d: RigDims): readonly [number, number] => [d.shoulderX - 0.03051, d.shoulderUp + 0.00896];
+const HAND_R = (d: RigDims): readonly [number, number] => [-(d.shoulderX - 0.03051), d.shoulderUp + 0.00896];
+/** Where the left foot steps (sole centre; 2.2 cm outside the hip joint): the final stance is beside it. */
+const FOOT_FWD = (d: RigDims): readonly [number, number] => [d.hipX + 0.0216052, 0.34];
 
 const ALLFOURS_POSE: PoseSpec = {
   lumbar: [5], thoracic: [5], neck: [-30], head: [-10],
@@ -48,7 +52,7 @@ const FOOTFWD_POSE: PoseSpec = {
 const K_FOOTFWD = (t: number): KeySpec => ({
   t, stage: 'footForward', at: [-0.02, 0.0], rot: [0, 25, 0], pose: FOOTFWD_POSE, anchor: 'kneeR',
   contacts: ['handL', 'handR', 'kneeR', 'footL'], release: ['handL', 'handR'],
-  ik: { handL: 'hold', handR: 'hold', footL: [FOOT_FWD[0], FOOT_FWD[1], 0] },
+  ik: { handL: 'hold', handR: 'hold', footL: (d) => [FOOT_FWD(d)[0], FOOT_FWD(d)[1], 0] },
 });
 
 /** Weight back over the right knee, trunk rising, the hands leaving the floor. */
@@ -87,7 +91,7 @@ const STEP_POSE: PoseSpec = {
   hip_r: [10, 3], knee_r: [55], ankle_r: [5],
 };
 const K_STEP = (t: number): KeySpec => ({
-  t, stage: 'step', at: [FOOT_FWD[0] - 0.03, FOOT_FWD[1] - 0.05], y: 0.92, rot: [0, 8, 0, 4], pose: STEP_POSE,
+  t, stage: 'step', at: (d) => [FOOT_FWD(d)[0] - 0.03, FOOT_FWD(d)[1] - 0.05], y: (d) => d.standY - 0.065, rot: [0, 8, 0, 4], pose: STEP_POSE,
   contacts: ['footL'], ik: { footL: 'hold' },
 });
 
@@ -96,10 +100,13 @@ const STAND_POSE: PoseSpec = {
   lumbar: [0], thoracic: [0], neck: [0], head: [0],
   shoulder_l: [5, 8, 0], shoulder_r: [5, 8, 0], elbow_l: [12], elbow_r: [12],
 };
-const STAND_Y = 0.973;
+/** Standing pelvis height: 1.2 cm below the rest stance (knees soft). */
+const STAND_Y = (d: RigDims): number => d.standY - 0.012;
+/** Half the stance width (feet under the hip joints). */
+const STANCE = (d: RigDims): number => d.hipX - 0.0003948;
 const K_STAND = (t: number): KeySpec => ({
-  t, stage: 'stand', at: [FOOT_FWD[0] - 0.088, FOOT_FWD[1] - 0.03], y: STAND_Y, rot: [0, 0, 0], pose: STAND_POSE,
-  contacts: ['footL', 'footR'], ik: { footL: 'hold', footR: [FOOT_FWD[0] - 0.176, FOOT_FWD[1], 0] },
+  t, stage: 'stand', at: (d) => [FOOT_FWD(d)[0] - STANCE(d), FOOT_FWD(d)[1] - 0.03], y: STAND_Y, rot: [0, 0, 0], pose: STAND_POSE,
+  contacts: ['footL', 'footR'], ik: { footL: 'hold', footR: (d) => [FOOT_FWD(d)[0] - 2 * STANCE(d), FOOT_FWD(d)[1], 0] },
 });
 const K_END = (t: number): KeySpec => ({ ...K_STAND(t), stage: undefined, ik: { footL: 'hold', footR: 'hold' } });
 
@@ -156,7 +163,7 @@ const K_KNEEL_STEP: KeySpec = {
 };
 export const KNEELING_CLIP: ClipSpec = {
   name: 'kneeling', startPose: 'kneeling', stepLeg: 'l', supportArm: 'none', standStage: 'stand',
-  keys: [K_KNEEL, K_KNEEL_SHIFT, K_KNEEL_STEP, { ...K_HALFKNEEL(1.15), ik: { footL: [FOOT_FWD[0], FOOT_FWD[1], 0] } }, K_RISE(1.65),
+  keys: [K_KNEEL, K_KNEEL_SHIFT, K_KNEEL_STEP, { ...K_HALFKNEEL(1.15), ik: { footL: (d) => [FOOT_FWD(d)[0], FOOT_FWD(d)[1], 0] } }, K_RISE(1.65),
     K_STEP(2.05), K_STAND(2.4), K_END(2.7)],
 };
 
@@ -208,12 +215,267 @@ const K_SIDESIT: KeySpec = {
   t: 0.85, stage: 'sideSit', at: [0.05, -0.1], rot: [-35, 10, 0, -15], contacts: ['handL', 'handR'], release: ['handL', 'handR'],
   pose: { lumbar: [30, 10, 25], thoracic: [20, 5, 20], neck: [-10, 0, 15], shoulder_l: [80, 10, 0], shoulder_r: [90, -10, 0],
     elbow_l: [15], elbow_r: [15], hip_l: [80, 25, 35], hip_r: [80, -10, -30], knee_l: [120], knee_r: [120], ankle_l: [-20], ankle_r: [-20] },
-  ik: { handL: [HAND_L[0] + 0.05, HAND_L[1] - 0.05], handR: [HAND_R[0] + 0.05, HAND_R[1] - 0.05] },
+  ik: { handL: (d) => [HAND_L(d)[0] + 0.05, HAND_L(d)[1] - 0.05], handR: (d) => [HAND_R(d)[0] + 0.05, HAND_R(d)[1] - 0.05] },
 };
 export const SEATED_CLIP: ClipSpec = {
   name: 'seated', startPose: 'seated', stepLeg: 'l', supportArm: 'both', standStage: 'stand',
   keys: [K_SEATED, K_SIDESIT, { ...K_ALLFOURS(1.45), ik: { handL: HAND_L, handR: HAND_R } }, ...tail(1.45).slice(1)],
 };
 
+// ---- the direct routes (no hands and knees) --------------------------------------------------------------------------
+
+/** Resolve a rig-relative value. */
+function relv<T>(v: T | ((d: RigDims) => T), d: RigDims): T { return typeof v === 'function' ? (v as (d: RigDims) => T)(d) : v; }
+
+/**
+ * Keys turned by yawDeg about the clip origin and moved by (dx, dz): pelvis place and heading, IK targets (x, z and an
+ * explicit foot yaw). A tail authored facing +Z reused facing another way.
+ */
+function placeKeys(keys: readonly KeySpec[], yawDeg: number, dx: number, dz: number): KeySpec[] {
+  const c = Math.cos(yawDeg * Math.PI / 180), s = Math.sin(yawDeg * Math.PI / 180);
+  const xz = (p: readonly number[]): number[] => [c * p[0]! + s * p[1]! + dx, -s * p[0]! + c * p[1]! + dz];
+  return keys.map((k) => {
+    const ik: Record<string, KeySpec['ik'] extends infer I ? I extends Record<string, infer V> ? V : never : never> = {};
+    for (const [n, v] of Object.entries(k.ik ?? {})) {
+      if (v === undefined) continue;
+      ik[n] = (d: RigDims) => {
+        const t = relv(v, d);
+        if (t === 'hold') return t;
+        const [x, z] = xz(t);
+        return t.length === 2 ? [x!, z!] as const : t.length === 3 ? [x!, z!, t[2]! + yawDeg] as const : [x!, z!, t[2]! + yawDeg, t[3]!] as const;
+      };
+    }
+    const at = k.at;
+    return { ...k, at: (d: RigDims) => xz(relv(at, d)) as unknown as readonly [number, number], rot: [k.rot[0] + yawDeg, k.rot[1], k.rot[2], k.rot[3]], ik };
+  });
+}
+
+/** Standing over feet planted at (±STANCE, fz) (sole centres), facing +Z. */
+const standOver = (t: number, fz: number, stage: string | undefined, dy = 0, pose: PoseSpec = STAND_POSE): KeySpec => ({
+  t, stage, at: [0, fz - 0.03], y: (d) => STAND_Y(d) + dy, rot: [0, 0, 0], pose, contacts: ['footL', 'footR'], ik: { footL: 'hold', footR: 'hold' },
+});
+
+// ---- lying on the back: sit up, feet in, rock forward over the feet into a squat, stand (no turn-over) -----------------
+// Clip frame: lying with the head toward -Z, so the sitter faces +Z. The hands go flat beside the waist while still lying
+// and stay planted through the sit-up (they push); the left hand leaves first and reaches forward as a counterweight, the
+// right pushes a little longer. Timing: a slow brace (chin to chest), a quick curl up, a breath with the feet drawn in, a
+// slow lean (load), a quick rock up and rise, a small rise onto the toes of the stance at the top, a settle.
+
+/** Planted hands beside and behind the hips (sitting) = beside the waist (lying): 4 cm outside the shoulders. */
+const SIT_HAND_L = (d: RigDims): readonly [number, number] => [d.shoulderX + 0.04, -0.15];
+const SIT_HAND_R = (d: RigDims): readonly [number, number] => [-(d.shoulderX + 0.04), -0.15];
+/** Where the drawn-in feet are planted (sole centre z, in front of where the pelvis lay). */
+const SIT_FEET_Z = 0.55;
+
+const SS_START: KeySpec = { t: 0, stage: 'start', at: [0, 0], rot: [0, -90, 0], pose: SUPINE_POSE, contacts: [] };
+const SS_BRACE = (t: number): KeySpec => ({
+  t, stage: 'brace', at: [0, 0], rot: [0, -86, 0], still: true, contacts: ['handL', 'handR'],
+  pose: { lumbar: [8], thoracic: [8], neck: [40], head: [10], shoulder_l: [-20, 25, 0], shoulder_r: [-20, 25, 0], elbow_l: [30], elbow_r: [30],
+    hip_l: [20, 8], hip_r: [15, 8], knee_l: [35], knee_r: [25], ankle_l: [0], ankle_r: [-5] },
+  ik: { handL: SIT_HAND_L, handR: SIT_HAND_R },
+});
+const SS_CURL = (t: number): KeySpec => ({
+  t, stage: 'sitUp', at: [0, 0.02], rot: [0, -62, 0], contacts: ['handL', 'handR'],
+  pose: { lumbar: [35], thoracic: [30], neck: [30], head: [5], shoulder_l: [-35, 20, 0], shoulder_r: [-35, 20, 0], elbow_l: [25], elbow_r: [25],
+    hip_l: [30, 8], hip_r: [28, 8], knee_l: [12], knee_r: [6], ankle_l: [0], ankle_r: [-5] },
+  ik: { handL: 'hold', handR: 'hold' },
+});
+/** Sitting, legs long, propped on both hands behind the hips (also the seated clip's first key). */
+const SIT_PROP_POSE: PoseSpec = {
+  lumbar: [25], thoracic: [15], neck: [10], head: [0], shoulder_l: [-40, 15, 0], shoulder_r: [-40, 15, 0], elbow_l: [10], elbow_r: [10],
+  hip_l: [70, 8], hip_r: [66, 8], knee_l: [25], knee_r: [15], ankle_l: [-5], ankle_r: [-8],
+};
+const SS_PROP = (t: number, first = false): KeySpec => ({
+  t, stage: first ? 'start' : 'propped', at: [0, 0.04], rot: [0, -30, 0], pose: SIT_PROP_POSE, contacts: ['handL', 'handR'],
+  ik: first ? { handL: SIT_HAND_L, handR: SIT_HAND_R } : { handL: 'hold', handR: 'hold' },
+});
+const SS_FEETIN = (t: number): KeySpec => ({
+  t, stage: 'feetIn', at: [0, 0.06], rot: [0, -35, 0], still: true, contacts: ['handL', 'handR', 'footL', 'footR'], release: ['handL', 'handR'],
+  pose: { lumbar: [40], thoracic: [25], neck: [5], head: [0], shoulder_l: [-35, 15, 0], shoulder_r: [-35, 15, 0], elbow_l: [15], elbow_r: [15],
+    hip_l: [105, 22], hip_r: [105, 22], knee_l: [125], knee_r: [125], ankle_l: [10], ankle_r: [10] },
+  ik: { handL: 'hold', handR: 'hold', footL: (d) => [STANCE(d), SIT_FEET_Z, 0], footR: (d) => [-STANCE(d), SIT_FEET_Z, 0] },
+});
+/** Hands planted beside and ahead of the drawn-in feet (outside them) for the push up into the squat. */
+const ROCK_HAND_L = (d: RigDims): readonly [number, number] => [STANCE(d) + 0.21, SIT_FEET_Z + 0.1];
+const ROCK_HAND_R = (d: RigDims): readonly [number, number] => [-(STANCE(d) + 0.18), SIT_FEET_Z + 0.03];
+const SS_GATHER = (t: number): KeySpec => ({
+  t, stage: 'gather', at: [0, 0.06], rot: [0, -33, 0], contacts: ['handL', 'handR', 'footL', 'footR'],
+  pose: { lumbar: [45], thoracic: [45], neck: [-15], head: [0], shoulder_l: [80, 15, 0], elbow_l: [20], shoulder_r: [75, 15, 0], elbow_r: [25],
+    hip_l: [118, 25], hip_r: [118, 25], knee_l: [130], knee_r: [130], ankle_l: [20], ankle_r: [20] },
+  ik: { handL: ROCK_HAND_L, handR: ROCK_HAND_R, footL: 'hold', footR: 'hold' },
+});
+const SS_LIFT = (t: number): KeySpec => ({
+  t, stage: 'rockUp', at: [0, 0.25], y: 0.38, rot: [0, 12, 0], contacts: ['handL', 'handR', 'footL', 'footR'], release: ['handL'],
+  pose: { lumbar: [30], thoracic: [22], neck: [-20], head: [0], shoulder_l: [90, 15, 0], elbow_l: [20], shoulder_r: [90, 15, 0], elbow_r: [20],
+    hip_l: [110, 20], hip_r: [110, 20] },
+  ik: { handL: 'hold', handR: 'hold', footL: 'hold', footR: 'hold' },
+});
+const SS_SQUAT = (t: number): KeySpec => ({
+  t, stage: 'squat', at: [0, 0.27], y: 0.5, rot: [0, 32, 0], contacts: ['handR', 'footL', 'footR'], release: ['handR'],
+  pose: { lumbar: [20], thoracic: [10], neck: [-12], head: [0], shoulder_l: [100, 12, 0], elbow_l: [35], shoulder_r: [95, 12, 0], elbow_r: [20] },
+  ik: { handR: 'hold', footL: 'hold', footR: 'hold' },
+});
+const SS_RISE = (t: number): KeySpec => ({
+  t, stage: 'rise', at: [0, 0.44], y: 0.88, rot: [0, 8, 0], contacts: ['footL', 'footR'],
+  pose: { lumbar: [8], thoracic: [3], neck: [-3], head: [0], shoulder_l: [30, 8, 0], elbow_l: [25], shoulder_r: [25, 8, 0], elbow_r: [20] },
+  ik: { footL: 'hold', footR: 'hold' },
+});
+/** The shared tail from the drawn-in sit (supineSit, seated). */
+function rockTail(t0: number): KeySpec[] {
+  return [SS_FEETIN(t0), SS_GATHER(t0 + 0.65), SS_LIFT(t0 + 1.0), SS_SQUAT(t0 + 1.3), SS_RISE(t0 + 1.7),
+    standOver(t0 + 2.0, SIT_FEET_Z, 'stand', 0.008), standOver(t0 + 2.45, SIT_FEET_Z, undefined)];
+}
+
+export const SUPINE_SIT_CLIP: ClipSpec = {
+  name: 'supineSit', startPose: 'supine', stepLeg: null, supportArm: 'both', standStage: 'stand', kneeFromPose: true, armFromPrev: true,
+  keys: [SS_START, SS_BRACE(0.7), SS_CURL(1.15), SS_PROP(1.6), ...rockTail(2.1)],
+};
+
+export const SEATED_ROCK_CLIP: ClipSpec = {
+  name: 'seatedRock', startPose: 'seated', stepLeg: null, supportArm: 'both', standStage: 'stand', kneeFromPose: true, armFromPrev: true,
+  keys: [SS_PROP(0, true), ...rockTail(0.6)],
+};
+
+// ---- up onto the right knee turning left: the half-kneel tail placed where the knee is -------------------------------
+
+/** The prone tail's right knee and left foot in the half-kneel (clip frame of the tail; measured on the default rig). */
+const TAIL_KNEE: readonly [number, number] = [-0.12, -0.08];
+/** Offset that puts the tail (turned by yawDeg) with its right knee at (kx, kz). */
+function tailOffset(yawDeg: number, kx: number, kz: number): [number, number] {
+  const c = Math.cos(yawDeg * Math.PI / 180), s = Math.sin(yawDeg * Math.PI / 180);
+  return [kx - (c * TAIL_KNEE[0] + s * TAIL_KNEE[1]), kz - (-s * TAIL_KNEE[0] + c * TAIL_KNEE[1])];
+}
+/** Where the left foot is planted for that tail (rig-relative: FOOT_FWD turned and moved). */
+function tailFoot(yawDeg: number, kx: number, kz: number): (d: RigDims) => readonly [number, number, number] {
+  const [ox, oz] = tailOffset(yawDeg, kx, kz);
+  const c = Math.cos(yawDeg * Math.PI / 180), s = Math.sin(yawDeg * Math.PI / 180);
+  return (d) => { const f = FOOT_FWD(d); return [c * f[0] + s * f[1] + ox, -s * f[0] + c * f[1] + oz, yawDeg]; };
+}
+/** Half-kneel (anchored on the right knee) → rise → step → stand → settle, turned by yawDeg, right knee at (kx, kz). */
+function kneelTail(t0: number, yawDeg: number, kx: number, kz: number, rise = 0.45, step = 0.35, stand = 0.3, settle = 0.4): KeySpec[] {
+  const [ox, oz] = tailOffset(yawDeg, kx, kz);
+  return placeKeys([K_HALFKNEEL(t0), K_RISE(t0 + rise), K_STEP(t0 + rise + step), K_STAND(t0 + rise + step + stand),
+    K_END(t0 + rise + step + stand + settle)], yawDeg, ox, oz);
+}
+
+// ---- lying on the right side: push up on the lower (right) arm to a side sit, top foot down in front, up -------------
+// Sitter frame: lying on the right side with the head toward -X and the front toward +Z; sitting up, the legs lie folded
+// to the left (+X) with the knees forward. Only the lower arm carries weight: its hand goes flat in front of the chest
+// while still lying, pushes the trunk up into the side sit and stays until the hips lift onto the right knee; the top
+// arm hangs free. Timing: a slow push up (load), a pause in the side sit, a quicker swing onto the knee and the rise.
+
+/** Yaw of the half-kneel tail and where its right knee is (sitter frame). */
+const SD_YAW = 25;
+const SD_KNEE: readonly [number, number] = [0.2, 0.34];
+/** The lower hand: 14 cm from the shoulder toward the hips, 30 cm in front of the chest. */
+const SD_HAND_R = (d: RigDims): readonly [number, number] => [-(d.shoulderUp - 0.14), 0.30];
+const SD_START: KeySpec = {
+  t: 0, stage: 'start', at: [0, -0.03], y: 0.17, rot: [0, 0, 0, 84], contacts: ['handR'], release: ['handR'], ik: { handR: SD_HAND_R },
+  pose: { lumbar: [10, 5], thoracic: [5, 5], neck: [0, -20], shoulder_r: [90, -10, 0], elbow_r: [60], shoulder_l: [40, 0, 0], elbow_l: [60],
+    hip_r: [35, -12, 0], knee_r: [50], hip_l: [50, 0, 15], knee_l: [70] },
+};
+const SD_PUSH = (t: number): KeySpec => ({
+  t, stage: 'push', at: [0, -0.03], y: 0.17, rot: [0, 0, 0, 70], still: true, contacts: ['handR'],
+  pose: { lumbar: [12, 12], thoracic: [8, 12], neck: [-5, 25], head: [0, 10], shoulder_r: [90, 20, 0], elbow_r: [30], shoulder_l: [30, 5, 0], elbow_l: [70],
+    hip_r: [45, -15, -20], knee_r: [80], hip_l: [55, 0, 25], knee_l: [90] },
+  ik: { handR: SD_HAND_R },
+});
+const SD_SIT = (t: number): KeySpec => ({
+  t, stage: 'sideSit', at: [-0.02, -0.03], y: 0.18, rot: [0, 0, 0, 60], still: true,
+  contacts: ['handR', 'kneeR'],
+  pose: { lumbar: [10, 20], thoracic: [5, 20], neck: [0, 12], head: [0, 5], shoulder_r: [20, 35, 0], elbow_r: [15], shoulder_l: [30, 5, 0], elbow_l: [50],
+    hip_r: [60, -20, -40], knee_r: [120], ankle_r: [-20], hip_l: [60, 0, 30], knee_l: [110], ankle_l: [-20] },
+  ik: { handR: 'hold' },
+});
+const SD_HIPS = (t: number): KeySpec => ({
+  t, stage: 'pushOff', at: [0.02, 0.07], y: 0.27, rot: [5, 5, 0, 40], anchor: 'kneeR', contacts: ['handR', 'kneeR'], release: ['handR'],
+  pose: { lumbar: [20, 12], thoracic: [10, 10], neck: [-5, 5], head: [0], shoulder_r: [10, 35, 0], elbow_r: [10], shoulder_l: [40, 10, 0], elbow_l: [50],
+    hip_r: [45, -15, -25], knee_r: [115], ankle_r: [-30], hip_l: [70, 15, 20], knee_l: [120], ankle_l: [0] },
+  ik: { handR: 'hold' },
+});
+const SD_FOOT = (t: number): KeySpec => ({
+  t, stage: 'footDown', at: [0.12, 0.3], y: 0.46, rot: [SD_YAW - 10, 18, 0], anchor: 'kneeR', contacts: ['kneeR', 'footL'],
+  pose: { lumbar: [25], thoracic: [12], neck: [-10], head: [0], shoulder_r: [20, 20, 0], elbow_r: [30], shoulder_l: [40, 10, 0], elbow_l: [40],
+    hip_r: [5, 3], knee_r: [100], ankle_r: [10], hip_l: [100, 10], knee_l: [100] },
+  ik: { footL: tailFoot(SD_YAW, SD_KNEE[0], SD_KNEE[1]) },
+});
+function sideTail(t0: number, slow = 1): KeySpec[] {
+  return [SD_SIT(t0), SD_HIPS(t0 + 0.6 * slow), SD_FOOT(t0 + 0.95 * slow), ...kneelTail(t0 + 1.3 * slow, SD_YAW, SD_KNEE[0], SD_KNEE[1], 0.5, 0.35, 0.3, 0.4)];
+}
+export const SIDE_SIT_CLIP: ClipSpec = {
+  name: 'sideSit', startPose: 'side_r', stepLeg: 'l', supportArm: 'r', standStage: 'stand', kneeFromPose: true, armFromPrev: true,
+  keys: [SD_START, SD_PUSH(0.6), ...sideTail(1.25)],
+};
+
+// ---- lying on the back: sit up turning onto the right hand, knees drop to the left, up over the right knee -----------
+// Sitter frame as supineSit (lying head toward -Z). Only the right arm carries weight: it goes out beside the hip while
+// still lying (the head turns and lifts first), the trunk curls up onto it turning right, both knees draw up and drop to
+// the left into the side sit of sideSit (the right leg folded under, its knee forward), and from there the same rise over
+// the right knee. Asymmetric throughout; a slow brace, a quick curl, the rest as sideSit.
+
+/** The side-sit keys moved so that the sitter sits where it sat up. */
+const SK_OFF: readonly [number, number] = [0.02, 0.06];
+const SK_HAND_R = (d: RigDims): readonly [number, number] => [-(d.shoulderUp - 0.14) + SK_OFF[0], 0.16 + SK_OFF[1]];
+const SK_BRACE = (t: number): KeySpec => ({
+  t, stage: 'brace', at: [0, 0], rot: [0, -88, -6], still: true, contacts: ['handR'],
+  pose: { lumbar: [8, 0, -8], thoracic: [8, 0, -6], neck: [38, 0, -25], head: [10], shoulder_r: [-15, 45, 0], elbow_r: [40],
+    shoulder_l: [50, -10, 0], elbow_l: [40], hip_l: [40, 5], knee_l: [75], ankle_l: [10], hip_r: [8, 15, 0], knee_r: [10], ankle_r: [-5] },
+  ik: { handR: SK_HAND_R },
+});
+const SK_PROP = (t: number): KeySpec => ({
+  t, stage: 'sitUp', at: [0.01, 0.03], rot: [-10, -54, -20], contacts: ['handR'],
+  pose: { lumbar: [35, 0, -15], thoracic: [28, 0, -10], neck: [25, 0, -15], head: [0], shoulder_r: [-30, 35, 0], elbow_r: [30],
+    shoulder_l: [70, -25, 0], elbow_l: [35], hip_l: [70, 8, 10], knee_l: [110], ankle_l: [10], hip_r: [50, 0, -50], knee_r: [60], ankle_r: [-20] },
+  ik: { handR: 'hold' },
+});
+export const SUPINE_KNEE_CLIP: ClipSpec = {
+  name: 'supineKnee', startPose: 'supine', stepLeg: 'l', supportArm: 'r', standStage: 'stand', kneeFromPose: true, armFromPrev: true,
+  keys: [SS_START, SK_BRACE(0.45), SK_PROP(1.0), ...placeKeys(sideTail(1.55), 0, SK_OFF[0], SK_OFF[1])],
+};
+
+// ---- face down, quick: push up, pop both feet under (a burpee-like tuck) into a crouch, stand -------------------------
+// For a fit, uninjured character (selection gates it). Fast press, an explosive pop with the feet in the air, landing in a
+// crouch behind the hands, the hands leave as the hips rise, a quick stand with a small settle.
+
+const PQ_FEET_Z = 0.14;
+const PQ_PRESS = (t: number): KeySpec => ({
+  t, stage: 'pushUp', at: [0, -0.02], rot: [0, 70, 0], contacts: ['handL', 'handR'],
+  pose: { lumbar: [-12], thoracic: [-10], neck: [-30], head: [-10], shoulder_l: [75, 15, 0], shoulder_r: [75, 15, 0], elbow_l: [15], elbow_r: [15],
+    hip_l: [-20, 5], hip_r: [-20, 5], knee_l: [10], knee_r: [10], ankle_l: [-40], ankle_r: [-40] },
+  ik: { handL: 'hold', handR: 'hold' },
+});
+export const PRONE_QUICK_CLIP: ClipSpec = {
+  name: 'proneQuick', startPose: 'prone', stepLeg: null, supportArm: 'both', standStage: 'stand', kneeFromPose: true, armFromPrev: true,
+  keys: [K_PRONE, { ...K_HANDS, t: 0.62 }, PQ_PRESS(0.88),
+    { t: 1.12, stage: 'pop', at: [0, -0.1], y: 0.5, rot: [0, 98, 0], contacts: ['handL', 'handR'],
+      pose: { lumbar: [30], thoracic: [10], neck: [-35], head: [-10], shoulder_l: [90, 15, 0], shoulder_r: [90, 15, 0], elbow_l: [10], elbow_r: [10],
+        hip_l: [110, 10], hip_r: [110, 10], knee_l: [130], knee_r: [130], ankle_l: [-10], ankle_r: [-10] },
+      ik: { handL: 'hold', handR: 'hold' } },
+    { t: 1.45, stage: 'land', at: [0, -0.06], y: 0.47, rot: [0, 28, 0], contacts: ['handL', 'handR', 'footL', 'footR'], release: ['handL'],
+      pose: { lumbar: [35], thoracic: [20], neck: [-35], head: [-5], shoulder_l: [85, 15, 0], shoulder_r: [85, 15, 0], elbow_l: [15], elbow_r: [15],
+        hip_l: [115, 18], hip_r: [115, 18], knee_l: [120], knee_r: [120] },
+      ik: { handL: 'hold', handR: 'hold', footL: (d) => [STANCE(d) + 0.03, PQ_FEET_Z + 0.08, 0, 30], footR: (d) => [-(STANCE(d) + 0.03), PQ_FEET_Z + 0.08, 0, 30] } },
+    { t: 1.65, stage: 'crouch', at: [0, -0.05], y: 0.51, rot: [0, 24, 0], contacts: ['handR', 'footL', 'footR'], release: ['handR'],
+      pose: { lumbar: [30], thoracic: [15], neck: [-25], head: [0], shoulder_l: [60, 15, 0], shoulder_r: [80, 15, 0], elbow_l: [30], elbow_r: [15],
+        hip_l: [100, 15], hip_r: [100, 15], knee_l: [100], knee_r: [100] },
+      ik: { handR: 'hold', footL: 'hold', footR: 'hold' } },
+    { t: 2.0, stage: 'rise', at: [0, 0.04], y: 0.86, rot: [0, 10, 0], contacts: ['footL', 'footR'],
+      pose: { lumbar: [8], thoracic: [3], neck: [-5], head: [0], shoulder_l: [25, 10, 0], shoulder_r: [30, 10, 0], elbow_l: [25], elbow_r: [25] },
+      ik: { footL: 'hold', footR: 'hold' } },
+    standOver(2.25, PQ_FEET_Z, 'stand', 0.006), standOver(2.65, PQ_FEET_Z, undefined)],
+};
+
+// ---- face down, slow: push up, swing the hips round to sit on the right hip, then the side route (tired / hurt) --------
+// The side-sit keys of sideSit, turned 90 deg (the sitter faces the prone body's left, +X) and moved so that the right
+// hand of the push-up is the side sit's planted hand; the left hand leaves after the press. Slow: long pauses on the
+// hands and in the side sit, the side route 10 % slower.
+
+export const PRONE_SIDE_CLIP: ClipSpec = {
+  name: 'proneSideSit', startPose: 'prone', stepLeg: 'l', supportArm: 'r', standStage: 'stand', kneeFromPose: true, armFromPrev: true,
+  keys: [K_PRONE, { ...K_HANDS, t: 0.7, still: true }, { ...PQ_PRESS(1.35), release: ['handL'] },
+    ...placeKeys(sideTail(2.3, 1.1), 90, -0.32, 0.06)],
+};
+
 /** Every built-in clip (authored side; the library adds the mirror images). */
-export const BUILTIN_CLIPS: readonly ClipSpec[] = [PRONE_CLIP, ALLFOURS_CLIP, KNEELING_CLIP, SUPINE_CLIP, SEATED_CLIP, SIDE_CLIP];
+export const BUILTIN_CLIPS: readonly ClipSpec[] = [PRONE_CLIP, ALLFOURS_CLIP, KNEELING_CLIP, SUPINE_CLIP, SEATED_CLIP, SIDE_CLIP,
+  SUPINE_SIT_CLIP, SEATED_ROCK_CLIP, SUPINE_KNEE_CLIP, SIDE_SIT_CLIP, PRONE_QUICK_CLIP, PRONE_SIDE_CLIP];

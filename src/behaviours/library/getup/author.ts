@@ -32,6 +32,64 @@ import { bodyCom, partLowestY, partShapes } from './geom.js';
 const GU_DEBUG = typeof process !== 'undefined' && !!process.env?.GU_DEBUG;
 
 export type Dofs = readonly [number, number?, number?];
+
+/**
+ * Rig dimensions the built-in clips are authored against (rest pose, metres, measured by FK of the rig; see rigDims).
+ * Clip values that depend on the body's proportions (hand and foot targets, stance width, standing height) are written as
+ * functions of these (`Rel<T>`), so a clip re-bakes correctly on a rig with other proportions (e.g. narrower shoulders).
+ */
+export interface RigDims {
+  /** Shoulder joint centre: lateral offset from the midline; height above the pelvis COM. */
+  readonly shoulderX: number;
+  readonly shoulderUp: number;
+  /** Hip joint centre: lateral offset; depth below the pelvis COM. */
+  readonly hipX: number;
+  readonly hipDown: number;
+  /** Hip → knee, knee → ankle, ankle above the sole (rest). */
+  readonly thigh: number;
+  readonly shin: number;
+  readonly ankleY: number;
+  /** Shoulder → elbow, elbow → hand COM. */
+  readonly upperArm: number;
+  readonly forearm: number;
+  /** Pelvis COM height when standing at rest. */
+  readonly standY: number;
+}
+
+/** A value given directly or as a function of the rig's dimensions. */
+export type Rel<T> = T | ((d: RigDims) => T);
+
+const DIMS = new WeakMap<RigInfo, RigDims>();
+
+/** The rig's dimensions (rest-pose FK; cached per rig). */
+export function rigDims(rig: RigInfo): RigDims {
+  let d = DIMS.get(rig);
+  if (d) return d;
+  const st = new Float64Array(PS * rig.partCount), pose = new Float32Array(4 * rig.jointCount);
+  for (let j = 0; j < rig.jointCount; j++) pose[4 * j + 3] = 1;
+  const rp = rig.partRestPosition, pl = rig.pelvis;
+  forwardKinematics(rig, pose, [rp[3 * pl]!, rp[3 * pl + 1]!, rp[3 * pl + 2]!], [0, 0, 0, 1], st, PS);
+  const jp = (n: string): Float64Array => jointWorldPosition(rig, st, rig.jointIndex(n), new Float64Array(3), PS);
+  const sh = jp('shoulder_l'), el = jp('elbow_l'), hip = jp('hip_l'), kn = jp('knee_l'), an = jp('ankle_l');
+  const hand = rig.partIndex('hand_l'), foot = rig.partIndex('foot_l');
+  const py = st[PS * pl + 1]!;
+  const footHy = (rig.def.parts[foot]!.shape as { halfExtents?: readonly number[] }).halfExtents?.[1] ?? 0.035;
+  const sole = st[PS * foot + 1]! - footHy;
+  d = {
+    shoulderX: sh[0]!, shoulderUp: sh[1]! - py, hipX: hip[0]!, hipDown: py - hip[1]!,
+    thigh: Math.hypot(hip[0]! - kn[0]!, hip[1]! - kn[1]!, hip[2]! - kn[2]!), shin: Math.hypot(kn[0]! - an[0]!, kn[1]! - an[1]!, kn[2]! - an[2]!),
+    ankleY: an[1]! - sole,
+    upperArm: Math.hypot(sh[0]! - el[0]!, sh[1]! - el[1]!, sh[2]! - el[2]!),
+    forearm: Math.hypot(el[0]! - st[PS * hand]!, el[1]! - st[PS * hand + 1]!, el[2]! - st[PS * hand + 2]!),
+    standY: py - sole,
+  };
+  DIMS.set(rig, d);
+  return d;
+}
+
+function rel<T>(v: Rel<T>, d: RigDims): T {
+  return typeof v === 'function' ? (v as (d: RigDims) => T)(d) : v;
+}
 export type PoseSpec = Readonly<Record<string, Dofs>>;
 /** [x, z] or [x, z, yawDeg] or [x, z, yawDeg, heelLiftDeg] (then x, z = the sole's front edge), or 'hold'. */
 export type IkTarget = readonly [number, number] | readonly [number, number, number] | readonly [number, number, number, number] | 'hold';
@@ -40,15 +98,15 @@ export interface KeySpec {
   readonly t: number;
   readonly stage?: string;
   /** Pelvis clip-frame x (left), z (forward), m. */
-  readonly at: readonly [number, number];
+  readonly at: Rel<readonly [number, number]>;
   /** Pelvis rotation [yaw, pitch, twist, roll?] deg: q = Ry(yaw)·Rx(pitch)·Rz(roll)·Ry(twist). */
   readonly rot: readonly [number, number, number, number?];
   /** Pelvis height (m); default auto. */
-  readonly y?: number;
+  readonly y?: Rel<number>;
   readonly pose: PoseSpec;
   readonly contacts: readonly ContactName[];
   /** Planted effector targets: [x, z] or [x, z, footYawDeg]; 'hold' = the previous key's. */
-  readonly ik?: Partial<Record<'handL' | 'handR' | 'footL' | 'footR', IkTarget>>;
+  readonly ik?: Partial<Record<'handL' | 'handR' | 'footL' | 'footR', Rel<IkTarget>>>;
   readonly anchor?: ContactName;
   /** Contacts planted at this key that leave the ground during the following segment (solved at the key, free after). */
   readonly release?: readonly ContactName[];
@@ -64,6 +122,15 @@ export interface ClipSpec {
   readonly endsStanding?: boolean;
   /** Stage name from whose key on the body stands. */
   readonly standStage?: string;
+  /** Leg IK knee direction from the authored leg pose (default: the pelvis' levelled forward direction). */
+  readonly kneeFromPose?: boolean;
+  /**
+   * A planted hand's per-frame IK starts from the arm of the previous frame (while that hand stays planted) instead of
+   * the interpolated key pose: the elbow then cannot jump between two solutions from one frame to the next when the
+   * keys' arm poses are far from what the IK makes of them. When the hand lifts, the arm eases from its last planted
+   * pose into the keyed one over 0.3 s.
+   */
+  readonly armFromPrev?: boolean;
   readonly keys: readonly KeySpec[];
 }
 
@@ -203,13 +270,33 @@ class Builder {
     return sv.out[0]!;
   }
 
+  /** Knee direction from the posed leg (this.kneeFromPose) instead of the pelvis' forward direction. */
+  kneeFromPose = false;
+  private readonly jh = new Float64Array(3);
+  private readonly jk = new Float64Array(3);
+  private readonly ja = new Float64Array(3);
+
   solveFoot(k: number, pose: Float32Array, pos: Float64Array, rot: Float64Array, sole: ArrayLike<number>, so: number, fq: ArrayLike<number>, fo: number): number {
     const ik = this.legs[k]!;
-    // the knee points along the pelvis' forward direction, levelled (a tucked or pointed foot says little about it)
+    // the knee points along the pelvis' forward direction, levelled (a tucked or pointed foot says little about it); with
+    // kneeFromPose, where the knee of the posed leg points away from the hip-ankle line (a sitter's knees point up, a
+    // squatter's forward and out)
     const knee = this.v3;
-    rotateInto(knee, 0, rot, 0, FWD, 0);
-    knee[1] = 0;
-    if (knee[0]! * knee[0]! + knee[2]! * knee[2]! < 1e-6) rotateInto(knee, 0, fq, fo, FWD, 0);
+    let fromPose = false;
+    if (this.kneeFromPose) {
+      this.fk(pose, pos, rot);
+      const h = this.jh, n = this.jk, a = this.ja, rig = this.rig;
+      jointWorldPosition(rig, this.st, rig.jointIndex(k === 0 ? 'hip_l' : 'hip_r'), h, PS);
+      jointWorldPosition(rig, this.st, this.kneeJ[k]!, n, PS);
+      jointWorldPosition(rig, this.st, this.ankleJ[k]!, a, PS);
+      knee[0] = n[0]! - 0.5 * (h[0]! + a[0]!); knee[1] = n[1]! - 0.5 * (h[1]! + a[1]!); knee[2] = n[2]! - 0.5 * (h[2]! + a[2]!);
+      fromPose = Math.hypot(knee[0]!, knee[1]!, knee[2]!) > 0.03;
+    }
+    if (!fromPose) {
+      rotateInto(knee, 0, rot, 0, FWD, 0);
+      knee[1] = 0;
+      if (knee[0]! * knee[0]! + knee[2]! * knee[2]! < 1e-6) rotateInto(knee, 0, fq, fo, FWD, 0);
+    }
     const r = ik.solve(pos, 0, rot, 0, sole, so, fq, fo, knee, 0, pose, true, 0.999);
     return r.shortfall;
   }
@@ -267,8 +354,10 @@ const CONTACT_INDEX: Record<ContactName, number> = { handL: 0, handR: 1, kneeL: 
 /** Build (solve and bake) a clip for a rig. */
 export function buildClip(rig: RigInfo, spec: ClipSpec): BuiltClip {
   const B = new Builder(rig);
+  B.kneeFromPose = spec.kneeFromPose ?? false;
   const sh = partShapes(rig);
   const J = rig.jointCount, P = rig.partCount;
+  const dims = rigDims(rig);
   const keys = spec.keys;
   if (keys.length < 2) throw new Error(`getup clip ${spec.name}: needs at least two keys`);
   for (let i = 1; i < keys.length; i++) if (!(keys[i]!.t > keys[i - 1]!.t)) throw new Error(`getup clip ${spec.name}: key times must increase`);
@@ -281,10 +370,11 @@ export function buildClip(rig: RigInfo, spec: ClipSpec): BuiltClip {
     writeSpec(rig, k.pose, pose);
     const rot = new Float64Array(4);
     eulerYPT(k.rot[0], k.rot[1], k.rot[2], rot, 0, k.rot[3] ?? 0);
-    const pos = Float64Array.of(k.at[0], 1, k.at[1]);
+    const at = rel(k.at, dims);
+    const pos = Float64Array.of(at[0], 1, at[1]);
     const eff = new Float64Array(12), footQ = new Float64Array(8);
     // IK legs first move the feet only; the hands' IK is done after the height is known
-    const ikOf = (n: 'handL' | 'handR' | 'footL' | 'footR'): IkTarget | undefined => k.ik?.[n];
+    const ikOf = (n: 'handL' | 'handR' | 'footL' | 'footR'): IkTarget | undefined => { const v = k.ik?.[n]; return v === undefined ? undefined : rel(v, dims); };
     const handIk = [ikOf('handL'), ikOf('handR')], footIk = [ikOf('footL'), ikOf('footR')];
     let mask = 0;
     for (let a = 0; a < 2; a++) if (handIk[a] !== undefined) mask |= 1 << a;
@@ -334,7 +424,7 @@ export function buildClip(rig: RigInfo, spec: ClipSpec): BuiltClip {
     // (a kneeling leg — knee flagged, no IK — sets the height by its knee and shin; its foot is then turned at the ankle
     // so that it rests on the floor: toes tucked or instep down, whichever is nearer the authored angle)
     const kneeling = [k.contacts.includes('kneeL') && footIk[0] === undefined, k.contacts.includes('kneeR') && footIk[1] === undefined];
-    if (k.y !== undefined) pos[1] = k.y;
+    if (k.y !== undefined) pos[1] = rel(k.y, dims);
     else {
       B.fk(pose, pos, rot);
       pos[1] = pos[1]! - B.lowest((i) => (((mask & 1) !== 0) && B.armParts[0].has(i)) || (((mask & 2) !== 0) && B.armParts[1].has(i))
@@ -474,6 +564,9 @@ export function buildClip(rig: RigInfo, spec: ClipSpec): BuiltClip {
   const prevPts = new Float64Array(18).fill(Number.NaN);
   const liftP = new Float64Array(3), liftQ = new Float64Array(4);
   const prevSeg = new Int32Array(6).fill(-1);
+  const armJ = [0, 1].map((a) => ['clavicle', 'shoulder', 'elbow', 'wrist'].map((n) => rig.jointIndex(`${n}_${a === 0 ? 'l' : 'r'}`)));
+  const prevArm = new Float32Array(2 * 16), prevArmOn = [false, false], armFade = [0, 0];
+  const armFromPrev = spec.armFromPrev ?? false;
   for (let f = 0; f < N; f++) {
     const t = Math.min(T, f / RATE);
     let i = 0;
@@ -499,12 +592,31 @@ export function buildClip(rig: RigInfo, spec: ClipSpec): BuiltClip {
           if (short > 0.005) stats.maxIkError = Math.max(stats.maxIkError, short);
         }
         if ((ks.ikMask & (1 << a)) !== 0 && flags.includes(a === 0 ? 'handL' : 'handR')) {
+          if (armFromPrev && prevArmOn[a]) for (let q = 0; q < 4; q++) for (let c = 0; c < 4; c++) pose[4 * armJ[a]![q]! + c] = prevArm[16 * a + 4 * q + c]!;
           const err = B.solveHand(a, pose, pos, rot, ks.eff[3 * a]!, ks.eff[3 * a + 2]!, 30, ks.eff[3 * a + 1]!);
           if (GU_DEBUG && err > 0.02) console.log(`  bake f${f} seg ${seg} hand ${a} err ${err.toFixed(3)} pen ${B.arms[a]!.out[1]!.toFixed(3)}`);
           stats.maxIkError = Math.max(stats.maxIkError, err);
         }
       }
     };
+    // a hand just lifted: its arm eases out of the last planted pose
+    if (armFromPrev) for (let a = 0; a < 2; a++) {
+      const on = (ks.ikMask & (1 << a)) !== 0 && flags.includes(a === 0 ? 'handL' : 'handR');
+      if (on) { armFade[a] = 0; continue; }
+      if (prevArmOn[a]) armFade[a] = 1;
+      prevArmOn[a] = false;
+      armFade[a] = Math.max(0, armFade[a]! - 1 / (0.3 * RATE));
+      if (armFade[a]! <= 0) continue;
+      const w = armFade[a]! * armFade[a]! * (3 - 2 * armFade[a]!);
+      for (let q = 0; q < 4; q++) {
+        const o = 4 * armJ[a]![q]!, po = 16 * a + 4 * q;
+        let d = 0;
+        for (let c = 0; c < 4; c++) d += pose[o + c]! * prevArm[po + c]!;
+        const sg = d < 0 ? -1 : 1;
+        for (let c = 0; c < 4; c++) pose[o + c] = (1 - w) * pose[o + c]! + w * sg * prevArm[po + c]!;
+        normalizeAt(pose, o);
+      }
+    }
     solveIk();
     B.fk(pose, pos, rot);
     // swinging (unflagged) hands and feet that would pass through the floor are lifted clear by their IK
@@ -555,12 +667,17 @@ export function buildClip(rig: RigInfo, spec: ClipSpec): BuiltClip {
       B.contactPoint(c, pt);
       if (prevSeg[c]! >= 0) {
         const d = Math.hypot(pt[0]! - prevPts[3 * c]!, pt[2]! - prevPts[3 * c + 2]!);
+        if (GU_DEBUG && d > 0.002) console.log(`  bake f${f} seg ${seg} slip ${CONTACT_NAMES[c]} ${d.toFixed(4)}`);
         if (c < 2) stats.maxSlipHand = Math.max(stats.maxSlipHand, d);
         else if (c < 4) stats.maxSlipKnee = Math.max(stats.maxSlipKnee, d);
         else stats.maxSlipFoot = Math.max(stats.maxSlipFoot, d);
       }
       prevPts[3 * c] = pt[0]!; prevPts[3 * c + 1] = pt[1]!; prevPts[3 * c + 2] = pt[2]!;
       prevSeg[c] = seg;
+    }
+    for (let a = 0; a < 2; a++) {
+      prevArmOn[a] = (ks.ikMask & (1 << a)) !== 0 && flags.includes(a === 0 ? 'handL' : 'handR');
+      if (prevArmOn[a] || armFade[a]! > 0) for (let q = 0; q < 4; q++) for (let c = 0; c < 4; c++) prevArm[16 * a + 4 * q + c] = pose[4 * armJ[a]![q]! + c]!;
     }
     frames.pose.set(pose, f * 4 * J);
     frames.rootPosition.set(pos, 3 * f);
