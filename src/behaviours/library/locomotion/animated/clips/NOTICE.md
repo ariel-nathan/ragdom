@@ -21,6 +21,7 @@ npx tsx scripts/anim-bake.ts "<path>/Universal Animation Library[Standard]/Unrea
 
 Steps (details and numbers in `docs/CLIPS-NOTES.md`): read the GLB with the minimal reader `scripts/anim-glb.ts`;
 sample each clip at 60 Hz; retarget to the 19-part rig's joints (rest-pose offsets for the arms, legs by IK to the
-source soles scaled by the leg-length ratio, spine split across the sinew spine joints, hinge off-axis rotation moved to
-the wrist, clamp to the joint limits); derive foot contacts, rotate loops to start at a left touchdown; foot lock; pack
+source soles scaled by the leg-length ratio, spine split across the sinew spine joints, the upper arm twisted about its own
+axis so the elbow hinge lines up with the source's elbow bend, any remaining hinge off-axis rotation moved to the wrist,
+clamp to the joint limits); derive foot contacts, rotate loops to start at a left touchdown; foot lock; pack
 as Int16 frames (base64) in a TypeScript module.
