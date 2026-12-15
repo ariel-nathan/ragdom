@@ -8,9 +8,9 @@
  */
 import * as THREE from 'three';
 import {
-  CharacterPicker, DragAim, SinewSim, SinewSkin, addGround, dragImpulse, enableGetUp, enableWalking, push, shoot,
+  CharacterPicker, DragAim, RagdomSim, RagdomSkin, addGround, dragImpulse, enableGetUp, enableWalking, push, shoot,
 } from '../../../src/three/index';
-import type { SinewCharacter } from '../../../src/three/index';
+import type { RagdomCharacter } from '../../../src/three/index';
 import { partPointToWorld } from '../../../src/behaviours/bodyFrame';
 import { POSE_STRIDE } from '../../../src/core/types';
 import { RED, createLook, setupRenderer } from './look';
@@ -29,7 +29,7 @@ const WALK_SPEED = 1.3;    // m/s
 const WALK_RADIUS = 2.4;   // the walk circles the origin at about this radius
 
 const PART_WORDS: Record<string, string> = {
-  pelvis: 'pelvis', spine_lower: 'abdomen', spine_upper: 'chest', neck: 'neck', head: 'head', clavicle: 'shoulder',
+  pelvis: 'pelvis', spine_lumbar: 'lower back', spine_lower: 'abdomen', spine_thoracic: 'upper back', spine_upper: 'chest', neck: 'neck', head: 'head', clavicle: 'shoulder',
   upperarm: 'upper arm', forearm: 'forearm', hand: 'hand', thigh: 'thigh', shin: 'shin', foot: 'foot',
 };
 function partLabel(name: string): string {
@@ -50,13 +50,13 @@ export async function startHero(host: HeroHost): Promise<void> {
   const { scene, fog, key, floor } = look;
   const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 80);
 
-  // ---- sinew ----
-  const sim = await SinewSim.create({ seed: (Date.now() % 100000) + 1 });
+  // ---- ragdom ----
+  const sim = await RagdomSim.create({ seed: (Date.now() % 100000) + 1 });
   addGround(sim.world);
-  const hero: SinewCharacter = sim.spawn({ position: [0, 0, 0], injury: { timeScale: 6 } });
+  const hero: RagdomCharacter = sim.spawn({ position: [0, 0, 0], injury: { timeScale: 6 } });
   const walker = enableWalking(hero);
   enableGetUp(hero, { walker });
-  SinewSkin.create(hero, undefined, { parent: scene });
+  RagdomSkin.create(hero, undefined, { parent: scene });
   const picker = new CharacterPicker(sim);
   const aim = new DragAim();
 

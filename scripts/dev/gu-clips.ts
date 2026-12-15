@@ -1,11 +1,11 @@
 // Dev: build the built-in get-up clips, print the validation numbers per key and per bake, and write an HTML page of
 // side views of every key and of frames every 0.25 s (SVG; GU_FRONT=1 adds front and top views of the keys), and a
 // contact sheet (sheet-<parts>.html: one row per clip, 10 side views at even times with the stage and the planted contacts).
-//   npx tsx scripts/dev/gu-clips.ts [outDir] [clipName,...]     (SINEW_SPINE=4 for the 21-part rig)
+//   npx tsx scripts/dev/gu-clips.ts [outDir] [clipName,...]
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createRigInfo } from '../../src/rig/rigInfo.js';
-import { defaultHumanoid } from '../../src/rig/variants.js';
+import { HUMANOID } from '../../src/rig/humanoid.js';
 import { buildClip } from '../../src/behaviours/library/getup/author.js';
 import { BUILTIN_CLIPS } from '../../src/behaviours/library/getup/clips.js';
 import { forwardKinematics } from '../../src/behaviours/kinematics.js';
@@ -15,7 +15,7 @@ import { bodyCom } from '../../src/behaviours/library/getup/geom.js';
 
 const outDir = process.argv[2] ?? 'reports/gu-clips';
 const only = process.argv[3];
-const rig = createRigInfo(defaultHumanoid());
+const rig = createRigInfo(HUMANOID);
 const PS = 7;
 const st = new Float64Array(PS * rig.partCount);
 const sh = partShapes(rig);

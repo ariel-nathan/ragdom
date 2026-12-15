@@ -1,5 +1,5 @@
 // @ts-nocheck
-// Residual motion of a standing toned character and of a limp one (sleep tests). Usage: [SINEW_SPINE=4] npx tsx scripts/dev/s4-sleep.ts
+// Residual motion of a standing toned character and of a limp one (sleep tests). Usage: npx tsx scripts/dev/s4-sleep.ts
 import { createWorld } from '../../src/world/index.js';
 import { limp } from '../../src/behaviours/index.js';
 import { STATE_STRIDE } from '../../src/core/types.js';

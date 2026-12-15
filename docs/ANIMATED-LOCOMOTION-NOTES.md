@@ -27,7 +27,8 @@ injuryDirector.setLocomotion(anim);  // strength caps the speed; below stopStren
 A host supplies its own animation by passing any `GaitPoseSource` as `source` (joint rotations per step, root
 velocity, yaw rate, foot contact flags; optional `pelvisPosition`). The built-in placeholder is `createAnimatedGait(rig)`
 (the procedural gait plus stand / start / stop / turn in place through the same interface). Parts and joints are looked
-up by name; both rigs (19 parts, 21 with `spineSegments: 4`) are tested. The `GaitSample` contract (frames, units,
+up by name (the stock 21-part rig is tested; tables below that name 19 parts were measured before it became the only
+stock body). The `GaitSample` contract (frames, units,
 pose convention, contact and planting) is documented field by field in `gaitSource.ts`.
 
 A host that animates its own skeleton passes `createExternalPoseSource(rig, { clock: world })` as `source` and pushes
@@ -72,7 +73,7 @@ measurements, in [EXTERNAL-POSE-NOTES.md](EXTERNAL-POSE-NOTES.md).
 
 ## Numbers (measured, `npm run -s anim:report`, 19-part rig; reports/anim-final)
 
-All numbers below were measured in this worktree. Undisturbed: 3 seeds per scenario. Take-overs: 10 seeds per cell (seed
+All numbers below were measured on the code as it was when this note was written. Undisturbed: 3 seeds per scenario. Take-overs: 10 seeds per cell (seed
 shifts the disturbance by 0 to 0.7 s, so it lands at a different gait phase, and scales the speed by up to ±3 %).
 Determinism: 85/85 scenarios reproduce their seed-1 hash.
 

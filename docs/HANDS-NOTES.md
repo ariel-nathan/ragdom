@@ -109,7 +109,7 @@ no Hands or no edge is in reach. Results arrive in `handsOf(character).events` (
 Determinism: 133 seed-1 reruns per body, 0 hash mismatches on both bodies. No NaN. No grip step over capacity: the largest
 judged load/capacity on a surviving step is 1.000.
 
-| | 19 parts | 21 parts (SINEW_SPINE=4) |
+| | 19 parts | 21 parts (RAGDOM_SPINE=4) |
 |---|---|---|
 | all checks | 1324/1330 | 1325/1330 |
 | grab grid (18 knob positions × 2 hands + 1 kg prop per hand = 38 scenarios) | 380/380 attached, mean 0.53 s, all standing | 380/380, 0.53 s |

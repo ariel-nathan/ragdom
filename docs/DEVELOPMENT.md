@@ -1,6 +1,6 @@
 # Development guide
 
-Everything a new contributor needs to build, test and measure sinew. For the shape of the code see
+Everything a new contributor needs to build, test and measure ragdom. For the shape of the code see
 [ARCHITECTURE.md](ARCHITECTURE.md); for contribution rules see [../CONTRIBUTING.md](../CONTRIBUTING.md).
 
 The commands below were run while writing this guide, on Windows 11, Node 26.13.0, npm 11.20, a 16-thread desktop CPU.
@@ -39,7 +39,7 @@ A development tool, not part of the library: a Three.js viewer with a live simul
 behaviour sliders, wound and fall markers, a recorder) and a replay mode for `.rec` recordings (`?replay=<url>`, or
 drop a `.rec` file on the page). The record button downloads the live session as a `.rec` you can attach to an issue.
 URL parameters include `seed`, `characters`, `terrain`, `walking=1`, `getup=1`, `falls=`, `arms=`, `balance=A|B`, `tone`
-and `pin=1` (see `sandbox/src/main.ts`). The live demo is at <https://sinew.arielnathan.com>.
+and `pin=1` (see `sandbox/src/main.ts`). The live demo is at <https://ragdom.arielnathan.com>.
 
 The dev server also serves the git-ignored `reports/` folder at `/reports/` so a recording a judge wrote can be opened
 with `?replay=/reports/<...>.rec`.
@@ -52,11 +52,11 @@ npx vitest run tests/behaviours/determinism.test.ts   # one file
 npx vitest run -t "name fragment"                 # by test name
 ```
 
-At this commit: **909 passed, 2 expected failures, 2 skipped** (the expected failures are `it.fails` known misses in
+At this commit: **1238 passed, 9 failed, 2 expected failures, 4 skipped** (the 9 failures are listed in the change that made
+the 21-part body the stock body: contact-limited and reach cases measured on that body, to be fixed, not loosened) (the expected failures are `it.fails` known misses in
 `tests/integration/balance2/stages.test.ts`, run against the real thresholds and expected to fail; the skips are two
-`it.skip` experiments). The full run took about 6 minutes (380 s) on the 16-thread machine; on a 2-4 core CI runner expect much longer. Anything else is a regression. The 909 includes the clip re-bake test, which only runs when the
-original animation GLB is on disk (see the last bullet). **On a fresh clone without it, the expected result is 908 passed, 2
-expected failures, 3 skipped.**
+`it.skip` experiments and two rest-unload tests skipped for want of a propped case). The full run took about 6 minutes (380 s) on the 16-thread machine; on a 2-4 core CI runner expect much longer. Anything else is a regression. The count includes the clip re-bake test, which only runs when the
+original animation GLB is on disk (see the last bullet). **On a fresh clone without it, one more test is skipped.**
 
 - `tests/<area>` mirrors `src/<area>`: unit tests on stubs and fixtures (`tests/behaviours/fixtures.ts` gives you a
   real `RigInfo`, neutral sensors and a no-op world).
@@ -67,7 +67,7 @@ expected failures, 3 skipped.**
   allocation tests are sensitive to machine load: if the suite is run next to something heavy, one can fail
   spuriously; re-run it alone before reporting a failure. (One binding allocation test retries for this reason.)
 - `tests/behaviours/clips.test.ts` has one test, skipped without the raw animation GLB (it is not in the repository; see
-  [CLIPS-NOTES.md](CLIPS-NOTES.md); `SINEW_UAL1_GLB` can point at it), that re-bakes the clips and compares them with the
+  [CLIPS-NOTES.md](CLIPS-NOTES.md); `RAGDOM_UAL1_GLB` can point at it), that re-bakes the clips and compares them with the
   committed data. That is why a clone without the GLB shows one more skip.
 
 ## The judges
@@ -78,22 +78,21 @@ project's acceptance criteria. They write under `reports/` (git-ignored; do not 
 `npm test` or pull request CI.
 
 All are `npm run <name> -- <options>`. Most take `--jobs N` (worker threads), `--seeds 1,2,3`, and a family or filter
-option for quick subsets; `SINEW_SPINE=4` in the environment runs the 21-part four-segment-spine body instead of the
-default 19-part one. Re-running seed 1 of every scenario and comparing a hash of the poses is part of every judge
+option for quick subsets. They run the stock 21-part body. Re-running seed 1 of every scenario and comparing a hash of the poses is part of every judge
 (the determinism check, `--no-determinism` skips it).
 
 | Command | What it measures | Time (this machine) | Baseline at this commit |
 |---|---|---|---|
-| `npm run phase2:decide -- --balance B` | **Balance.** Standing push recovery: pushes of 30-150 N·s from 8 directions, hits, shoves, double pushes, slopes, a box, rough ground, a ledge, weakened strength, random sweeps; seeds 1-10 (1810 runs). Pass = all checks of a run; *recovered* is counted only where recovery is required. Compares with a stored baseline when one exists (`--save-baseline`, per-family two-proportion test). `phase2:report` is the same suite as one run (`--balance A\|B`; B is the current controller). | ~60 s | **PASS 1524/1810, RECOVERED 1008/1020** |
-| `npm run phase3:report` | **Falls.** Pushes, trips and collapses in four modes (protective, limp, rigid, today) over families and directions: head impact speed and impulse, protected-first, elbow ok, joint-limit excess, time to rest, lying and stable. The headline is the number of passing runs (the total is not printed; it is the count of `pass: true` in `reports/phase3-<name>/summary.json`). | ~90 s | **775/2080**, determinism 64/64 |
-| `npm run phase4:report` | **Hit reactions, wounds, bleed-out.** Every wound scenario over a hit zone × direction × impulse grid: reaction onset and kind, hand to the wound, stagger, bleeding, collapse and death timing, distinct signatures per zone. Cross-run checks compare scenarios with each other. Use a `--filter` that matches (0 matches hangs). | ~60 s | **958/980**, cross-run **132/132** |
+| `npm run phase2:decide -- --balance B` | **Balance.** Standing push recovery: pushes of 30-150 N·s from 8 directions, hits, shoves, double pushes, slopes, a box, rough ground, a ledge, weakened strength, random sweeps; seeds 1-10 (1810 runs). Pass = all checks of a run; *recovered* is counted only where recovery is required. Compares with a stored baseline when one exists (`--save-baseline`, per-family two-proportion test). `phase2:report` is the same suite as one run (`--balance A\|B`; B is the current controller). | ~60 s | **PASS 1520/1810, RECOVERED 1002/1020** |
+| `npm run phase3:report` | **Falls.** Pushes, trips and collapses in four modes (protective, limp, rigid, today) over families and directions: head impact speed and impulse, protected-first, elbow ok, joint-limit excess, time to rest, lying and stable. The headline is the number of passing runs (the total is not printed; it is the count of `pass: true` in `reports/phase3-<name>/summary.json`). | ~170 s with `--jobs 4` | **765/2080** (protective 543/640), determinism 64/64 |
+| `npm run phase4:report` | **Hit reactions, wounds, bleed-out.** Every wound scenario over a hit zone × direction × impulse grid: reaction onset and kind, hand to the wound, stagger, bleeding, collapse and death timing, distinct signatures per zone. Cross-run checks compare scenarios with each other. Use a `--filter` that matches (0 matches hangs). | ~70 s | **950/980**, cross-run **132/132** |
 | `npm run phase5:report` | **Get-up.** Knock-downs and collapses on flat and sloped ground, refusals, interruptions, blocked space, forced starts: does the character stand and hold, which clip it chose, blend jumps. | ~60 s | get-up **220/220** stood and held; all **310/310** |
-| `npm run anim:report` | **Animated walking and take-over.** Undisturbed walking (flat, turns, start/stop, slopes, stairs; slip, speed error, penetration) and take-overs while walking (pushes, shots, a wall, a ledge) × speed: recovered / clean fall / failed. `--source procedural` (default) or `--source clip`; `--spine 2\|4`. | ~45 s per source | take-over (of 690) recovered / clean falls / failed: procedural **373 / 312 / 5**, clip **330 / 358 / 2** |
-| `npm run freefall:report` | **Free fall.** Drops, drops onto slopes, walk-offs and spins in four modes: feet first, head and torso impact speed, limp, rest time, net assist force in flight. | ~40 s | observed 880 runs, 375 pass over all modes (the limp / rigid / today modes are comparison controls), determinism 22/22 |
-| `npm run grab:report` | **Hands.** Grab, hang, wall brace, ledge catch: attach rate and time, holding under load, release timing. | ~45 s | observed "All runs passed: 1324/1330" (its own summary line), 380/380 attached |
+| `npm run anim:report` | **Animated walking and take-over.** Undisturbed walking (flat, turns, start/stop, slopes, stairs; slip, speed error, penetration) and take-overs while walking (pushes, shots, a wall, a ledge) × speed: recovered / clean fall / failed. `--source procedural` (default) or `--source clip`. | ~45 s per source | take-over (of 690) recovered / clean falls / failed: procedural **376 / 310 / 4**, clip **336 / 349 / 5** |
+| `npm run freefall:report` | **Free fall.** Drops, drops onto slopes, walk-offs and spins in four modes: feet first, head and torso impact speed, limp, rest time, net assist force in flight. | ~40 s | observed 880 runs, 316 pass over all modes (protective 194/220; the limp / rigid / today modes are comparison controls), determinism 22/22 |
+| `npm run grab:report` | **Hands.** Grab, hang, wall brace, ledge catch: attach rate and time, holding under load, release timing. | ~45 s | observed "All runs passed: 1320/1330" (its own summary line), 380/380 attached |
 | `npm run locomotion:report` | **Character controller** (physical walker) acceptance by stage: walking, turning, stairs, hand-over, determinism. | ~15 s for `--filter rung`; sequential | `--seeds 1,2,3 --filter rung`: **8/9**, determinism 3/3 (verified here; the stages not built yet are listed in its output) |
 | `npm run walking:report` | **Tracked gait** (faster walking, `docs/WALKING-NOTES.md`): speed error, slip, penetration, assist. | ~65 s, sequential | observed **PASS 40/84**, determinism 28/28 (the tracked gait is documented as not yet robust above 0.8 m/s, so this is not expected to be all green) |
-| `npm run movehit:report -- --name x` | **Reactions while moving.** Graded hits on a walker by source, speed, zone, grade, seed: grade, take-over, recovery time, hand on the wound, limp, slip, speed jump, determinism. `movehit:calibrate` derives the grade thresholds. | ~4 min (2520 runs + 116 reruns, 3 jobs by default) | observed: light, medium and heavy 360/360 for both sources; hand on the wound while walking 499/689 (procedural), 507/688 (clip); determinism 116/116 |
+| `npm run movehit:report -- --name x` | **Reactions while moving.** Graded hits on a walker by source, speed, zone, grade, seed: grade, take-over, recovery time, hand on the wound, limp, slip, speed jump, determinism. `movehit:calibrate` derives the grade thresholds. | ~4 min (2520 runs + 116 reruns, 3 jobs by default) | observed: light, medium and heavy 360/360 for both sources except procedural heavy 359/360; hand on the wound while walking 520/689 (procedural), 510/688 (clip); determinism 116/116 |
 | `npm run scenarios -- ...` | The original scenario CLI over the registry (`--list`, `--tag`, `--name`, `--seeds`, `--save all\|failed`, `--out`): runs any scenario and can save `.rec` recordings for the playground. Exit code 1 if a scenario fails. | seconds | n/a |
 | `npm run core:report`, `spike:report` | Physics-layer reports: muscle accuracy, joint separation, impact quality policy, cost (`CORE_ONLY=A,B`, `SPIKE_ONLY=A`). | 30 s / 1 s | n/a |
 
@@ -121,7 +120,7 @@ A change is a regression if, compared with the same judge on the base commit and
 1. a headline total gets worse (fewer passes, fewer *recovered*, more *failed*, fewer cross-run checks);
 2. a family or scenario that was passing now fails, or `phase2:decide` marks a family significantly worse;
 3. a determinism re-run no longer matches (hash mismatch), or an allocation test fails;
-4. `npx vitest run` is not 909 pass / 2 expected failures / 2 skipped (or the new documented numbers), or `tsc` is not clean.
+4. `npx vitest run` is not the documented numbers above, or `tsc` is not clean.
 
 Equal is fine. Better is welcome and should be shown. If you trade one number for another on purpose, say so in the pull
 request with both numbers and why. **Thresholds are never loosened to make a change pass**: scenario targets

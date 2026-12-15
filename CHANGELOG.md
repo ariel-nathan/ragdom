@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While the major version is 0, minor releases may change the
 API; the changes are listed here.
 
-## [0.1.0] - Unreleased
+## [0.1.0] - 2026-12-15
 
 First release. Everything below exists in the code today; see `docs/API.md` for the API and `docs/INTEGRATION.md` for
 how to use it in a game.
@@ -16,8 +16,10 @@ how to use it in a game.
 - **Core (engine-agnostic TypeScript).** A fixed-step world (`createWorld`, 1/60 s steps, deterministic for a given seed
   and inputs) on a physics backend interface, with the Jolt Physics (WebAssembly) backend as the one implementation.
   Static colliders, props, raycasts, and per-step pose reads without allocation.
-- **Rig.** A 19-part humanoid (`HUMANOID`) with joint limits and mass distribution, plus a 21-part variant with a
-  four-segment spine (`createHumanoid({ spineSegments: 4 })`).
+- **Rig.** One stock humanoid (`HUMANOID`): 21 parts and 20 joints with a four-segment spine (lumbar and thoracic
+  joints each split into two that bend together), joint limits and mass distribution. Custom bodies are fitted from it
+  (`fitHumanoid`, `scaleHumanoid`) or given as your own `RigDefinition`; a definition with any other part count, for
+  example a two-segment trunk, still works.
 - **Muscles.** PD controllers on every joint with gravity compensation and inertia-scaled gains.
 - **Sensors.** Per-character sensing that the behaviours read (contacts, posture classification such as prone, supine and side).
 - **Behaviours.** A layered behaviour stack and a library: standing balance with recovery steps (`bodyBalanceB`, and the
@@ -32,8 +34,8 @@ how to use it in a game.
   hit or blocked. Both are opt-in.
 - **Hands and grabbing (opt-in).** A finger pose layer, a grip budget, grab and hang, wall brace and ledge catch, off
   unless the host creates `Hands`.
-- **Three.js binding (`/three`).** `SinewSim` (loads Jolt, owns the world and the fixed-step clock, render
-  interpolation), `SinewCharacter` with events, skeleton retargeting for any `SkinnedMesh` (`SinewSkin`, bone-name
+- **Three.js binding (`/three`).** `RagdomSim` (loads Jolt, owns the world and the fixed-step clock, render
+  interpolation), `RagdomCharacter` with events, skeleton retargeting for any `SkinnedMesh` (`RagdomSkin`, bone-name
   tables, a built-in mannequin), a debug view, pointer picking and `shoot`/`push` helpers, colliders from meshes
   (`addGround`, `addBoxCollider`, `addTrimeshCollider`, `addStaticMeshes`), and `enableWalking` / `enableGetUp`.
   `three` (0.187 or newer) is an optional peer dependency.
@@ -45,4 +47,4 @@ how to use it in a game.
 
 - Pre-1.0: the API is not frozen. Behaviour tuning (gains, thresholds) may change between minor versions.
 
-[0.1.0]: https://github.com/ariel-nathan/sinew/releases/tag/v0.1.0
+[0.1.0]: https://github.com/ariel-nathan/ragdom/releases/tag/v0.1.0

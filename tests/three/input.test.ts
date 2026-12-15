@@ -1,10 +1,10 @@
-/** Hit conversion: a ray / pointer / mesh hit on the character becomes a sinew hit, shot or push. */
+/** Hit conversion: a ray / pointer / mesh hit on the character becomes a ragdom hit, shot or push. */
 import * as THREE from 'three';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
-  AIM_SLOP_PX, CharacterPicker, DragAim, SinewSim, SinewSkin, addGround, distanceToShape, dragImpulse, hitImpulse, push, shoot,
+  AIM_SLOP_PX, CharacterPicker, DragAim, RagdomSim, RagdomSkin, addGround, distanceToShape, dragImpulse, hitImpulse, push, shoot,
 } from '../../src/three/index.js';
-import type { SinewCharacter } from '../../src/three/index.js';
+import type { RagdomCharacter } from '../../src/three/index.js';
 
 describe('distanceToShape', () => {
   it('capsule, box and sphere signed distances', () => {
@@ -36,11 +36,11 @@ describe('impulse helpers (playground numbers)', () => {
 });
 
 describe('picking and shooting a character', () => {
-  let sim: SinewSim;
-  let hero: SinewCharacter;
+  let sim: RagdomSim;
+  let hero: RagdomCharacter;
   let picker: CharacterPicker;
   beforeAll(async () => {
-    sim = await SinewSim.create({ seed: 1 });
+    sim = await RagdomSim.create({ seed: 1 });
     addGround(sim.world);
     hero = sim.spawn({ position: [0, 0, 0] });
     for (let i = 0; i < 30; i++) sim.update(1 / 60);
@@ -100,7 +100,7 @@ describe('picking and shooting a character', () => {
   });
 
   it('a hit on the drawn mesh is mapped to a part', () => {
-    const skin = SinewSkin.create(hero);
+    const skin = RagdomSkin.create(hero);
     sim.update(1 / 60);
     const hy = hero.frame[hero.partIndex('head') * 7 + 1]!;
     const rc = new THREE.Raycaster(new THREE.Vector3(0, hy, 3), new THREE.Vector3(0, 0, -1));

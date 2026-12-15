@@ -1,22 +1,22 @@
 /**
  * External pose source: the animated mode's kinematic body follows a pose the HOST draws with its own skeleton and its
- * own animation system, instead of sinew's clips. See docs/EXTERNAL-POSE-NOTES.md.
+ * own animation system, instead of ragdom's clips. See docs/EXTERNAL-POSE-NOTES.md.
  *
  *   const src = createExternalPoseSource(character.rig, { clock: world });
  *   const anim = new AnimatedLocomotion(world, character, { source: src });
  *   anim.enable();
  *   per rendered frame (after the host animated its skeleton for the time it will draw):
- *     for each bone that stands for a sinew part: src.setRotation('thigh_l', boneWorldQuat);
+ *     for each bone that stands for a ragdom part: src.setRotation('thigh_l', boneWorldQuat);
  *     src.setPelvisPosition(x, y, z);                 // the hips point (default), world, host coordinates
  *     src.commit(renderTime);                         // world.time clock (seconds)
  *   per physics step: world.step(); anim.update();    // the source predicts the pose to the step's end
  *
  * What the host pushes, per frame (any rate: 30, 60, 144 Hz, irregular):
  *  - world rotations of whichever rig parts it has, by part name or index (`setRotation`). A host bone's rest
- *    orientation need not match sinew's: `boneRest` gives, per part or for all, the world rotation the host's bone has
- *    when the character stands in sinew's rest pose at heading 0 (standing, arms hanging, facing +Z); the rest-relative
+ *    orientation need not match ragdom's: `boneRest` gives, per part or for all, the world rotation the host's bone has
+ *    when the character stands in ragdom's rest pose at heading 0 (standing, arms hanging, facing +Z); the rest-relative
  *    rotation is W = Q_host · boneRest⁻¹ (a host whose bones rest turned 180° about Y passes that one quaternion).
- *    `boneRest: 'rig'` = the host passes sinew's own part rotations (rig.partRestRotation included: what
+ *    `boneRest: 'rig'` = the host passes ragdom's own part rotations (rig.partRestRotation included: what
  *    readStates / forwardKinematics give).
  *  - one world position of the pelvis (`setPelvisPosition`): by default the hips point (the midpoint of the two hip joint
  *    centres, where most skeletons put their root / hips bone); `pelvisAnchor: 'com'` for the pelvis centre of mass, or
@@ -28,8 +28,8 @@
  * Parts the host did not set in a frame are DERIVED (`derive` overrides, per part):
  *  - parts on the trunk chain (the parts from the pelvis up to the head) between two given chain parts: slerp of the
  *    rest-relative world rotations of the nearest given chain parts below and above, at the fraction of the chain
- *    joints between them (19 parts with pelvis, spine_upper, head given: spine_lower = slerp(pelvis, spine_upper, 1/2),
- *    neck = slerp(spine_upper, head, 1/2); 21 parts: spine_lumbar / spine_lower / spine_thoracic at 1/4, 2/4, 3/4);
+ *    joints between them (stock rig with pelvis, spine_upper, head given: spine_lumbar / spine_lower / spine_thoracic at
+ *    1/4, 2/4, 3/4, neck = slerp(spine_upper, head, 1/2); a two-segment rig: spine_lower = slerp(pelvis, spine_upper, 1/2));
  *  - every other part (clavicles, a hand, a foot, the trunk above the last given chain part): the rest pose relative to
  *    its parent (W = W_parent: the joint at identity; the clavicles move with the chest).
  * Prediction: the physics step being prepared ends at clock.time + FIXED_DT. The pose is extrapolated there from the
@@ -45,7 +45,7 @@
  * Output (GaitSample): every joint from the derived / predicted pose (weight 1), an absolute `anchor` at the pelvis
  * (x, z, heading; ground y 0) with pelvisPosition = (0, pelvis y, 0), pelvisRotation in the heading frame, rootVelocity
  * and yawRate from the frames (heading frame), contact from the host or the sole heights. `plantFeet` (default false):
- * the animated mode then does no foot planting or leg IK (the body is the host's pose); true = sinew plants the feet.
+ * the animated mode then does no foot planting or leg IK (the body is the host's pose); true = ragdom plants the feet.
  * Allocation: nothing per part; arrays only at construction and when the set of parts the host gives changes. A few
  * tens of bytes per frame remain (doubles V8 boxes at call boundaries; measured, tests/behaviours/externalPose.test.ts).
  */
@@ -64,10 +64,10 @@ export type DeriveRule =
 export interface ExternalPoseOptions {
   /** The physics clock (pass the World): the step being prepared ends at clock.time + FIXED_DT. */
   readonly clock: { readonly time: number };
-  /** Plant feet and solve the legs (sinew's foot locking) instead of taking the legs from the host. Default false. */
+  /** Plant feet and solve the legs (ragdom's foot locking) instead of taking the legs from the host. Default false. */
   readonly plantFeet?: boolean;
-  /** The world rotation the host gives for a part when the body stands in sinew's rest pose at heading 0: one
-   *  quaternion for every part, per part name (others identity), or 'rig' (the host gives sinew's own part rotations).
+  /** The world rotation the host gives for a part when the body stands in ragdom's rest pose at heading 0: one
+   *  quaternion for every part, per part name (others identity), or 'rig' (the host gives ragdom's own part rotations).
    *  Default identity (the host gives rest-relative rotations). */
   readonly boneRest?: ArrayLike<number> | 'rig' | Readonly<Record<string, ArrayLike<number>>>;
   /** Per part name, how it is derived when the host does not set it (overrides the default rules above). */

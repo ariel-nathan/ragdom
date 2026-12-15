@@ -4,7 +4,7 @@ import {
   forwardKinematics, getHingeAngle, getSwingTwist, jointWorldPosition, mirrorJointIndex, mirrorPose, poseDistance,
   setAxisAngle, setHingeAngle, setIdentity, setQuat, setSwingTwist, type SwingTwistAngles,
 } from '../../src/behaviours/index.js';
-import { axisAngle, buildRig, DEG, quatAngle } from './fixtures.js';
+import { axisAngle, buildRig, DEG, poseLimitViolation, quatAngle } from './fixtures.js';
 import { createLimitFrames, limitViolation } from '../../src/rig/limits.js';
 import { qConj, qMul } from '../../src/core/math.js';
 
@@ -29,9 +29,9 @@ const restDown = (part: string): number[] => {
 };
 
 describe('rig fixture', () => {
-  it('has 19 parts / 18 joints with the expected names', () => {
-    expect(rig.partCount).toBe(19);
-    expect(J).toBe(18);
+  it('has 21 parts / 20 joints with the expected names', () => {
+    expect(rig.partCount).toBe(21);
+    expect(J).toBe(20);
     for (const n of ['lumbar', 'thoracic', 'neck', 'head', 'hip_l', 'hip_r', 'knee_l', 'elbow_r', 'shoulder_l', 'ankle_r']) j(n);
   });
 });
@@ -111,6 +111,8 @@ describe('swing-twist', () => {
     const frames = createLimitFrames(rig);
     const violation = (p: Float32Array, k: number): number => {
       const f = frames[k]!;
+      // split spine leader: the pair's halves (sqrt(D)) against the half's limits; trunk rest frames are identity
+      if (rig.jointNames[k] === 'lumbar' || rig.jointNames[k] === 'thoracic') return poseLimitViolation(rig, frames, k, q(p, k));
       return limitViolation(f, qMul(qMul(qConj(f.rp0), q(p, k)), f.rc0));
     };
     const r = createRng(5);

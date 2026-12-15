@@ -12,9 +12,9 @@ const withParts = (parts: PartDef[], over: Partial<RigDefinition> = {}): RigDefi
 describe('humanoid rig definition', () => {
   const rig = createRigInfo(HUMANOID);
 
-  it('has 19 parts / 18 joints, 75 kg, roles and regions', () => {
-    expect(rig.partCount).toBe(19);
-    expect(rig.jointCount).toBe(18);
+  it('has 21 parts / 20 joints, 75 kg, roles and regions', () => {
+    expect(rig.partCount).toBe(21);
+    expect(rig.jointCount).toBe(20);
     expect(rig.totalMass).toBeCloseTo(75, 3);
     expect(rig.partNames[rig.chest]).toBe('spine_upper');
     expect(rig.partNames[rig.footR]).toBe('foot_r');
@@ -23,8 +23,7 @@ describe('humanoid rig definition', () => {
       for (const p of ['clavicle', 'upperarm', 'forearm', 'hand']) expect(region(`${p}_${s}`)).toBe(`arm_${s}`);
       for (const p of ['thigh', 'shin', 'foot']) expect(region(`${p}_${s}`)).toBe(`leg_${s}`);
     }
-    expect(region('spine_lower')).toBe('spine');
-    expect(region('spine_upper')).toBe('spine');
+    for (const p of ['spine_lumbar', 'spine_lower', 'spine_thoracic', 'spine_upper']) expect(region(p)).toBe('spine');
     expect(region('neck')).toBe('neck');
     expect(region('head')).toBe('head');
     expect(region('pelvis')).toBe('pelvis');
@@ -90,12 +89,12 @@ describe('buildRig', () => {
     b.createBody({ name: 'g', motion: 'static', layer: 'world', shape: { kind: 'box', halfExtents: [50, 1, 50] }, position: [0, -1, 0], rotation: [0, 0, 0, 1] });
     const heading = Math.PI / 2;
     const built = buildRig(b, rig, { position: [2, 0.002, 3], heading, group: 0, allowSleep: false });
-    expect(built.bodies.length).toBe(19);
-    expect(built.joints.length).toBe(18);
-    const poses = new Float32Array(19 * POSE_STRIDE);
+    expect(built.bodies.length).toBe(21);
+    expect(built.joints.length).toBe(20);
+    const poses = new Float32Array(rig.partCount * POSE_STRIDE);
     b.readPoses(built.bodies, poses);
     const hq = qAxisAngle([0, 1, 0], heading);
-    for (let i = 0; i < 19; i++) {
+    for (let i = 0; i < rig.partCount; i++) {
       const p0 = rig.partRestPosition;
       // heading +90 deg maps rest (x, z) to (z, -x)
       expect(poses[i * 7]).toBeCloseTo(2 + p0[i * 3 + 2]!, 4);
@@ -104,11 +103,11 @@ describe('buildRig', () => {
       expect(qAngleBetween(Array.from(poses.subarray(i * 7 + 3, i * 7 + 7)), want)).toBeLessThan(1e-3);
     }
     // relative rotations read back as the rest relative rotations; hold them for 1 s
-    const rel = new Float32Array(18 * 4);
+    const rel = new Float32Array(rig.jointCount * 4);
     b.readJointRotations(built.joints, rel);
     b.setJointTargets(built.joints, rel);
-    const drives = new Float32Array(18 * 3);
-    for (let j = 0; j < 18; j++) drives.set([rig.jointStiffness[j]!, 2 * Math.sqrt(rig.jointStiffness[j]! * rig.jointChainInertia[j]!), rig.jointMaxTorque[j]!], j * 3);
+    const drives = new Float32Array(rig.jointCount * 3);
+    for (let j = 0; j < rig.jointCount; j++) drives.set([rig.jointStiffness[j]!, 2 * Math.sqrt(rig.jointStiffness[j]! * rig.jointChainInertia[j]!), rig.jointMaxTorque[j]!], j * 3);
     b.setJointDrives(built.joints, drives);
     for (let i = 0; i < 60; i++) b.step(FIXED_DT);
     b.readPoses(built.bodies, poses);

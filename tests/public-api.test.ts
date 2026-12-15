@@ -1,5 +1,5 @@
 /**
- * Guards the documented public surface: every name below must be exported by src/index.ts (and so by dist/sinew.js).
+ * Guards the documented public surface: every name below must be exported by src/index.ts (and so by dist/ragdom.js).
  * Adding an export is fine and needs no change here unless it should be guaranteed; removing or renaming one fails this
  * test. Names are grouped by what they are (functions, classes, constants and namespaces).
  */
@@ -8,7 +8,7 @@ import * as api from '../src/index.js';
 import type {
   World, Character, RigInfo, RigDefinition, WorldOptions, SpawnOptions, ControlFrame, Vec3, Quat, BehaviourDef,
   AnimatedLocomotionOptions, AnimMode, GetUpPoseSource, GaitPoseSource, HandsOptions, GrabTarget, HitInput, InjuryDirectorOptions,
-  FallParams, SinewSimOptions, SinewEventMap, PhysicsBackend,
+  FallParams, RagdomSimOptions, RagdomEventMap, PhysicsBackend,
 } from '../src/index.js';
 
 const FUNCTIONS = [
@@ -20,9 +20,9 @@ const FUNCTIONS = [
   'createArmIKResult', 'createAssistBuffer', 'createBehaviourStack', 'createBodyFall', 'createClip',
   'createClipFrame', 'createClipGait', 'createControlFrame', 'createGaitParams', 'createGaitSample',
   'createGaitTracker', 'createGetUpSample', 'createHandPoses', 'createHitReactionDef', 'createHoldPose',
-  'createHumanoid', 'createInjuryConditionDef', 'createJoltBackend', 'createLocomotionController', 'createPose',
+  'createInjuryConditionDef', 'createJoltBackend', 'createLocomotionController', 'createPose',
   'createProceduralGait', 'createProceduralReference', 'createReferenceOutput', 'createRigInfo', 'createRng',
-  'createWorld', 'createWorldWith', 'decodeClipPack', 'defaultHumanoid', 'defineBehaviour', 'definePose',
+  'createWorld', 'createWorldWith', 'decodeClipPack', 'defineBehaviour', 'definePose',
   'describeAnatomy', 'describeBehaviour', 'describeRest', 'enableGetUp', 'enableWalking', 'encodeClipPack',
   'forwardKinematics', 'frameJointCount', 'froude', 'gaitAt', 'getHingeAngle', 'getJointAngles', 'getQuat',
   'getSwingTwist', 'gripCurlForRadius', 'handPoint', 'handsOf', 'headingQuat', 'jointDofs', 'jointWorldPosition',
@@ -41,7 +41,7 @@ const CLASSES = [
   'AirborneStage', 'AnimPoseSolver', 'AnimatedGetUp', 'AnimatedLocomotion', 'BodyFall', 'CharacterController',
   'ClipSampler', 'EdgeRegistry', 'Envelope', 'FingerPose', 'FixedStepper', 'GetUpPlayer', 'GetUpSelector',
   'GripBudget', 'Hands', 'Hysteresis', 'InjuryBodyState', 'InjuryDirector', 'InjuryModel', 'KeyframeClip',
-  'LowPass', 'MoveReactions', 'SinewCharacter', 'SinewEmitter', 'SinewGetUp', 'SinewSim', 'SinewWalker',
+  'LowPass', 'MoveReactions', 'RagdomCharacter', 'RagdomEmitter', 'RagdomGetUp', 'RagdomSim', 'RagdomWalker',
   'SmoothNoise', 'SpringSmoother', 'SpringSmoother3', 'Timer',
 ];
 
@@ -95,14 +95,14 @@ describe('public API (src/index.ts)', () => {
     expect(api.FIXED_DT).toBeCloseTo(1 / 60, 12);
     expect(api.POSE_STRIDE).toBe(7);
     expect(api.STATE_STRIDE).toBe(13);
-    expect(api.HUMANOID.parts.length).toBe(19);
+    expect(api.HUMANOID.parts.length).toBe(21);
   });
 
   it('exports the types a host names (compile-time only)', () => {
     // A type import that does not exist fails the typecheck; this only keeps the imports used.
     type Used = [World, Character, RigInfo, RigDefinition, WorldOptions, SpawnOptions, ControlFrame, Vec3, Quat, BehaviourDef<never>,
       AnimatedLocomotionOptions, AnimMode, GetUpPoseSource, GaitPoseSource, HandsOptions, GrabTarget, HitInput,
-      InjuryDirectorOptions, FallParams, SinewSimOptions, SinewEventMap, PhysicsBackend];
+      InjuryDirectorOptions, FallParams, RagdomSimOptions, RagdomEventMap, PhysicsBackend];
     const probe: Used | undefined = undefined;
     expect(probe).toBeUndefined();
   });

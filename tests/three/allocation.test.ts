@@ -7,7 +7,7 @@
 import v8 from 'node:v8';
 import { describe, expect, it } from 'vitest';
 import { FIXED_DT } from '../../src/core/types.js';
-import { SinewDebugView, SinewSim, SinewSkin, addGround, lerpPoseFrame } from '../../src/three/index.js';
+import { RagdomDebugView, RagdomSim, RagdomSkin, addGround, lerpPoseFrame } from '../../src/three/index.js';
 
 const heap = (): number => (v8.getHeapStatistics() as unknown as { total_allocated_bytes: number }).total_allocated_bytes;
 
@@ -28,11 +28,11 @@ function bytesPerCall(n: number, f: () => void, stopAt: number, rounds = 10): nu
 describe('no allocation per frame in the binding', () => {
   // retried: the byte counter is disturbed when the whole suite runs in parallel on a busy machine (passes alone)
   it('interpolation, skin, debug view and pose reads', { retry: 3 }, async () => {
-    const sim = await SinewSim.create({ seed: 1 });
+    const sim = await RagdomSim.create({ seed: 1 });
     addGround(sim.world);
     const hero = sim.spawn({ position: [0, 0, 0] });
-    const skin = SinewSkin.create(hero);
-    const debug = new SinewDebugView(hero);
+    const skin = RagdomSkin.create(hero);
+    const debug = new RagdomDebugView(hero);
     hero.hit({ part: 'thigh_l', direction: [0, 0, -1], impulse: 10 }); // a wound dot to place
     for (let i = 0; i < 20; i++) sim.update(FIXED_DT);
     const lerp = bytesPerCall(60000, () => lerpPoseFrame(hero.posePrev, hero.poseCurr, 0.37, hero.frame, hero.partCount), 6);

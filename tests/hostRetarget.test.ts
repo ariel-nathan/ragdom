@@ -2,7 +2,7 @@
  * docs/HOSTS.md: the retargeting recipe for a host with its own skeleton. The function in the guide is read out of the
  * markdown and run here, against a real world, so the text cannot drift from what works.
  *
- *  - a toy host built at sinew's own proportions: every driven bone must land on the simulated joint (this needs the
+ *  - a toy host built at ragdom's own proportions: every driven bone must land on the simulated joint (this needs the
  *    rest-orientation term: the clavicles have a 90 degree rest orientation);
  *  - the same host at 1.2x proportions: every segment keeps the host's own length, whatever the pose;
  *  - blend and follow bones;
@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
-import { POSE_STRIDE, bodyBalanceB, createHumanoid, createWorld, HUMANOID } from '../src/index.js';
+import { POSE_STRIDE, bodyBalanceB, createWorld, HUMANOID } from '../src/index.js';
 import type { Character, RigInfo, World } from '../src/index.js';
 
 vi.setConfig({ testTimeout: 120000 });
@@ -56,10 +56,10 @@ function toyHost(rig: RigInfo, scale: number): { bones: HostBone[]; rootOffset: 
   return { bones, rootOffset, anchors };
 }
 
-async function standingAndPushed(def?: ReturnType<typeof createHumanoid>): Promise<{ world: World; c: Character; poses: Float32Array }> {
+async function standingAndPushed(): Promise<{ world: World; c: Character; poses: Float32Array }> {
   const world = await createWorld({ seed: 5 });
   world.addStatic({ shape: { kind: 'box', halfExtents: [20, 0.5, 20] }, position: [0, -0.5, 0] });
-  const c = world.spawnCharacter({ position: [1, 0, -2], heading: 0.7, ...(def ? { definition: def } : {}) });
+  const c = world.spawnCharacter({ position: [1, 0, -2], heading: 0.7 });
   c.behaviours.start(bodyBalanceB);
   for (let i = 0; i < 40; i++) world.step();
   c.applyImpulse('spine_upper', [45, 5, 25]);
@@ -69,11 +69,11 @@ async function standingAndPushed(def?: ReturnType<typeof createHumanoid>): Promi
   return { world, c, poses };
 }
 
-describe.each([['19 parts', undefined], ['21 parts', createHumanoid({ spineSegments: 4 })]])('docs/HOSTS.md retarget, %s', (_n, def) => {
+describe('docs/HOSTS.md retarget', () => {
   const { retarget, qmul, qrot } = loadRetarget();
 
-  it('at sinew proportions every driven bone lands on the simulated joint', async () => {
-    const { world, c, poses } = await standingAndPushed(def);
+  it('at ragdom proportions every driven bone lands on the simulated joint', async () => {
+    const { world, c, poses } = await standingAndPushed();
     const rig = c.rig;
     const host = toyHost(rig, 1);
     const out: Out[] = host.bones.map(() => ({ pos: [0, 0, 0], rot: [0, 0, 0, 1], motion: [0, 0, 0, 1] }));
@@ -111,7 +111,7 @@ describe.each([['19 parts', undefined], ['21 parts', createHumanoid({ spineSegme
   });
 
   it('at 1.2x proportions every segment keeps the host length, in any pose', async () => {
-    const { world, c, poses } = await standingAndPushed(def);
+    const { world, c, poses } = await standingAndPushed();
     const rig = c.rig;
     const host = toyHost(rig, 1.2);
     const out: Out[] = host.bones.map(() => ({ pos: [0, 0, 0], rot: [0, 0, 0, 1], motion: [0, 0, 0, 1] }));
@@ -125,7 +125,7 @@ describe.each([['19 parts', undefined], ['21 parts', createHumanoid({ spineSegme
   });
 
   it('blend and follow bones', async () => {
-    const { world, c, poses } = await standingAndPushed(def);
+    const { world, c, poses } = await standingAndPushed();
     const rig = c.rig;
     const host = toyHost(rig, 1);
     const sl = rig.partIndex('spine_lower'), su = rig.partIndex('spine_upper'), hand = rig.partIndex('hand_l');
@@ -157,7 +157,7 @@ describe('docs/HOSTS.md axis conversion', () => {
   const { qrot } = loadRetarget();
   const axisAngle = (axis: V3, a: number): Q4 => { const l = len(axis), s = Math.sin(a / 2) / l; return [axis[0] * s, axis[1] * s, axis[2] * s, Math.cos(a / 2)]; };
 
-  // B: columns are where sinew's +X, +Y, +Z land. Each case: rotate a vector in sinew, convert; or convert, rotate in host.
+  // B: columns are where ragdom's +X, +Y, +Z land. Each case: rotate a vector in ragdom, convert; or convert, rotate in host.
   const cases: [string, number[][]][] = [
     ['facing -Z, Y up', [[-1, 0, 0], [0, 1, 0], [0, 0, -1]]],
     ['Z up, facing +Y, left at -X', [[-1, 0, 0], [0, 0, 1], [0, 1, 0]]],
@@ -165,9 +165,9 @@ describe('docs/HOSTS.md axis conversion', () => {
   ];
   it.each(cases)('%s: converting the rotation turns the converted vectors the same way', (_n, B) => {
     const q = axisAngle([0.3, -0.8, 0.5], 1.1), v: V3 = [0.4, -1.2, 0.7];
-    const viaSinew = mul(B, qrot(q, v));                 // rotate in sinew, then convert the result
+    const viaRagdom = mul(B, qrot(q, v));                 // rotate in ragdom, then convert the result
     const viaHost = qrot(convertQuat(B, q), mul(B, v));  // convert both, rotate in the host
-    for (let k = 0; k < 3; k++) expect(viaHost[k]!).toBeCloseTo(viaSinew[k]!, 12);
+    for (let k = 0; k < 3; k++) expect(viaHost[k]!).toBeCloseTo(viaRagdom[k]!, 12);
   });
   it('the documented examples have the documented determinants', () => {
     expect(det(cases[0]![1])).toBe(1);

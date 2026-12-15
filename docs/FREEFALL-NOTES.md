@@ -146,7 +146,7 @@ That is 22 scenarios. Each runs 10 seeds in 4 modes (protective = today's bodyFa
 - Stands: all 20 drops ≤ 0.6 m stand, flat and slope (base: the 0.6 m slope drop failed 5/10).
 - Net assist: 0.00 N everywhere.
 
-**21-part body (`SINEW_SPINE=4`)**
+**21-part body (`RAGDOM_SPINE=4`)**
 
 The protective base is `P3_FALL='{"air":false}'` (stage off). On the 19-part body that setting is hash-identical to main
 in all 220 protective runs, so it stands in for main's code on this body.

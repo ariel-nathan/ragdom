@@ -21,13 +21,13 @@ import { describe, expect, it } from 'vitest';
 import { STATE_STRIDE } from '../../../src/core/types.js';
 import { createWorld } from '../../../src/world/index.js';
 import { createJoltBackend } from '../../../src/backend/jolt/index.js';
-import { defaultHumanoid } from '../../../src/rig/variants.js';
+import { HUMANOID } from '../../../src/rig/humanoid.js';
 import { mirrorPartName } from '../../../src/rig/mirrorAudit.js';
 import type { RigDefinition } from '../../../src/rig/types.js';
 import type { Character, World } from '../../../src/world/types.js';
 
 /** The humanoid with every right part created before its left twin (bodies and joints). */
-const BASE = defaultHumanoid(); // today's humanoid (the spine4 variant with SINEW_SPINE=4)
+const BASE = HUMANOID;
 const SWAPPED: RigDefinition = {
   ...BASE,
   parts: (() => {

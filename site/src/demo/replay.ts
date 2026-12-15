@@ -4,9 +4,9 @@
  * rendered off screen and copied into that panel's own 2D canvas, so the page holds two WebGL contexts at most.
  */
 import * as THREE from 'three';
-import { SinewSkin, SinewSkinSource } from '../../../src/three/skin';
-import type { SinewCharacter } from '../../../src/three/character';
-import { defaultHumanoid } from '../../../src/rig/variants';
+import { RagdomSkin, RagdomSkinSource } from '../../../src/three/skin';
+import type { RagdomCharacter } from '../../../src/three/character';
+import { HUMANOID } from '../../../src/rig/humanoid';
 import type { ClipMeta } from '../clipcodec';
 import { PART } from '../player2d';
 import type { ClipPlayer, Draw3D } from '../player2d';
@@ -24,10 +24,10 @@ export function createReplay(): Draw3D {
   const camera = new THREE.PerspectiveCamera(FOV, 1, 0.1, 80);
 
   // the mannequin, posed from clip frames instead of a simulated character
-  const def = defaultHumanoid();
+  const def = HUMANOID;
   const P = def.parts.length;
-  const body = { rig: { def, partCount: P }, addView() {}, removeView() {} } as unknown as SinewCharacter;
-  const skin = new SinewSkin(body, SinewSkinSource.mannequin(def), { parent: look.scene }, true);
+  const body = { rig: { def, partCount: P }, addView() {}, removeView() {} } as unknown as RagdomCharacter;
+  const skin = new RagdomSkin(body, RagdomSkinSource.mannequin(def), { parent: look.scene }, true);
 
   const woundGeo = new THREE.SphereGeometry(0.02, 12, 8);
   const woundMat = new THREE.MeshBasicMaterial({ color: RED });

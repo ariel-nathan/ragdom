@@ -1,8 +1,7 @@
-/** Dev: bytes per step of a whole get-up playback (the test's case), per rig; PROFILE=1 lists allocation sites. */
+/** Dev: bytes per step of a whole get-up playback (the test's case), PROFILE=1 lists allocation sites. */
 import v8 from 'node:v8';
 import { HUMANOID } from '../../src/rig/humanoid.js';
 import { createRigInfo } from '../../src/rig/rigInfo.js';
-import { createHumanoid } from '../../src/rig/variants.js';
 import { builtinLibrary } from '../../src/behaviours/library/getup/select.js';
 import { createGetUpSample } from '../../src/behaviours/library/getup/clip.js';
 import { GetUpPlayer } from '../../src/behaviours/library/getup/player.js';
@@ -12,7 +11,7 @@ const FLAT = { raycast(o: readonly number[], d: readonly number[], max: number, 
   if (d[1]! >= 0) return false; const t = o[1]! / -d[1]!; if (t > max) return false;
   out.point[0] = o[0]! + t * d[0]!; out.point[1] = 0; out.point[2] = o[2]! + t * d[2]!; out.normal[0] = 0; out.normal[1] = 1; out.normal[2] = 0; out.distance = t; return true; } };
 const heap = (): number => (v8.getHeapStatistics() as unknown as { total_allocated_bytes: number }).total_allocated_bytes;
-for (const [label, rig] of [['19', createRigInfo(HUMANOID)], ['21', createRigInfo(createHumanoid({ spineSegments: 4 }))]] as const) {
+for (const [label, rig] of [['21', createRigInfo(HUMANOID)]] as const) {
   const src = builtinLibrary(rig).find((s) => s.name === (process.env.CLIP ?? 'prone'))!;
   const smp = createGetUpSample(rig); src.sample(0, smp);
   const yaw = 0.3, ox = 0.5, oz = 0.5;
@@ -38,7 +37,7 @@ for (const [label, rig] of [['19', createRigInfo(HUMANOID)], ['21', createRigInf
   }
   const srt = [...res].sort((x, y) => x - y);
   console.log(label, 'parts, B/step per window of', W, 'plays:', res.map((x) => x.toFixed(0)).join(' '), 'median', srt[srt.length >> 1]!.toFixed(0), 'max', srt[srt.length - 1]!.toFixed(0));
-  if (process.env.PROFILE && label === '19') {
+  if (process.env.PROFILE) {
     const { Session } = await import('node:inspector/promises');
     const se = new Session(); se.connect();
     await se.post('HeapProfiler.startSampling', { samplingInterval: 32, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true } as never);

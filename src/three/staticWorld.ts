@@ -32,7 +32,7 @@ export type MeshColliderMode = 'box' | 'plane' | 'trimesh' | 'ignore';
 
 export interface StaticMeshesOptions extends PlaneColliderOptions {
   /**
-   * Decide per mesh. Default: a mesh with `userData.sinew` set to a mode uses it; BoxGeometry -> 'box'; PlaneGeometry ->
+   * Decide per mesh. Default: a mesh with `userData.ragdom` set to a mode uses it; BoxGeometry -> 'box'; PlaneGeometry ->
    * 'plane'; everything else -> 'trimesh'. Return 'ignore' to skip a mesh (decoration, triggers).
    */
   readonly mode?: (mesh: THREE.Mesh) => MeshColliderMode | undefined;
@@ -120,7 +120,7 @@ export function addTrimeshCollider(world: World, mesh: THREE.Mesh, options: Coll
 }
 
 function defaultMode(mesh: THREE.Mesh): MeshColliderMode {
-  const tag = mesh.userData?.sinew as MeshColliderMode | undefined;
+  const tag = mesh.userData?.ragdom as MeshColliderMode | undefined;
   if (tag === 'box' || tag === 'plane' || tag === 'trimesh' || tag === 'ignore') return tag;
   const g = mesh.geometry as THREE.BufferGeometry & { type?: string };
   if (g.type === 'BoxGeometry') return 'box';

@@ -191,7 +191,7 @@ animated walker, another reaction gain or a different hit lowers them (a game in
 ## Saving and restoring
 
 ```ts
-const state = injury.serialize();                       // plain JSON-safe data, { format: 'sinew.injury', version: 1, ... }
+const state = injury.serialize();                       // plain JSON-safe data, { format: 'ragdom.injury', version: 1, ... }
 localStorage.setItem(key, JSON.stringify(state));
 // later, on a freshly spawned character (balance running):
 const injury2 = InjuryDirector.restore(character, JSON.parse(localStorage.getItem(key)!), { onEvent, locomotion });

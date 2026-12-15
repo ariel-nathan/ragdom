@@ -1,22 +1,21 @@
 /**
  * Retarget maths: the skeleton fit driven by physics body poses. A known pose goes in, bone transforms come out, and an
  * independent recomputation (rest offsets from the rig definition) must agree; then the body poses are recovered from the
- * bones (round trip). Both the 19-part and the 21-part body, and the Three.js skin layer on top.
+ * bones (round trip). The stock 21-part body, and the Three.js skin layer on top.
  */
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { HUMANOID } from '../../src/rig/humanoid.js';
-import { createHumanoid } from '../../src/rig/variants.js';
 import type { RigDefinition } from '../../src/rig/types.js';
 import { SkeletonFit } from '../../src/skeleton/fit.js';
 import { buildMannequin } from '../../src/skeleton/mannequin.js';
 import { m4Decompose } from '../../src/skeleton/math.js';
-import { SinewSkinSource } from '../../src/three/skin.js';
+import { RagdomSkinSource } from '../../src/three/skin.js';
 import { buildBoneMap } from '../../src/three/boneMap.js';
 import { lcg, mixamoToy, qaxis, qangle, qconj, qmul, qrot } from './helpers.js';
 import type { Q } from './helpers.js';
 
-const RIGS: [string, RigDefinition][] = [['19 parts', HUMANOID], ['21 parts', createHumanoid({ spineSegments: 4 })]];
+const RIGS: [string, RigDefinition][] = [['21 parts', HUMANOID]];
 
 /** Pose frame (7 floats per part): the rest pose moved by `move(part rest position, rest rotation)`. */
 function frameOf(rig: RigDefinition, move: (pos: number[], rot: Q, i: number) => { pos: number[]; rot: Q }): Float32Array {
@@ -114,7 +113,7 @@ describe('a model skeleton (Mixamo names, T-pose) fitted to the rig', () => {
   for (const [name, rig] of RIGS) {
     it(`${name}: joints land on the rig anchors, the mesh is scaled to the rig, limbs follow their bodies`, () => {
       const toy = mixamoToy();
-      const src = SinewSkinSource.fromModel(toy.root, rig);
+      const src = RagdomSkinSource.fromModel(toy.root, rig);
       expect(src.boneMap!.missingParts).toEqual([]);
       const fit = src.makeFit();
       rig.parts.forEach((part, p) => {
@@ -146,7 +145,7 @@ describe('a model skeleton (Mixamo names, T-pose) fitted to the rig', () => {
   it('explicit bone map overrides and a blended middle spine bone', () => {
     const toy = mixamoToy();
     const parents = toy.mesh.skeleton.bones.map((b) => toy.mesh.skeleton.bones.indexOf(b.parent as THREE.Bone));
-    const map = buildBoneMap(toy.names, parents, createHumanoid({ spineSegments: 4 }), { table: 'mixamo' });
+    const map = buildBoneMap(toy.names, parents, HUMANOID, { table: 'mixamo' });
     // 3 spine bones over 4 trunk parts: first and last on the ends, the middle one blends parts 1 and 2 at t = 0.5
     expect(map.drives.get('mixamorig:Spine')).toEqual({ kind: 'part', part: 'spine_lumbar' });
     expect(map.drives.get('mixamorig:Spine2')).toEqual({ kind: 'part', part: 'spine_upper' });
@@ -156,10 +155,10 @@ describe('a model skeleton (Mixamo names, T-pose) fitted to the rig', () => {
   });
 });
 
-describe('SinewSkin bones against the fit (Three.js layer)', () => {
+describe('RagdomSkin bones against the fit (Three.js layer)', () => {
   it('the skinned vertices of a mannequin part move with their body', () => {
     const rig = HUMANOID;
-    const src = SinewSkinSource.mannequin(rig);
+    const src = RagdomSkinSource.mannequin(rig);
     const fit = src.makeFit();
     const rnd = lcg(3);
     const frame = frameOf(rig, (pos, rot) => {

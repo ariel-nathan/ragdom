@@ -1,27 +1,27 @@
 /**
- * Three.js binding of sinew (`sinew/three`). `three` is a peer dependency; everything else comes with the core.
+ * Three.js binding of ragdom (`ragdom/three`). `three` is a peer dependency; everything else comes with the core.
  *
- *   import { SinewSim, SinewSkin, addGround, CharacterPicker, shoot } from 'sinew/three';
+ *   import { RagdomSim, RagdomSkin, addGround, CharacterPicker, shoot } from 'ragdom/three';
  *
- * Engine-agnostic parts (no Three.js import): SinewSim, SinewCharacter, events, interpolation, bone maps, walking.
+ * Engine-agnostic parts (no Three.js import): RagdomSim, RagdomCharacter, events, interpolation, bone maps, walking.
  * Three.js parts: skins, debug view, input helpers, static world helpers.
  */
 // simulation driver
-export { SinewSim, type SinewSimOptions } from './sim.js';
+export { RagdomSim, type RagdomSimOptions } from './sim.js';
 export {
-  SinewCharacter, type SpawnCharacterOptions, type SinewHitRequest, type SinewPlugin, type SinewView,
+  RagdomCharacter, type SpawnCharacterOptions, type RagdomHitRequest, type RagdomPlugin, type RagdomView,
 } from './character.js';
 export { FixedStepper, lerpPoseFrame, type FixedStepperOptions } from './interpolate.js';
-export { SinewEmitter, type SinewEventMap, type SinewEventType, type SinewEventBase, type SinewListener } from './events.js';
+export { RagdomEmitter, type RagdomEventMap, type RagdomEventType, type RagdomEventBase, type RagdomListener } from './events.js';
 // opt-in features (kept apart so unused ones are not bundled)
-export { enableWalking, enableGetUp, SinewWalker, SinewGetUp, type WalkingOptions, type GetUpOptions } from './walking.js';
+export { enableWalking, enableGetUp, RagdomWalker, RagdomGetUp, type WalkingOptions, type GetUpOptions } from './walking.js';
 // retargeting
 export { buildBoneMap, distributeSpine, BONE_TABLES, type BoneMap, type BoneMapOptions, type BoneNameTable, type BoneTableName } from './boneMap.js';
 export {
-  SinewSkin, SinewSkinSource, type SkinOptions, type SkinSourceOptions, type MannequinOptions,
+  RagdomSkin, RagdomSkinSource, type SkinOptions, type SkinSourceOptions, type MannequinOptions,
 } from './skin.js';
 // debug drawing
-export { SinewDebugView, type DebugViewOptions } from './debug.js';
+export { RagdomDebugView, type DebugViewOptions } from './debug.js';
 // input
 export {
   CharacterPicker, DragAim, shoot, push, dragImpulse, hitImpulse, distanceToShape,

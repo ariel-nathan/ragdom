@@ -1,14 +1,14 @@
 /**
  * Baked animation clips (locomotion/animated/clip.ts, clips/ual1.ts) and the clip gait (clipGait.ts): pack round trip,
- * mirroring, retargeted walk feet on the ground with little slip, allocation-free sampling, the gait interface on both
- * rigs. The bake determinism test runs only when the source GLB is present (it is not in the repository).
+ * mirroring, retargeted walk feet on the ground with little slip, allocation-free sampling, the gait interface on the
+ * stock rig. The bake determinism test runs only when the source GLB is present (it is not in the repository).
  */
 import v8 from 'node:v8';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { createHumanoid, createRigInfo, HUMANOID } from '../../src/rig/index.js';
+import { createRigInfo, HUMANOID } from '../../src/rig/index.js';
 import type { RigInfo } from '../../src/rig/types.js';
 import { forwardKinematics } from '../../src/behaviours/kinematics.js';
 import { createGaitSample } from '../../src/behaviours/library/locomotion/gaitSource.js';
@@ -16,8 +16,7 @@ import {
   ClipSampler, clipDuration, createClipFrame, createClipGait, decodeClipPack, encodeClipPack, mirrorClipFrame, UAL1,
 } from '../../src/behaviours/library/locomotion/animated/index.js';
 
-const rig19 = createRigInfo(HUMANOID);
-const rig21 = createRigInfo(createHumanoid({ spineSegments: 4 }));
+const stock = createRigInfo(HUMANOID);
 const clips = decodeClipPack(UAL1);
 const heap = (): number | undefined => (v8.getHeapStatistics() as unknown as { total_allocated_bytes?: number }).total_allocated_bytes;
 
@@ -70,8 +69,8 @@ describe('clip pack', () => {
 });
 
 describe('clip sampler', () => {
-  it('sample(t, mirror) equals the mirror of sample(t), both rigs', () => {
-    for (const rig of [rig19, rig21]) {
+  it('sample(t, mirror) equals the mirror of sample(t)', () => {
+    for (const rig of [stock]) {
       for (const name of ['Walk_Loop', 'Jog_Fwd_Loop', 'Idle_Loop']) {
         const smp = new ClipSampler(rig, clips.get(name)!);
         const a = createClipFrame(rig), b = createClipFrame(rig), m = createClipFrame(rig);
@@ -95,15 +94,15 @@ describe('clip sampler', () => {
 
   it('retargeted walk (root motion applied): stance feet on the ground (within 3 cm) and slip under 0.05 m/s mean', () => {
     const clip = clips.get('Walk_Loop')!;
-    const smp = new ClipSampler(rig19, clip);
-    const fr = createClipFrame(rig19), st = new Float64Array(7 * rig19.partCount);
+    const smp = new ClipSampler(stock, clip);
+    const fr = createClipFrame(stock), st = new Float64Array(7 * stock.partCount);
     const a = new Float64Array(6), b = new Float64Array(6), idx = new Int32Array(2);
     const T = clipDuration(clip), dt = 1 / 120;
     let slip = 0, n = 0, maxH = 0, minH = Infinity;
     for (let t = 0; t < 2 * T; t += dt) {
-      footCorners(rig19, smp, t, fr, st, a, idx, false);
+      footCorners(stock, smp, t, fr, st, a, idx, false);
       const c0 = fr.contact[0]!, c1 = fr.contact[1]!;
-      footCorners(rig19, smp, t + dt, fr, st, b, idx, true);
+      footCorners(stock, smp, t + dt, fr, st, b, idx, true);
       for (let k = 0; k < 2; k++) {
         if (!(k === 0 ? c0 : c1) || !(fr.contact[k])) continue;
         maxH = Math.max(maxH, Math.abs(a[3 * k + 1]!));
@@ -123,8 +122,8 @@ describe('clip sampler', () => {
   // The bound catches a real per-call array or closure (an extra Float64Array(4) alone is ~100 B).
   it('sampling allocates (almost) nothing per call', () => {
     if (heap() === undefined) return;
-    const smp = new ClipSampler(rig21, clips.get('Walk_Loop')!);
-    const fr = createClipFrame(rig21);
+    const smp = new ClipSampler(stock, clips.get('Walk_Loop')!);
+    const fr = createClipFrame(stock);
     const run = (n: number): void => { for (let i = 0; i < n; i++) { smp.sample(i * 0.0167, fr, (i & 1) === 1); smp.samplePhase((i * 0.01) % 1, fr); } };
     run(5000);
     let per = Infinity;
@@ -134,7 +133,7 @@ describe('clip sampler', () => {
 });
 
 describe('clip gait (GaitPoseSource)', () => {
-  for (const [name, rig] of [['19 parts', rig19], ['21 parts', rig21]] as const) {
+  for (const [name, rig] of [['21 parts', stock]] as const) {
     it(`${name}: idle at speed 0, walks at the commanded speed, contacts alternate, finite pose, bounded allocation`, () => {
       const g = createClipGait(rig);
       const s = createGaitSample(rig);
@@ -177,7 +176,7 @@ describe('clip gait (GaitPoseSource)', () => {
     // human references (rounded): ~2.6 steps/s and duty ~0.35-0.4 at 2.5-3 m/s (the UAL1 jog clip alone: 2.1 steps/s,
     // duty 0.16 when stride-scaled down to these speeds)
     for (const v of [2.5, 3]) {
-      const g = createClipGait(rig19), s = createGaitSample(rig19);
+      const g = createClipGait(stock), s = createGaitSample(stock);
       g.setCommand(v, 0);
       g.reset(0, v);
       let t = 0, steps = 0, down = 0, n = 0, prev = 1, worstClamp = 0, short = 0;
@@ -203,7 +202,7 @@ describe('clip gait (GaitPoseSource)', () => {
   });
 
   it('walk <-> run: hysteresis, the switch made at a touchdown', () => {
-    const g = createClipGait(rig19), s = createGaitSample(rig19);
+    const g = createClipGait(stock), s = createGaitSample(stock);
     let t = 0, prevW = 0, switchPhase = Number.NaN;
     const go = (v: number, sec: number): void => {
       g.setCommand(v, 0);
@@ -232,7 +231,7 @@ describe('clip gait (GaitPoseSource)', () => {
 describe('bake (needs the source GLB, skipped without it)', () => {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
   const rel = 'reports/models/quaternius-animation-library/Universal Animation Library[Standard]/Unreal-Godot/UAL1_Standard_RM.glb';
-  const glb = [process.env.SINEW_UAL1_GLB, resolve(root, rel), resolve(root, '../../..', rel)].find((p): p is string => !!p && existsSync(p));
+  const glb = [process.env.RAGDOM_UAL1_GLB, resolve(root, rel), resolve(root, '../../..', rel)].find((p): p is string => !!p && existsSync(p));
   it.skipIf(!glb)('is deterministic and reproduces the committed clips/ual1.ts', async () => {
     const { bakeUal1, packModule, PACK_FILE } = await import('../../scripts/anim-bake.js');
     const ip = glb!.replace(/_RM\.glb$/i, '.glb');

@@ -185,7 +185,7 @@ function koProbe(ctx: ScenarioContext): void {
   ctx.track('koTone', mt);
   ctx.track('koAssists', cf.assists.count);
   ctx.track('koAngSpeed', mw);
-  // today's chest body (spine_upper); on the spine4 variant the mass-weighted centre of its two halves (the same point at rest)
+  // the two-segment chest body (spine_upper); on the split spine the mass-weighted centre of its two halves (the same point at rest)
   const ch = chestBodies(c.rig);
   if (ch.length === 1) ctx.track('koChestY', st[ch[0]! * 13 + 1]!);
   else {

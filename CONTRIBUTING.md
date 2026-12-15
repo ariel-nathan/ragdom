@@ -1,6 +1,6 @@
-# Contributing to sinew
+# Contributing to ragdom
 
-Thanks for your interest. sinew is a physics-based character library, and what makes a change good here is that it can
+Thanks for your interest. ragdom is a physics-based character library, and what makes a change good here is that it can
 be **measured**: does the character recover from more pushes, fall more safely, get up more reliably, and does
 everything stay deterministic? This page says how to make a change that can be reviewed on those terms.
 
@@ -13,7 +13,7 @@ build something that cannot be merged.
 ## Getting started
 
 ```sh
-git clone <this repository> sinew && cd sinew
+git clone <this repository> ragdom && cd ragdom
 npm ci                      # exact lockfile install; Node >= 22.12 (developed on 26.13)
 npm run typecheck           # tsc --noEmit
 npm test                    # vitest
@@ -72,7 +72,7 @@ diff and breaks merges. When you edit one of those files, keep its existing line
 
 ## Licence of contributions
 
-sinew is [MIT](LICENSE) licensed. By submitting a contribution you agree that it is licensed under the same terms (the
+ragdom is [MIT](LICENSE) licensed. By submitting a contribution you agree that it is licensed under the same terms (the
 usual inbound = outbound rule); you keep your copyright. Only submit code and data you wrote or that has a licence
 compatible with MIT, and list any third-party material in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Do not
 contribute code, data or animation taken from commercial games, engines or products, or from material whose licence

@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        sinew is small and measured: a new behaviour has to be judged (a scenario family with thresholds) to be merged.
+        ragdom is small and measured: a new behaviour has to be judged (a scenario family with thresholds) to be merged.
         If you plan to implement it yourself, say so, and sketch how you would judge it. Please open the issue **before** a large pull request.
   - type: textarea
     id: problem

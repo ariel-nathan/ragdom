@@ -14,7 +14,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { HUMANOID } from '../../../src/rig/humanoid';
-import { createHumanoid } from '../../../src/rig/variants';
 import type { RigDefinition } from '../../../src/rig/types';
 import { SkeletonFit } from '../../../src/skeleton/fit';
 import { buildMannequin } from '../../../src/skeleton/mannequin';
@@ -30,8 +29,6 @@ interface SkinSource {
   readonly parts: readonly { geometry: THREE.BufferGeometry; material: THREE.Material | THREE.Material[] }[];
   readonly makeFit: () => SkeletonFit;
   readonly boneCount: number;
-  /** The same model fitted and baked to another rig (a loaded glTF model: the spine4 variant's characters). */
-  readonly forRig?: (rig: RigDefinition) => SkinSource;
   dispose(): void;
 }
 
@@ -134,7 +131,6 @@ export async function loadModelSource(url: string, rig: RigDefinition): Promise<
   return {
     parts, boneCount: names.length, report,
     makeFit: () => new SkeletonFit(rig, bind),
-    forRig: (r) => build(r),
     dispose: () => { for (const p of parts) p.geometry.dispose(); },
   };
   };
@@ -149,13 +145,9 @@ export class SkinLayer implements ViewLayer {
   /** Warm soft key from the front-left, only while the ivory style is shown (the View's own lights are untouched). */
   private readonly warmKey = new THREE.DirectionalLight(0xffe0c0, 0.9);
   private readonly warmFill = new THREE.HemisphereLight(0xfff0dc, 0x3a2e24, 0.35);
-  /** Mannequins per rig (today's body; the spine4 variant when a character with its bodies is shown). */
+  /** Mannequins per rig (built on first use). */
   private readonly mannequins = new Map<RigDefinition, { ivory: SkinSource; tint: SkinSource }>();
-  /** The rig the current body list is drawn with: `rig`, or the spine4 variant when the bodies have its extra trunk bodies. */
-  private active: RigDefinition;
   private model?: SkinSource;
-  /** The model fitted to the other rigs shown (the spine4 variant), built on first use. */
-  private readonly modelFor = new Map<RigDefinition, SkinSource>();
   private readonly identity = new THREE.Matrix4();
   /** Last frame seen (the recording player only sends frames on seek): re-applied after a rebuild. */
   private lastFrame: Float32Array | undefined;
@@ -172,7 +164,6 @@ export class SkinLayer implements ViewLayer {
   updateMs = 0;
 
   constructor(scene: THREE.Scene, readonly rig: RigDefinition = HUMANOID) {
-    this.active = rig;
     this.group.name = 'skins';
     scene.add(this.group);
     this.warmKey.position.set(-3, 4, 6);
@@ -185,8 +176,6 @@ export class SkinLayer implements ViewLayer {
 
   setModel(source: SkinSource | undefined): void {
     this.model?.dispose();
-    for (const m of this.modelFor.values()) m.dispose();
-    this.modelFor.clear();
     this.model = source;
     if (this.style === 'model') this.rebuild();
   }
@@ -206,15 +195,9 @@ export class SkinLayer implements ViewLayer {
 
   private source(): SkinSource | undefined {
     if (this.style === 'shapes') return undefined;
-    // the model is fitted to `rig` (today's body); a spine4-variant character gets it fitted to its own rig
-    if (this.style === 'model') {
-      if (this.active === this.rig || !this.model?.forRig) return this.active === this.rig ? this.model : undefined;
-      let m = this.modelFor.get(this.active);
-      if (!m) { m = this.model.forRig(this.active); this.modelFor.set(this.active, m); }
-      return m;
-    }
-    let m = this.mannequins.get(this.active);
-    if (!m) { m = mannequinSource(this.active); this.mannequins.set(this.active, m); }
+    if (this.style === 'model') return this.model;
+    let m = this.mannequins.get(this.rig);
+    if (!m) { m = mannequinSource(this.rig); this.mannequins.set(this.rig, m); }
     return m[this.style];
   }
 
@@ -228,10 +211,9 @@ export class SkinLayer implements ViewLayer {
     this.surface.clear();
     this.warmKey.visible = this.style === 'ivory';
     this.warmFill.visible = this.style === 'ivory';
-    this.active = this.bodies.some((b) => b.role === 'character' && b.name.endsWith('spine_lumbar')) ? createHumanoid({ spineSegments: 4 }) : this.rig;
     const src = this.source();
     if (!src) return;
-    const partIndex = new Map(this.active.parts.map((p, i) => [p.name, i]));
+    const partIndex = new Map(this.rig.parts.map((p, i) => [p.name, i]));
     const byChar = new Map<number, Int32Array>();
     for (const b of this.bodies) {
       if (b.role !== 'character') continue;
@@ -239,7 +221,7 @@ export class SkinLayer implements ViewLayer {
       const pi = partIndex.get(name);
       if (pi === undefined) continue;
       let arr = byChar.get(b.character);
-      if (!arr) { arr = new Int32Array(this.active.parts.length).fill(-1); byChar.set(b.character, arr); }
+      if (!arr) { arr = new Int32Array(this.rig.parts.length).fill(-1); byChar.set(b.character, arr); }
       arr[pi] = b.id;
     }
     for (const [character, bodyOfPart] of byChar) {
@@ -411,7 +393,6 @@ export class SkinLayer implements ViewLayer {
     this.warmFill.removeFromParent();
     for (const m of this.mannequins.values()) { m.ivory.dispose(); m.tint.dispose(); }
     this.mannequins.clear();
-    for (const m of this.modelFor.values()) m.dispose();
     this.model?.dispose();
   }
 }

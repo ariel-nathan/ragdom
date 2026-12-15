@@ -1,7 +1,7 @@
 // @ts-nocheck
 // Rest diversity probe: many falls, the final rest of each (class + pose descriptor), distribution of rest classes by push
 // direction and diversity numbers (mean pairwise joint-angle distance, within class and overall).
-//   [SINEW_SPINE=4] [P3_FALL='{...}'] npx tsx scripts/dev/rest-div.ts run <name> [--jobs 5] [--seeds 1-10] [--only regex]
+//   [P3_FALL='{...}'] npx tsx scripts/dev/rest-div.ts run <name> [--jobs 5] [--seeds 1-10] [--only regex]
 //   npx tsx scripts/dev/rest-div.ts show <name>            (tables of a saved run)
 //   npx tsx scripts/dev/rest-div.ts cmp <nameA> <nameB>    (side by side)
 // Saves reports/restdiv-<name>.json. Runs: phase 3 protective push100/150/200 x 8 directions, collapse-standing, ko-standing,
@@ -121,13 +121,13 @@ if (cmd === 'run') {
   for (const v of ['1.0', '2.0']) for (const d of [0, 90, 180, 270]) for (const J of [150, 250]) sc.push(`walk-${v}-${d}-${J}`);
   const only = arg('only'); const list = only ? sc.filter((s) => new RegExp(only).test(s)) : sc;
   const tasks = []; for (const s of list) for (const seed of seeds) tasks.push({ scenario: s, seed });
-  console.log(`restdiv ${nameA}: ${tasks.length} runs, ${jobs} jobs, spine ${process.env.SINEW_SPINE ?? 2}, P3_FALL ${process.env.P3_FALL ?? '{}'}`);
+  console.log(`restdiv ${nameA}: ${tasks.length} runs, ${jobs} jobs, P3_FALL ${process.env.P3_FALL ?? '{}'}`);
   const t0 = performance.now();
   const reps = await runPool(tasks, { jobs, save: 'none', outDir: resolve(root, 'reports'), diagEvery: 0, workerFile: new URL('./rest-div-w.ts', import.meta.url), onResult: (_r, d, n) => d % 50 === 0 && console.log(`  ${d}/${n}`) });
   const runs = reps.filter((r) => r.analysis).map((r) => ({ scenario: r.scenario, seed: r.seed, a: r.analysis }));
   for (const e of reps.filter((r) => !r.analysis)) console.log('ERROR', e.scenario, e.seed, e.checks[0]?.name);
   mkdirSync(resolve(root, 'reports'), { recursive: true });
-  writeFileSync(file(nameA), JSON.stringify({ name: nameA, spine: process.env.SINEW_SPINE ?? '2', fall: process.env.P3_FALL ?? '{}', runs }));
+  writeFileSync(file(nameA), JSON.stringify({ name: nameA, fall: process.env.P3_FALL ?? '{}', runs }));
   console.log(`${((performance.now() - t0) / 1000).toFixed(0)} s`);
   console.log(tables(runs));
 } else if (cmd === 'show') {

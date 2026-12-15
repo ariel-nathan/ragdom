@@ -1,7 +1,7 @@
 import './tune.js';
 /**
  * Mode timeline of one official scenario (dev tool, measurement only): one line per mode / contact change with the capture point,
- * COM, feet and swing target. Compare solver settings with SINEW_BACKEND.
+ * COM, feet and swing target. Compare solver settings with RAGDOM_BACKEND.
  *   npx tsx tests/integration/balance2/modetrace.ts --scen push-090-75 --seed 4
  */
 import { runOfficial } from './official.js';

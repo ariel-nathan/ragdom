@@ -1,13 +1,13 @@
 // Static site on Workers static assets (no Worker script). Deploy: npm run deploy:site
 {
-  "name": "sinew",
+  "name": "ragdom",
   "compatibility_date": "2026-12-01",
   "assets": {
     "directory": "./dist"
   },
   "workers_dev": true,
   "routes": [
-    { "pattern": "sinew.arielnathan.com", "custom_domain": true }
+    { "pattern": "ragdom.arielnathan.com", "custom_domain": true }
   ],
   "observability": { "enabled": false }
 }

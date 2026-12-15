@@ -1,6 +1,6 @@
 # Rig fitting
 
-Fitting the stock humanoid (19 parts, or 21 with `spineSegments: 4`) to a character of other proportions, what the
+Fitting the stock humanoid (21 parts; its two-segment base is fitted, then split again) to a character of other proportions, what the
 behaviours do on a fitted rig, and how that was measured. Nothing here changes a body that is not fitted: with no fitting
 the library is bit for bit what it was (see "Regression").
 
@@ -41,7 +41,7 @@ by the change in shoulder width), clavicles (x by the shoulder width ratio), foo
 Every part position and joint anchor is mapped through its region, so the joints land on the landmarks exactly
 (tested to 1 mm; in practice to 1e-12 m). Capsule end points are mapped and the radius is scaled by the girth
 (default: the overall scale); boxes take their height from the mapped span and their width and depth from the girth;
-the head sphere takes half its mapped span. Joint axes, twist and swing limits, damping, region and the spine4 split are
+the head sphere takes half its mapped span. Joint axes, twist and swing limits, damping, region and the spine split are
 carried over unchanged.
 
 **No interpenetration at rest.** Stock has none (`restOverlaps(HUMANOID)` is empty; the closest pair is neck and
@@ -63,9 +63,9 @@ with the pairs named, rather than returning a rig that explodes on the first ste
   `kH = stature / 1.78 m`: torque to hold the same pose against gravity scales with weight x lever. Damping is a
   multiplier on the critical value from inertia and stays as it is. A uniform scale k gives torque x k^4.
 - **Round trip:** a fit to the stock rig's own landmarks returns the stock definition bit for bit (every value within
-  1e-9 of the base value is snapped back to it), for both the 19- and 21-part rigs.
+  1e-9 of the base value is snapped back to it), for the stock rig and for its two-segment base.
 
-A spine4 base is fitted as its two-segment body and then split again (`splitSpine`), and the fitted two-segment body is
+A split-spine base (the stock body) is fitted as its two-segment body and then split again (`splitSpine`), and the fitted two-segment body is
 registered as the split rig's reference, so the behaviours that map through the two-segment body (balance, the body
 surface, the rig cache) use the fitted one, not the stock one.
 
@@ -158,4 +158,4 @@ the injury director's limp and bleed-out on a fitted rig.
 
 The default path is unchanged bit for bit: a hash sample of 45 runs (all of phase 5 at seed 1, every 9th phase 4
 scenario, three walks), run in this tree and in an export of the base commit, gave identical hashes, both with the
-19-part rig and with `SINEW_SPINE=4`. The full suites were then run once; see the change's report for the numbers.
+19-part rig and with `RAGDOM_SPINE=4`. The full suites were then run once; see the change's report for the numbers.

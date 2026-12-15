@@ -16,9 +16,9 @@ import { runHost } from './externalHostRun.js';
 const walk = (t: number): readonly [number, number] => [t < 2.5 ? 0 : 1.4, t < 7 ? 0 : 0.4];
 
 describe('external pose source driving a shadow', () => {
-  for (const spine of [2, 4] as const) {
-    it(`follows the host's pose standing and walking (60 Hz host, ${spine === 4 ? 21 : 19} parts)`, async () => {
-      const r = await runHost({ hz: 60, spine, duration: 10, command: walk, windows: [[1, 2.4], [4.5, 7], [7.5, 10]] });
+  {
+    it('follows the host\'s pose standing and walking (60 Hz host)', async () => {
+      const r = await runHost({ hz: 60, duration: 10, command: walk, windows: [[1, 2.4], [4.5, 7], [7.5, 10]] });
       expect(r.finalMode).toBe('animated');
       expect(r.events.some((e) => e.e.type === 'takeover')).toBe(false);
       const [stand, straight, turning] = r.windows;

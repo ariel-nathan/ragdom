@@ -1,11 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { HUMANOID } from '../../src/rig/humanoid.js';
-import { createHumanoid } from '../../src/rig/variants.js';
+import { HUMANOID_BASE } from '../../src/rig/humanoidBase.js';
 import { autoDrives } from '../../src/skeleton/humanoidMap.js';
 import { BONE_TABLES, buildBoneMap, distributeSpine } from '../../src/three/boneMap.js';
 import type { BoneDrive } from '../../src/skeleton/types.js';
-
-const S4 = createHumanoid({ spineSegments: 4 });
 
 /** A chain-free list of bone names with parents so that depth order follows the list order. */
 function chain(names: string[]): { names: string[]; parents: number[] } {
@@ -53,12 +51,12 @@ describe('buildBoneMap', () => {
 
   it('the spine chain is spread over the trunk parts: two parts take the ends, four parts blend the middle', () => {
     const { names, parents } = chain(MIXAMO);
-    const two = buildBoneMap(names, parents, HUMANOID);
+    const two = buildBoneMap(names, parents, HUMANOID_BASE); // a rig with two trunk parts (the base the stock body is split from)
     expect(two.drives.get('mixamorig:Spine')).toEqual({ kind: 'part', part: 'spine_lower' });
     expect(two.drives.get('mixamorig:Spine2')).toEqual({ kind: 'part', part: 'spine_upper' });
     expect(two.drives.get('mixamorig:Spine1')).toEqual({ kind: 'blend', a: 'spine_lower', b: 'spine_upper', t: 0.5 });
     expect(two.blended).toEqual(['mixamorig:Spine1']);
-    const four = buildBoneMap(names, parents, S4);
+    const four = buildBoneMap(names, parents, HUMANOID);
     expect(four.drives.get('mixamorig:Spine')).toEqual({ kind: 'part', part: 'spine_lumbar' });
     expect(four.drives.get('mixamorig:Spine2')).toEqual({ kind: 'part', part: 'spine_upper' });
     expect(four.drives.get('mixamorig:Spine1')).toEqual({ kind: 'blend', a: 'spine_lower', b: 'spine_thoracic', t: 0.5 });
@@ -68,7 +66,7 @@ describe('buildBoneMap', () => {
 
   it('the automatic map and the helper distribute the spine the same way', () => {
     const { names, parents } = chain(UNREAL);
-    const a = autoDrives(names, parents, S4);
+    const a = autoDrives(names, parents, HUMANOID);
     const out = new Map<string, BoneDrive>();
     distributeSpine(['spine_01', 'spine_02', 'spine_03'], ['spine_lumbar', 'spine_lower', 'spine_thoracic', 'spine_upper'], out);
     for (const [k, v] of out) expect(a.get(k)).toEqual(v);
@@ -86,7 +84,7 @@ describe('buildBoneMap', () => {
   it('a custom spine chain wins over the table', () => {
     const { names, parents } = chain(MIXAMO);
     const m = buildBoneMap(names, parents, HUMANOID, { spine: ['mixamorig:Spine1', 'mixamorig:Spine2'] });
-    expect(m.drives.get('mixamorig:Spine1')).toEqual({ kind: 'part', part: 'spine_lower' });
+    expect(m.drives.get('mixamorig:Spine1')).toEqual({ kind: 'part', part: 'spine_lumbar' });
     expect(m.drives.get('mixamorig:Spine2')).toEqual({ kind: 'part', part: 'spine_upper' });
     expect(m.drives.get('mixamorig:Spine')).toBeUndefined();
   });

@@ -1,11 +1,11 @@
 /**
- * SinewCharacter: one simulated character as a game uses it. Wraps a core `Character` with the standard stack of the
+ * RagdomCharacter: one simulated character as a game uses it. Wraps a core `Character` with the standard stack of the
  * playground (bodyBalanceB + natural arms + InjuryDirector with protective falls), the per-step bookkeeping that stack
  * needs, typed events, and the pose buffers that render interpolation reads.
  *
- * Engine-agnostic: nothing here imports Three.js (the Three.js parts are `SinewSkin`, `SinewDebugView`, input helpers).
+ * Engine-agnostic: nothing here imports Three.js (the Three.js parts are `RagdomSkin`, `RagdomDebugView`, input helpers).
  *
- * Obtain one with `SinewSim.spawn`. A character does not step the world itself; `SinewSim.update(dt)` does, for all
+ * Obtain one with `RagdomSim.spawn`. A character does not step the world itself; `RagdomSim.update(dt)` does, for all
  * characters at once. `character.update(dt)` is a convenience for the common one-character case (see `update`).
  */
 import { FIXED_DT, POSE_STRIDE } from '../core/types.js';
@@ -19,10 +19,10 @@ import { InjuryDirector } from '../behaviours/library/injury/index.js';
 import type { HitKind, InjuryConfig, InjuryDirectorOptions, InjuryEvent, InjuryStage, Wound } from '../behaviours/library/injury/index.js';
 import type { Character, World } from '../world/types.js';
 import type { RigInfo } from '../rig/types.js';
-import { SinewEmitter } from './events.js';
-import type { SinewEventMap, SinewEventType, SinewListener } from './events.js';
+import { RagdomEmitter } from './events.js';
+import type { RagdomEventMap, RagdomEventType, RagdomListener } from './events.js';
 import { lerpPoseFrame } from './interpolate.js';
-import type { SinewSim } from './sim.js';
+import type { RagdomSim } from './sim.js';
 
 /** bodyBalanceB params of "tire in long staggers" (on) and their defaults (off): legs tire on each recovery step. */
 const TIRE_ON = { staggerFatigue: 0.15, hipsLow: 0.8 } as const;
@@ -34,8 +34,6 @@ export interface SpawnCharacterOptions {
   readonly position?: Vec3;
   /** Heading about +Y in radians; 0 faces +Z, positive turns toward +X (the character's left). Default 0. */
   readonly heading?: number;
-  /** Trunk segments of the default humanoid: 2 (19 parts, default) or 4 (21 parts). Ignored when `definition` is given. */
-  readonly spineSegments?: 2 | 4;
   /** A rig definition (default: the standard humanoid). The rig's dimensions are read at runtime by everything in the binding. */
   readonly definition?: import('../rig/types.js').RigDefinition;
   /** Start bodyBalanceB (standing balance, steps, staggers). Default true. False: the character holds its rest pose. */
@@ -55,7 +53,7 @@ export interface SpawnCharacterOptions {
 }
 
 /** A hit on a character, as the injury module takes it (see InjuryDirector.applyHit). */
-export interface SinewHitRequest {
+export interface RagdomHitRequest {
   /** Part name or index. */
   readonly part: string | number;
   /** World point of entry. Default: the surface point facing the hit. */
@@ -72,7 +70,7 @@ export interface SinewHitRequest {
 }
 
 /** Something that wants to run before / after each fixed step of a character (walking, get-up, host logic). */
-export interface SinewPlugin {
+export interface RagdomPlugin {
   /** Before the world step. */
   beforeStep?(): void;
   /** After the world step, before the character's events are read (so it may add events through `character.emit`). */
@@ -84,10 +82,10 @@ export interface SinewPlugin {
   dispose?(): void;
 }
 
-/** Receives the interpolated pose of a character every render frame (the skin and the debug view are SinewViews). */
-export interface SinewView {
+/** Receives the interpolated pose of a character every render frame (the skin and the debug view are RagdomViews). */
+export interface RagdomView {
   /** `frame`: POSE_STRIDE floats per rig part (px py pz qx qy qz qw), the interpolated pose to draw. */
-  update(frame: Float32Array, character: SinewCharacter): void;
+  update(frame: Float32Array, character: RagdomCharacter): void;
   dispose(): void;
 }
 
@@ -95,24 +93,24 @@ interface FallTrack { handle: LayerHandle; phase: 'falling' | 'down' }
 
 const NO_EVENTS: readonly InjuryEvent[] = [];
 
-export class SinewCharacter {
+export class RagdomCharacter {
   /** The core character (behaviours, sensors, applyImpulse, ...). */
   readonly core: Character;
   readonly rig: RigInfo;
-  readonly sim: SinewSim;
+  readonly sim: RagdomSim;
   readonly world: World;
   /** The injury director, or undefined when spawned with `injury: false`. */
   director: InjuryDirector | undefined;
-  /** Interpolated pose to draw, POSE_STRIDE floats per rig part. Valid after `SinewSim.update`. */
+  /** Interpolated pose to draw, POSE_STRIDE floats per rig part. Valid after `RagdomSim.update`. */
   readonly frame: Float32Array;
   /** Pose after the last step and the one before it (what `frame` is interpolated between). */
   readonly poseCurr: Float32Array;
   readonly posePrev: Float32Array;
 
-  private readonly emitter = new SinewEmitter();
+  private readonly emitter = new RagdomEmitter();
   private readonly options: SpawnCharacterOptions;
-  private readonly views: SinewView[] = [];
-  private readonly plugins: SinewPlugin[] = [];
+  private readonly views: RagdomView[] = [];
+  private readonly plugins: RagdomPlugin[] = [];
   private fall: FallTrack | undefined;
   private lost = false;
   private sustained: { part: number | string; fx: number; fy: number; fz: number } | undefined;
@@ -120,8 +118,8 @@ export class SinewCharacter {
   private tireOn: boolean;
   private snapNext = true;
 
-  /** @internal use `SinewSim.spawn`. */
-  constructor(sim: SinewSim, core: Character, options: SpawnCharacterOptions) {
+  /** @internal use `RagdomSim.spawn`. */
+  constructor(sim: RagdomSim, core: Character, options: SpawnCharacterOptions) {
     this.sim = sim;
     this.world = sim.world;
     this.core = core;
@@ -141,7 +139,7 @@ export class SinewCharacter {
 
   get id(): number { return this.core.id; }
   get time(): number { return this.world.time; }
-  /** Number of parts of the rig (19 for the standard humanoid, 21 for the four-segment spine). */
+  /** Number of parts of the rig (21 for the stock humanoid). */
   get partCount(): number { return this.rig.partCount; }
   partIndex(name: string): number { return this.rig.partIndex(name); }
   /** True once `dispose` ran. */
@@ -166,9 +164,9 @@ export class SinewCharacter {
    * Inflict a hit: wound, physical impulse and the reaction. Returns the wound (its severity is what the hit did).
    * Needs the injury director (the default).
    */
-  hit(request: SinewHitRequest): Wound {
+  hit(request: RagdomHitRequest): Wound {
     const d = this.director;
-    if (!d) throw new Error('SinewCharacter.hit: this character was spawned with injury: false; use push()');
+    if (!d) throw new Error('RagdomCharacter.hit: this character was spawned with injury: false; use push()');
     return d.applyHit({
       part: request.part, direction: request.direction, impulse: request.impulse, kind: request.kind ?? 'bullet',
       ...(request.point ? { point: request.point } : {}),
@@ -231,12 +229,12 @@ export class SinewCharacter {
   // ---- events ---------------------------------------------------------------------------------------------------
 
   /** Listen to one event type of this character. Returns the function that removes the listener. */
-  on<K extends SinewEventType>(type: K, listener: SinewListener<K>): () => void { return this.emitter.on(type, listener); }
-  once<K extends SinewEventType>(type: K, listener: SinewListener<K>): () => void { return this.emitter.once(type, listener); }
-  off<K extends SinewEventType>(type: K, listener: SinewListener<K>): void { this.emitter.off(type, listener); }
+  on<K extends RagdomEventType>(type: K, listener: RagdomListener<K>): () => void { return this.emitter.on(type, listener); }
+  once<K extends RagdomEventType>(type: K, listener: RagdomListener<K>): () => void { return this.emitter.once(type, listener); }
+  off<K extends RagdomEventType>(type: K, listener: RagdomListener<K>): void { this.emitter.off(type, listener); }
 
   /** Raise an event (for plugins; also reaches the sim's listeners). */
-  emit<K extends SinewEventType>(type: K, event: SinewEventMap[K]): void {
+  emit<K extends RagdomEventType>(type: K, event: RagdomEventMap[K]): void {
     this.emitter.emit(type, event);
     this.sim.emitFrom(type, event);
   }
@@ -244,18 +242,18 @@ export class SinewCharacter {
   // ---- plugins and views ---------------------------------------------------------------------------------------
 
   /** Run a plugin around every step of this character. Returns the function that removes it. */
-  use(plugin: SinewPlugin): () => void {
+  use(plugin: RagdomPlugin): () => void {
     this.plugins.push(plugin);
     return () => { const i = this.plugins.indexOf(plugin); if (i >= 0) this.plugins.splice(i, 1); };
   }
 
-  /** Attach a view (SinewSkin, SinewDebugView or your own): it gets the interpolated pose every `sim.update`. */
-  addView(view: SinewView): void {
+  /** Attach a view (RagdomSkin, RagdomDebugView or your own): it gets the interpolated pose every `sim.update`. */
+  addView(view: RagdomView): void {
     if (!this.views.includes(view)) this.views.push(view);
     view.update(this.frame, this);
   }
 
-  removeView(view: SinewView): void {
+  removeView(view: RagdomView): void {
     const i = this.views.indexOf(view);
     if (i >= 0) this.views.splice(i, 1);
   }
@@ -268,7 +266,7 @@ export class SinewCharacter {
     out[0] = this.frame[o]!; out[1] = this.frame[o + 1]!; out[2] = this.frame[o + 2]!;
   }
 
-  // ---- sim hooks (called by SinewSim) ----------------------------------------------------------------------------
+  // ---- sim hooks (called by RagdomSim) ----------------------------------------------------------------------------
 
   /** @internal */
   beforeStep(): void {

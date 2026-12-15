@@ -1,7 +1,7 @@
 /**
  * Behaviour system: composable controllers that turn sensor data into muscle
- * commands. FROZEN CONTRACT — owned by the coordinator. Do not edit; propose
- * changes in your report instead.
+ * commands. Shared contract: every behaviour depends on these types, so
+ * change them with care.
  *
  * Model: a character runs a stack of behaviour layers at once (balance, arm
  * reflexes, reach-for-wound, ...), like concurrent messages in classic

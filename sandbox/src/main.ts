@@ -173,7 +173,7 @@ async function main(): Promise<void> {
     const walking = params.has('walking') ? params.get('walking') === '1' : ui.storedWalking;
     const tire = params.has('tire') ? params.get('tire') === '1' : ui.storedTire;
     const getUp = params.has('getup') ? params.get('getup') === '1' : ui.storedGetUp;
-    session = await LiveSession.create({ characters: intParam('characters', 1), seed, tone: initialTone, pin: params.get('pin') === '1', terrain, balance, balanceImpl, arms, falls, walking, tire, getUp, spine: params.get('spine') === '4' ? 4 : 2, gait: params.get('gait') === 'procedural' ? 'procedural' : 'clip' });
+    session = await LiveSession.create({ characters: intParam('characters', 1), seed, tone: initialTone, pin: params.get('pin') === '1', terrain, balance, balanceImpl, arms, falls, walking, tire, getUp, gait: params.get('gait') === 'procedural' ? 'procedural' : 'clip' });
     ui.setArms(arms);
     ui.setFalls(falls);
     ui.setWalking(session.walking);

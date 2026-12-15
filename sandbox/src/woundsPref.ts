@@ -2,7 +2,7 @@
  * The one "Wounds" switch (wound dots on the body), shared by live mode and the recording player.
  * Remembered in the playground's localStorage entry; on unless switched off.
  */
-const STORE_KEY = 'sinew.playground';
+const STORE_KEY = 'ragdom.playground';
 const listeners: ((on: boolean) => void)[] = [];
 
 function read(): Record<string, unknown> {

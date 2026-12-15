@@ -155,7 +155,7 @@ function storeCorrection(q: Float32Array | Float64Array, o: number): void {
 
 const halfQ = new Float64Array(4);
 /**
- * Split-spine rig, a leader joint (its pair driven as today's joint; the muscles give each half sqrt(D)): the half rotation
+ * Split-spine rig, a leader joint (its pair driven as the base's joint; the muscles give each half sqrt(D)): the half rotation
  * is clamped into the halves' own physics limits (both halves share one definition, the follower's) and squared again,
  * which is where the physics stops the pair. D is left as it is (normalised) when the half is inside. Correction in
  * CLAMP_OUT[0]. Allocation-free.

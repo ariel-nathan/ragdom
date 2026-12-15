@@ -48,7 +48,7 @@ describe('prebuilt bundles', () => {
 
   beforeAll(async () => {
     const r = spawnSync(process.execPath, [resolve(root, 'scripts/build-lib.mjs'), 'core', 'wasm', 'three', 'types'], {
-      cwd: root, encoding: 'utf8', env: { ...process.env, SINEW_LIB_OUT: out }, timeout: 170000,
+      cwd: root, encoding: 'utf8', env: { ...process.env, RAGDOM_LIB_OUT: out }, timeout: 170000,
     });
     expect(r.status, r.stdout + r.stderr).toBe(0);
     sourceScene = await runScene(source);
@@ -57,27 +57,27 @@ describe('prebuilt bundles', () => {
   afterAll(() => { rmSync(out, { recursive: true, force: true }); });
 
   it('builds the three files (and the separate WASM)', () => {
-    for (const f of ['sinew.js', 'sinew-wasm.js', 'jolt-physics.wasm.wasm', 'sinew-three.js']) {
+    for (const f of ['ragdom.js', 'ragdom-wasm.js', 'jolt-physics.wasm.wasm', 'ragdom-three.js']) {
       expect(existsSync(file(f)), f).toBe(true);
-      expect(statSync(file(f)).size, f).toBeGreaterThan(f === 'sinew-three.js' ? 5_000 : 100_000);
+      expect(statSync(file(f)).size, f).toBeGreaterThan(f === 'ragdom-three.js' ? 5_000 : 100_000);
     }
   });
 
-  it('sinew.js has no import specifier left: it is one self-contained file', () => {
-    expect(importSpecifiers(readFileSync(file('sinew.js'), 'utf8'))).toEqual([]);
+  it('ragdom.js has no import specifier left: it is one self-contained file', () => {
+    expect(importSpecifiers(readFileSync(file('ragdom.js'), 'utf8'))).toEqual([]);
   });
 
-  it('sinew-wasm.js has no import specifier either; its WASM is the file next to it', () => {
-    const code = readFileSync(file('sinew-wasm.js'), 'utf8');
+  it('ragdom-wasm.js has no import specifier either; its WASM is the file next to it', () => {
+    const code = readFileSync(file('ragdom-wasm.js'), 'utf8');
     expect(importSpecifiers(code)).toEqual([]);
     expect(code).toContain('jolt-physics.wasm.wasm');
     expect(code).not.toContain('data:application/wasm');
   });
 
-  it('sinew-three.js imports only "three" and the core file next to it (one copy of the engine per page)', () => {
-    const code = readFileSync(file('sinew-three.js'), 'utf8');
-    expect(importSpecifiers(code).sort()).toEqual(['./sinew.js', 'three']);
-    expect(statSync(file('sinew-three.js')).size).toBeLessThan(200_000); // the binding only: the engine is not duplicated
+  it('ragdom-three.js imports only "three" and the core file next to it (one copy of the engine per page)', () => {
+    const code = readFileSync(file('ragdom-three.js'), 'utf8');
+    expect(importSpecifiers(code).sort()).toEqual(['./ragdom.js', 'three']);
+    expect(statSync(file('ragdom-three.js')).size).toBeLessThan(200_000); // the binding only: the engine is not duplicated
     expect(code).not.toContain('data:application/wasm');
   });
 
@@ -88,7 +88,7 @@ describe('prebuilt bundles', () => {
   });
 
   it('the bundles contain no absolute path of the machine that built them', () => {
-    for (const f of ['sinew.js', 'sinew-wasm.js', 'sinew-three.js']) {
+    for (const f of ['ragdom.js', 'ragdom-wasm.js', 'ragdom-three.js']) {
       const code = readFileSync(file(f), 'utf8');
       expect(code, f).not.toContain(root.replace(/\\/g, '/'));
       expect(code, f).not.toContain(root.replace(/\//g, '\\'));
@@ -97,28 +97,28 @@ describe('prebuilt bundles', () => {
 
   it('source scene: sane numbers (the reference of the comparisons below)', () => {
     expect(sourceScene.steps).toBe(120);
-    expect(sourceScene.parts).toBe(19);
+    expect(sourceScene.parts).toBe(21);
     expect(sourceScene.pelvisY).toBeGreaterThan(0.2);
     expect(sourceScene.pelvisY).toBeLessThan(1.5);
   });
 
-  it.each([['sinew.js'], ['sinew-wasm.js']])('%s: world, character, 120 steps, same hash as the source build', (name) => {
+  it.each([['ragdom.js'], ['ragdom-wasm.js']])('%s: world, character, 120 steps, same hash as the source build', (name) => {
     const r = runInNode(file(name));
     expect(r.steps).toBe(120);
     expect(r.parts).toBe(sourceScene.parts);
     expect(r.bodies).toBe(sourceScene.bodies);
     expect(r.hash).toBe(sourceScene.hash);
     expect(r.pelvisY).toBe(sourceScene.pelvisY);
-    expect(r.exports.filter((k) => !k.startsWith('__sinew_'))).toEqual(Object.keys(source).sort()); // __sinew_n: shared with sinew-three.js, not API
+    expect(r.exports.filter((k) => !k.startsWith('__ragdom_'))).toEqual(Object.keys(source).sort()); // __ragdom_n: shared with ragdom-three.js, not API
   });
 
-  it('sinew-three.js loads (three resolved by node) and carries the whole surface plus the binding', () => {
+  it('ragdom-three.js loads (three resolved by node) and carries the whole surface plus the binding', () => {
     const r = spawnSync(process.execPath, ['--input-type=module', '-e',
-      `const m = await import(${JSON.stringify(new URL(`file:///${file('sinew-three.js').replace(/\\/g, '/')}`).href)});` +
+      `const m = await import(${JSON.stringify(new URL(`file:///${file('ragdom-three.js').replace(/\\/g, '/')}`).href)});` +
       'process.stdout.write("KEYS " + JSON.stringify(Object.keys(m)) + "\\n");'], { cwd: root, encoding: 'utf8', timeout: 150000 });
     expect(r.status, r.stderr).toBe(0);
     const keys = new Set(JSON.parse(r.stdout.split('\n').find((l) => l.startsWith('KEYS '))!.slice(5)) as string[]);
     for (const k of Object.keys(source)) expect(keys.has(k), k).toBe(true);
-    for (const k of ['SinewSkin', 'SinewSkinSource', 'SinewDebugView', 'addGround', 'CharacterPicker', 'shoot']) expect(keys.has(k), k).toBe(true);
+    for (const k of ['RagdomSkin', 'RagdomSkinSource', 'RagdomDebugView', 'addGround', 'CharacterPicker', 'shoot']) expect(keys.has(k), k).toBe(true);
   });
 });

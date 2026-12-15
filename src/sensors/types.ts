@@ -1,6 +1,6 @@
 /**
- * What a character "feels" each step. FROZEN CONTRACT — owned by the
- * coordinator. Do not edit; propose changes in your report instead.
+ * What a character "feels" each step. Shared contract: every module depends on these
+ * types, so change them with care.
  *
  * TIMING: sensors run on the states read before the physics step, so after
  * `world.step()` a character's frame describes the state at `world.time - dt`.

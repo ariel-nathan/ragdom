@@ -46,7 +46,7 @@ describe('world', () => {
     const box = w.addProp({ name: 'box', shape: { kind: 'box', halfExtents: [0.2, 0.2, 0.2] }, mass: 5, position: [3, 0.2, 0] });
     expect(w.bodiesVersion).toBeGreaterThan(v0);
     const views = w.bodyViews;
-    expect(views.length).toBe(c.rig.partCount + 2); // 19 parts today (21 with SINEW_SPINE=4)
+    expect(views.length).toBe(c.rig.partCount + 2); // 21 parts
     expect(views[0]!.role).toBe('character');
     expect(views[0]!.character).toBe(c.id);
     expect(views.some((v) => v.body === box && v.role === 'prop' && v.mass === 5)).toBe(true);
@@ -102,16 +102,16 @@ describe('world', () => {
     const c = w.spawnCharacter({ position: [0, 0, 0] });
     const stack = c.behaviours as StubBehaviourStack;
     w.step();
-    const rest = w.readPoses().slice(0, 19 * POSE_STRIDE);
+    const rest = w.readPoses().slice(0, c.rig.partCount * POSE_STRIDE);
     stack.frame.tone.fill(0);
     c.applyImpulse('head', [0, 0, 30]);
     for (let i = 0; i < 90; i++) w.step();
     c.reset();
     expect(stack.updates).toBe(0);
     w.step();
-    const after = w.readPoses().slice(0, 19 * POSE_STRIDE);
+    const after = w.readPoses().slice(0, c.rig.partCount * POSE_STRIDE);
     for (let i = 0; i < after.length; i++) expect(Math.abs(after[i]! - rest[i]!)).toBeLessThan(2e-3);
-    for (let p = 0; p < 19; p++) {
+    for (let p = 0; p < c.rig.partCount; p++) {
       const s = c.sensors.states;
       expect(Math.hypot(s[p * STATE_STRIDE + 7]!, s[p * STATE_STRIDE + 8]!, s[p * STATE_STRIDE + 9]!)).toBeLessThan(0.2);
     }

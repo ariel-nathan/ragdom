@@ -1,13 +1,13 @@
 // Prebuilt browser bundles: `npm run build:lib` (uses the installed Vite, no extra dependency).
 //
-//   dist/sinew.js            core (src/index.ts), minified ES module, Jolt WASM inlined: one file, no imports
-//   dist/sinew-wasm.js       the same with Jolt's WASM as a separate file (dist/jolt-physics.wasm.wasm, next to it)
-//   dist/sinew-three.js      the Three.js binding plus a re-export of the core. It imports `./sinew.js` (the same copy of the
+//   dist/ragdom.js            core (src/index.ts), minified ES module, Jolt WASM inlined: one file, no imports
+//   dist/ragdom-wasm.js       the same with Jolt's WASM as a separate file (dist/jolt-physics.wasm.wasm, next to it)
+//   dist/ragdom-three.js      the Three.js binding plus a re-export of the core. It imports `./ragdom.js` (the same copy of the
 //                            engine, so a page has one) and `three`: a page that uses it loads both files
 //   dist/types/**            .d.ts for the two entry graphs (tsc, emit declarations only), self-contained: Jolt's type
 //                            declarations are copied to dist/types/vendor/jolt-physics (see vendorJoltTypes)
 //
-// A host needs no bundler: <script type="module"> / import('./sinew.js'). See docs/HOSTS.md and docs/INTEGRATION.md.
+// A host needs no bundler: <script type="module"> / import('./ragdom.js'). See docs/HOSTS.md and docs/INTEGRATION.md.
 import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, posix, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,13 +16,13 @@ import { spawnSync } from 'node:child_process';
 import { build } from 'vite';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-// SINEW_LIB_OUT: build somewhere else (tests/lib-bundle.test.ts builds into dist/.smoke-<pid>).
-const dist = process.env.SINEW_LIB_OUT ? resolve(process.env.SINEW_LIB_OUT) : resolve(root, 'dist');
+// RAGDOM_LIB_OUT: build somewhere else (tests/lib-bundle.test.ts builds into dist/.smoke-<pid>).
+const dist = process.env.RAGDOM_LIB_OUT ? resolve(process.env.RAGDOM_LIB_OUT) : resolve(root, 'dist');
 const joltDist = resolve(root, 'node_modules/jolt-physics/dist');
 const only = process.argv.slice(2).filter((a) => !a.startsWith('--'));
 const want = (name) => only.length === 0 || only.includes(name);
 
-if (only.length === 0 && !process.env.SINEW_LIB_OUT) rmSync(dist, { recursive: true, force: true });
+if (only.length === 0 && !process.env.RAGDOM_LIB_OUT) rmSync(dist, { recursive: true, force: true });
 mkdirSync(dist, { recursive: true });
 
 // Jolt's loader runs `await import("node:module")` only when it finds itself in node (never in a browser). Vite would swap
@@ -33,43 +33,43 @@ const nodeOnlyImport = {
   enforce: 'pre',
   transform(code, id) {
     if (!/jolt-physics[^/\\]*\.js$/.test(id) || !code.includes('import("node:module")')) return null;
-    return code.replaceAll('import("node:module")', 'import(sinewNodeModuleSpecifier)');
+    return code.replaceAll('import("node:module")', 'import(ragdomNodeModuleSpecifier)');
   },
   // after minification (the minifier would fold the expression back into a literal)
   generateBundle(_options, bundle) {
     for (const chunk of Object.values(bundle)) {
-      if (chunk.type === 'chunk') chunk.code = chunk.code.replaceAll('sinewNodeModuleSpecifier', '["node","module"].join(":")');
+      if (chunk.type === 'chunk') chunk.code = chunk.code.replaceAll('ragdomNodeModuleSpecifier', '["node","module"].join(":")');
     }
   },
 };
 
 /**
- * The two-entry build adds to sinew.js the exports that sinew-three.js needs from modules the public surface does not export
- * (rollup 'allow-extension'). They are not API: rename them `__sinew_<n>` in both files, so `Object.keys(module)` of the
+ * The two-entry build adds to ragdom.js the exports that ragdom-three.js needs from modules the public surface does not export
+ * (rollup 'allow-extension'). They are not API: rename them `__ragdom_<n>` in both files, so `Object.keys(module)` of the
  * core stays what src/index.ts declares apart from names starting with `__`.
  */
 function hideExtraExports(legit) {
   return {
     name: 'hide-extra-exports',
     generateBundle(_o, bundle) {
-      const core = bundle['sinew.js'];
-      const three = bundle['sinew-three.js'];
+      const core = bundle['ragdom.js'];
+      const three = bundle['ragdom-three.js'];
       if (!core || !three || core.type !== 'chunk' || three.type !== 'chunk') return;
       const extras = core.exports.filter((n) => !legit.has(n) && n !== 'default');
       extras.forEach((name, i) => {
-        const hidden = `__sinew_${i}`;
+        const hidden = `__ragdom_${i}`;
         const exp = new RegExp(`(\\bas\\s+)${name}(?=\\s*[,}])`);
         const imp = new RegExp(`(?<=[{,]\\s*)${name}(?=\\s*(?:as\\s|[,}]))`);
-        // export clause: the last `export { ... }` of sinew.js; import clause: the one from "./sinew.js" in sinew-three.js
+        // export clause: the last `export { ... }` of ragdom.js; import clause: the one from "./ragdom.js" in ragdom-three.js
         const at = core.code.lastIndexOf('export');
         const tail = core.code.slice(at);
-        if (!exp.test(tail)) throw new Error(`hide-extra-exports: cannot find export "${name}" in sinew.js`);
+        if (!exp.test(tail)) throw new Error(`hide-extra-exports: cannot find export "${name}" in ragdom.js`);
         core.code = core.code.slice(0, at) + tail.replace(exp, `$1${hidden}`);
-        const m = /import\s*\{[^}]*\}\s*from\s*["']\.\/sinew\.js["']/.exec(three.code);
-        if (!m || !imp.test(m[0])) throw new Error(`hide-extra-exports: sinew-three.js does not import "${name}"`);
+        const m = /import\s*\{[^}]*\}\s*from\s*["']\.\/ragdom\.js["']/.exec(three.code);
+        if (!m || !imp.test(m[0])) throw new Error(`hide-extra-exports: ragdom-three.js does not import "${name}"`);
         three.code = three.code.replace(m[0], m[0].replace(imp, hidden));
       });
-      if (extras.length > 0) console.log(`(${extras.length} internal export(s) shared with sinew-three.js renamed __sinew_*)`);
+      if (extras.length > 0) console.log(`(${extras.length} internal export(s) shared with ragdom-three.js renamed __ragdom_*)`);
     },
   };
 }
@@ -94,7 +94,7 @@ async function bundle({ entries, alias = {}, external = [], plugins = [] }) {
       rollupOptions: {
         external,
         // with two entries whose graphs nest (the three entry re-exports the core), every module the core reaches lands in the
-        // core entry's own chunk and the three entry imports it as `./sinew.js`: one copy of the engine per page
+        // core entry's own chunk and the three entry imports it as `./ragdom.js`: one copy of the engine per page
         preserveEntrySignatures: 'allow-extension',
         output: { codeSplitting: multi },
       },
@@ -106,9 +106,9 @@ if (want('core') && want('three')) {
   // the core alone first: its exports are the public surface
   const alone = await build({ root, configFile: false, logLevel: 'silent', plugins: [nodeOnlyImport], build: { write: false, target: 'es2022', minify: false, lib: { entry: resolve(root, 'src/index.ts'), formats: ['es'], fileName: () => 'x.js' }, rollupOptions: { output: { codeSplitting: false } } } });
   const legit = new Set([alone].flat().flatMap((o) => o.output).filter((c) => c.type === 'chunk' && c.isEntry).flatMap((c) => c.exports));
-  await bundle({ plugins: [hideExtraExports(legit)], entries: { sinew: 'src/index.ts', 'sinew-three': 'scripts/lib/entry-three.ts' }, external: ['three'] });
-} else if (want('core')) await bundle({ entries: { sinew: 'src/index.ts' } });
-else if (want('three')) await bundle({ entries: { 'sinew-three': 'scripts/lib/entry-three.ts' }, external: ['three'] });
+  await bundle({ plugins: [hideExtraExports(legit)], entries: { ragdom: 'src/index.ts', 'ragdom-three': 'scripts/lib/entry-three.ts' }, external: ['three'] });
+} else if (want('core')) await bundle({ entries: { ragdom: 'src/index.ts' } });
+else if (want('three')) await bundle({ entries: { 'ragdom-three': 'scripts/lib/entry-three.ts' }, external: ['three'] });
 if (want('wasm')) {
   // `jolt-physics/wasm` is the build that fetches its own .wasm: new URL('jolt-physics.wasm.wasm', import.meta.url).
   // The bundle keeps that expression, so the file must sit next to the bundle.
@@ -123,7 +123,7 @@ if (want('wasm')) {
       return code.replace(from, 'new URL(String("jolt-physics.wasm.wasm"),import.meta.url)');
     },
   };
-  await bundle({ entries: { 'sinew-wasm': 'src/index.ts' }, alias: { 'jolt-physics': resolve(joltDist, 'jolt-physics.wasm.js') }, plugins: [keepWasmUrl] });
+  await bundle({ entries: { 'ragdom-wasm': 'src/index.ts' }, alias: { 'jolt-physics': resolve(joltDist, 'jolt-physics.wasm.js') }, plugins: [keepWasmUrl] });
   copyFileSync(resolve(joltDist, 'jolt-physics.wasm.wasm'), resolve(dist, 'jolt-physics.wasm.wasm'));
 }
 if (want('types')) {
@@ -160,7 +160,7 @@ function vendorJoltTypes() {
 }
 
 const kb = (n) => (n / 1024).toFixed(1).padStart(9) + ' kB';
-for (const f of ['sinew.js', 'sinew-wasm.js', 'jolt-physics.wasm.wasm', 'sinew-three.js']) {
+for (const f of ['ragdom.js', 'ragdom-wasm.js', 'jolt-physics.wasm.wasm', 'ragdom-three.js']) {
   try {
     const p = resolve(dist, f);
     const raw = statSync(p).size;

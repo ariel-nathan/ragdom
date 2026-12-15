@@ -1,6 +1,6 @@
 // @ts-nocheck
 // Per-joint peak limit violation of the endRange cushion case (shoulder flexion 200 into the stop, pelvis pinned).
-// Usage: [SINEW_SPINE=4] npx tsx scripts/dev/s4-cushion.ts [endRangeStiffness]
+// Usage: npx tsx scripts/dev/s4-cushion.ts [endRangeStiffness]
 import { createWorld } from '../../src/world/index.js';
 import { createHoldPose, definePose } from '../../src/behaviours/index.js';
 import { createLimitFrames, limitViolation } from '../../src/rig/limits.js';

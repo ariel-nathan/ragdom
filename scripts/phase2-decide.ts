@@ -2,8 +2,6 @@
  * Decision mode: the phase 2 suite over ten seeds, compared with a stored baseline.
  *   npm run phase2:decide -- --balance B [--name x] [--save-baseline] [--jobs N]
  *   npm run phase2:decide -- --compare <summary-a.json> <summary-b.json>
- * Body: --spine 4 runs the 21-part four-segment spine variant (src/rig/variants.ts; same as SINEW_SPINE=4 in the environment,
- * which every worker inherits). Default: today's 19-part humanoid.
  *
  * Runs `phase2:report` with seeds 1-10 into `reports/dec-<name>` (default name: the balance letter), then prints the comparison against
  * `reports/dec-baseline-<A|B>/summary.json` (per family pass / recovered with a two-proportion |z| >= 2 mark, totals, the families that got
@@ -20,7 +18,7 @@ import { parseBalanceImpl, parseTune, validateTune } from '../src/harness/scenar
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const { values, positionals } = parseArgs({
-  options: { balance: { type: 'string' }, name: { type: 'string' }, 'save-baseline': { type: 'boolean', default: false }, compare: { type: 'boolean', default: false }, jobs: { type: 'string' }, tune: { type: 'string' }, spine: { type: 'string' }, help: { type: 'boolean', default: false } },
+  options: { balance: { type: 'string' }, name: { type: 'string' }, 'save-baseline': { type: 'boolean', default: false }, compare: { type: 'boolean', default: false }, jobs: { type: 'string' }, tune: { type: 'string' }, help: { type: 'boolean', default: false } },
   allowPositionals: true,
   strict: true,
 });
@@ -60,7 +58,7 @@ const name = values.name ?? (tuneSlug ? `${impl}-tune-${tuneSlug}` : impl);
 const outRel = `reports/dec-${name}`;
 const args = ['tsx', 'scripts/phase2-report.ts', '--balance', impl, '--seeds', '1,2,3,4,5,6,7,8,9,10', '--out', outRel, '--worst', '0'];
 if (values.jobs) args.push('--jobs', values.jobs);
-const r = spawnSync('npx', args, { cwd: root, stdio: 'inherit', shell: true, env: { ...process.env, ...(values.tune !== undefined ? { PHASE2_TUNE: values.tune } : {}), ...(values.spine !== undefined ? { SINEW_SPINE: values.spine } : {}) } });
+const r = spawnSync('npx', args, { cwd: root, stdio: 'inherit', shell: true, env: { ...process.env, ...(values.tune !== undefined ? { PHASE2_TUNE: values.tune } : {}) } });
 if (r.error) throw r.error;
 const summaryPath = join(root, outRel, 'summary.json');
 if (!existsSync(summaryPath)) {

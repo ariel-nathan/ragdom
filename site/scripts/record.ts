@@ -17,8 +17,8 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SinewSim, addGround, enableGetUp, enableWalking } from '../../src/three/index';
-import type { SinewCharacter, SinewWalker } from '../../src/three/index';
+import { RagdomSim, addGround, enableGetUp, enableWalking } from '../../src/three/index';
+import type { RagdomCharacter, RagdomWalker } from '../../src/three/index';
 import { partPointToWorld } from '../../src/behaviours/bodyFrame';
 import { POSE_STRIDE } from '../../src/core/types';
 import { encodeClip } from '../src/clipcodec';
@@ -46,9 +46,9 @@ export function partLabel(name: string): string {
 }
 
 interface Ctx {
-  sim: SinewSim;
-  hero: SinewCharacter;
-  walker: SinewWalker | undefined;
+  sim: RagdomSim;
+  hero: RagdomCharacter;
+  walker: RagdomWalker | undefined;
   /** Add a caption at the current time. */
   note(text: string, kind?: string): void;
   /** Run n fixed steps (recording as it goes). */
@@ -115,7 +115,7 @@ function drop(c: Ctx, h: number, seconds: number): void {
 }
 
 /** Segment (two end points in the body frame) and radius of each rig part, from its physics shape. */
-function partSegments(hero: SinewCharacter): { name: string; r: number; a: [number, number, number]; b: [number, number, number] }[] {
+function partSegments(hero: RagdomCharacter): { name: string; r: number; a: [number, number, number]; b: [number, number, number] }[] {
   return hero.rig.def.parts.map((p) => {
     const s = p.shape;
     if (s.kind === 'capsule') return { name: p.name, r: s.radius, a: [0, -s.halfHeight, 0], b: [0, s.halfHeight, 0] };
@@ -155,7 +155,7 @@ interface Recording {
 }
 
 async function record(sc: Scenario): Promise<Recording> {
-  const sim = await SinewSim.create({ seed: 1 });
+  const sim = await RagdomSim.create({ seed: 1 });
   addGround(sim.world);
   const hero = sim.spawn({ position: [0, 0, 0], injury: { timeScale: 10 } });
   const walker = sc.walk ? enableWalking(hero) : undefined;
@@ -311,7 +311,7 @@ async function main(): Promise<void> {
   mkdirSync(genSrc, { recursive: true });
 
   // part radii from a throwaway character (same rig as the recordings)
-  const probe = await SinewSim.create({ seed: 1 });
+  const probe = await RagdomSim.create({ seed: 1 });
   const parts = partSegments(probe.spawn()).map((s) => ({ name: s.name, r: +s.r.toFixed(4), a: s.a.map((v) => +v.toFixed(4)), b: s.b.map((v) => +v.toFixed(4)) }));
   probe.dispose();
 

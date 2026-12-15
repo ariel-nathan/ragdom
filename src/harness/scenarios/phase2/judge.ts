@@ -13,7 +13,6 @@
  * disturbance time, s; 0 when there is none), plus descriptive keys (`p2kind`, `dir`, `J`, `part`...).
  */
 import { POSE_STRIDE } from '../../../core/types.js';
-import { createHumanoid } from '../../../rig/variants.js';
 import { HUMANOID } from '../../../rig/humanoid.js';
 import { bodyIndex, barePartName, durationOf } from '../../metrics.js';
 import type { Recording } from '../../types.js';
@@ -415,16 +414,8 @@ function soleTravel(rec: Recording, fi: number, i: number, c0: number[] | null, 
   return best;
 }
 
-/**
- * Parent of each humanoid part (the rig's joint tree; the _l/_r suffix is kept): today's humanoid (the same 19 entries as
- * the former literal table), or the spine4 variant's for a recording that has its extra trunk bodies.
- */
-const PART_PARENT_2: Readonly<Record<string, string | null>> = Object.fromEntries(HUMANOID.parts.map((p) => [p.name, p.parent]));
-const PART_PARENT_4: Readonly<Record<string, string | null>> = Object.fromEntries(createHumanoid({ spineSegments: 4 }).parts.map((p) => [p.name, p.parent]));
-/** True when character 0 of the recording has the spine4 variant's extra trunk body. */
-function isSpine4(rec: Recording): boolean {
-  return rec.bodies.some((b) => b.role === 'character' && b.character === 0 && barePartName(b.name) === 'spine_lumbar');
-}
+/** Parent of each part of the stock humanoid (the rig's joint tree; the _l/_r suffix is kept). */
+const PART_PARENT: Readonly<Record<string, string | null>> = Object.fromEntries(HUMANOID.parts.map((p) => [p.name, p.parent]));
 
 /** Index of character 0's body with that bare part name, or -1. */
 function findPart(rec: Recording, part: string): number {
@@ -452,7 +443,6 @@ export function impulseBounds(rec: Recording, part: string, J: number, base: num
     if (b.role === 'character' && b.character === 0) byName.set(barePartName(b.name), k);
   });
   out.set(struck, speedBound(rec, part, J, base));
-  const PART_PARENT = isSpine4(rec) ? PART_PARENT_4 : PART_PARENT_2;
   const up = (name: string): string[] => {
     const l: string[] = [];
     for (let c: string | null | undefined = name; c; c = PART_PARENT[c]) l.push(c);
@@ -468,7 +458,7 @@ export function impulseBounds(rec: Recording, part: string, J: number, base: num
     const path = [...mine.slice(0, mine.indexOf(lca) + 1), ...fromStruck.slice(0, fromStruck.indexOf(lca))];
     // a path through a part the recording does not have cannot be weighed: no excuse
     if (path.some((p) => !byName.has(p))) continue;
-    // (the struck part weighs as today's body: on a spine4 recording a struck spine_upper includes its lower half)
+    // (the struck part weighs as the whole trunk region: a struck spine_upper includes its lower half, partMass)
     const mass = path.reduce((m, p) => m + (p === part ? partMass(rec, p) : rec.bodies[byName.get(p)!]!.mass), 0);
     if (mass > 0) out.set(k, base + (SANITY.speedFactor * J) / mass);
   }
@@ -565,8 +555,8 @@ export function bodyWeight(rec: Recording): number {
 }
 
 /**
- * Mass (kg) of a character-0 part by (bare) name, NaN if unknown. On a spine4-variant recording today's trunk bodies
- * weigh as before: 'spine_lower' / 'spine_upper' add their split-off lower half (spine_lumbar / spine_thoracic).
+ * Mass (kg) of a character-0 part by (bare) name, NaN if unknown. The trunk regions weigh as one: 'spine_lower' /
+ * 'spine_upper' add their lower half (spine_lumbar / spine_thoracic) when the recording has it.
  */
 export function partMass(rec: Recording, part: string): number {
   const extra = part === 'spine_lower' ? 'spine_lumbar' : part === 'spine_upper' ? 'spine_thoracic' : '';

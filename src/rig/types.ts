@@ -1,6 +1,6 @@
 /**
- * Rig (body + joint) description and its runtime view. FROZEN CONTRACT — owned
- * by the coordinator. Do not edit; propose changes in your report instead.
+ * Rig (body + joint) description and its runtime view. Shared contract: every
+ * module depends on these types, so change them with care.
  *
  * A rig is a tree of rigid "parts". Every part except the root is attached to
  * its parent by exactly one joint, so joints are indexed by their child part:

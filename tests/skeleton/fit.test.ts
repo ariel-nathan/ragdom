@@ -137,7 +137,7 @@ describe('fitting an imported T-pose skeleton (Mixamo names, cm, facing -Z)', ()
   const bi = (n: string): number => sk.names.indexOf(`mixamorig:${n}`);
   const head = (b: number): number[] => [fit.fitWorld[b * 16 + 12]!, fit.fitWorld[b * 16 + 13]!, fit.fitWorld[b * 16 + 14]!];
 
-  it('maps the bones (spine chain spread over the two spine parts) and turns it to face +Z', () => {
+  it('maps the bones (spine chain spread over the four trunk parts) and turns it to face +Z', () => {
     expect(fit.turned).toBe(true);
     expect(fit.globalScale).toBeCloseTo(anchorOf('thigh_l')[1]! / 95, 6);
     expect(fit.boneDriveKind[bi('Spine1')]).toBe('blend');
@@ -148,7 +148,7 @@ describe('fitting an imported T-pose skeleton (Mixamo names, cm, facing -Z)', ()
   });
 
   it('puts every driven joint on the physics joint anchor', () => {
-    for (const [bone, part] of [['LeftArm', 'upperarm_l'], ['LeftForeArm', 'forearm_l'], ['LeftHand', 'hand_l'], ['RightLeg', 'shin_r'], ['RightFoot', 'foot_r'], ['Neck', 'neck'], ['Spine', 'spine_lower'], ['LeftShoulder', 'clavicle_l']] as const) {
+    for (const [bone, part] of [['LeftArm', 'upperarm_l'], ['LeftForeArm', 'forearm_l'], ['LeftHand', 'hand_l'], ['RightLeg', 'shin_r'], ['RightFoot', 'foot_r'], ['Neck', 'neck'], ['Spine', 'spine_lumbar'], ['LeftShoulder', 'clavicle_l']] as const) {
       const h = head(bi(bone)), a = anchorOf(part);
       expect(Math.hypot(h[0]! - a[0]!, h[1]! - a[1]!, h[2]! - a[2]!)).toBeLessThan(1e-9);
     }
@@ -198,7 +198,7 @@ describe('bone-name conventions', () => {
     const d = autoDrives(names, chain(names), rig);
     expect(d.get('leftLowerArm')).toEqual({ kind: 'part', part: 'forearm_l' });
     expect(d.get('rightLowerLeg')).toEqual({ kind: 'part', part: 'shin_r' });
-    expect(d.get('chest')).toEqual({ kind: 'blend', a: 'spine_lower', b: 'spine_upper', t: 0.5 });
+    expect(d.get('chest')).toEqual({ kind: 'blend', a: 'spine_lower', b: 'spine_thoracic', t: 0.5 });
     expect(d.get('upperChest')).toEqual({ kind: 'part', part: 'spine_upper' });
     expect(d.has('rightToes')).toBe(false);
   });
@@ -208,7 +208,7 @@ describe('bone-name conventions', () => {
     expect(d.get('pelvis')).toEqual({ kind: 'part', part: 'pelvis' });
     expect(d.get('calf_r')).toEqual({ kind: 'part', part: 'shin_r' });
     expect(d.get('lowerarm_l')).toEqual({ kind: 'part', part: 'forearm_l' });
-    expect(d.get('spine_01')).toEqual({ kind: 'part', part: 'spine_lower' });
+    expect(d.get('spine_01')).toEqual({ kind: 'part', part: 'spine_lumbar' });
     expect(d.has('root')).toBe(false);
   });
 });

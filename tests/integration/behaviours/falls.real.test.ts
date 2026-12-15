@@ -19,14 +19,11 @@ import type { ScenarioContext } from '../../../src/harness/types.js';
 import { PHASE3_SCENARIOS } from '../../../src/harness/scenarios/phase3/index.js';
 import { measureJoint, measurePose } from '../../../src/behaviours/library/falls/fall.js';
 import { easeModes, easePose } from '../../../src/behaviours/library/falls/ease.js';
-import { defaultHumanoid, spineSplitOf } from '../../../src/rig/variants.js';
 
 // The rest-ease and rest-unload tests need a phase 3 run that ends in the state they act on (joints at their limits /
-// seated on locked straight arms). Which run does that depends on the body: today's 19-part rig and the four-segment
-// spine variant (SINEW_SPINE=4) end those runs differently, so each body has its own case. The checks are the same.
-const SPLIT = spineSplitOf(defaultHumanoid()) !== undefined;
-const EASE_CASE = SPLIT ? { name: 'p3-push100-315@protective', seed: 1 } : { name: 'p3-push100-315@protective', seed: 9 };
-const PROP_CASE = SPLIT ? { name: 'p3-ledge-backward@protective', seed: 1 } : { name: 'p3-slope-up-backward@protective', seed: 2 };
+// seated on locked straight arms); these are runs of the stock body that do.
+const EASE_CASE = { name: 'p3-push100-315@protective', seed: 2 };
+const PROP_CASE = { name: 'p3-ledge-backward@protective', seed: 1 };
 
 describe('bodyFall entry points (real world)', () => {
   it('a second startFall on a falling character returns the running layer and only updates live params', async () => {
@@ -182,8 +179,9 @@ describe('bodyFall entry points (real world)', () => {
   }, 120_000);
 
   it('rest ease: a fall that ends with joints at their limits eases them off (restEase default) and the body still comes to rest', async () => {
-    // phase 3 push100-315 seed 9 (spine4: seed 1): without the ease both wrists (spine4: the lumbar) end at their limits
-    // (strain probe). (Seeds 6 / 2 on the 0.46 m shoulders; with the joints 0.38 m apart seed 6 ended with no joint at a
+    // phase 3 push100-315 seed 2: without the ease the lumbar ends at its limit (strain probe; scripts/dev/ease-case.ts lists
+    // the seeds: on the stock body 2, 5-8 and 10 qualify, seed 1 no longer reaches a limit). On the two-segment body this was
+    // seed 9 (both wrists). (Seeds 6 / 2 on the 0.46 m shoulders; with the joints 0.38 m apart seed 6 ended with no joint at a
     // limit and spine4 seed 2 with the right elbow and wrist still at limits with the ease on; seeds 4 / 7 then stopped
     // reaching a limit once the fall reach lead went 0.15 -> 0.2 m, and seed 5 once the side-fall head bend grew.
     // Seeds 1, 2, 6-10 qualify now.)

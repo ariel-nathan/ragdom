@@ -1,7 +1,7 @@
 # API
 
 Public API of the core and of the Three.js binding, as it exists in the code at this commit. Names in `code` are
-exported from `src/index.ts` (core) or `src/three/index.ts` (binding, `sinew/three`). Conventions (units, axes) are in
+exported from `src/index.ts` (core) or `src/three/index.ts` (binding, `ragdom/three`). Conventions (units, axes) are in
 [INTEGRATION.md](INTEGRATION.md). Behaviour-level details live in the notes next to each feature (`docs/*-NOTES.md`,
 `src/behaviours/library/injury/INJURY.md`); this file does not repeat them.
 
@@ -51,9 +51,12 @@ Shapes (`ShapeDesc`): capsule, box, sphere, convex hull, triangle mesh, height f
 
 ### Rig
 
-`HUMANOID` is the standard body: 19 parts (pelvis, spine_lower, spine_upper, neck, head, and clavicle, upperarm,
-forearm, hand, thigh, shin, foot on each side, names suffixed `_l` / `_r`). `createHumanoid({ spineSegments: 4 })`
-gives 21 parts (adds spine_lumbar and spine_thoracic). `RigDefinition` lists `PartDef`s (shape, rest position and
+`HUMANOID` is the stock body: 21 parts and 20 joints (pelvis, spine_lumbar, spine_lower, spine_thoracic, spine_upper,
+neck, head, and clavicle, upperarm, forearm, hand, thigh, shin, foot on each side, names suffixed `_l` / `_r`). The
+spine has four segments: the lumbar and thoracic joints are each split into a leader and a follower (`lumbar` /
+`lumbar_upper`, `thoracic` / `thoracic_upper`) that bend together. `spineSplitOf(def)` describes the split,
+`trunkPartNames(def)` lists the trunk bodies, and `applyTrunkImpulse(character, 'spine_upper', J)` pushes a trunk region
+spread over its bodies by mass. `RigDefinition` lists `PartDef`s (shape, rest position and
 rotation of the centre of mass, mass, joint) and `RigInfo` gives index-based tables. Read dimensions from these at
 runtime (`def.stature`, part positions); do not hard-code.
 
@@ -81,24 +84,24 @@ exactly, the body does not); `staggerImpulse(character, { direction, strength? }
 `SkeletonFit`, `autoDrives`, `normalizeBoneName`, `buildMannequin` (`src/skeleton/`). Given a bind skeleton
 (`names`, `parents`, `bindWorld`), `SkeletonFit` fits it to a rig, bakes the stretch into the mesh (`bake`) and per frame
 turns part poses into bone world matrices (`update(frame, bodyOfPart)` fills `boneWorld` and `skin`). The binding's
-`SinewSkin` is the Three.js side of it.
+`RagdomSkin` is the Three.js side of it.
 
-## Three.js binding (`sinew/three`)
+## Three.js binding (`ragdom/three`)
 
 `three` is a peer dependency (0.187 tested). Modules without a Three.js import: sim, character, events, interpolate,
 boneMap, walking. Everything is exported by name, so unused parts are tree-shaken (walking and get-up pull in the clip
 pack only if you import `enableWalking` / `enableGetUp`).
 
-### `SinewSim`
+### `RagdomSim`
 
 Owns the world and the fixed-step clock.
 
 ```ts
-const sim = await SinewSim.create({ seed: 1, world: { substeps: 2 }, step: 1/60, maxSteps: 5, maxFrame: 0.25 });
-const sim2 = new SinewSim(existingWorld);        // wrap a world you made; it is not disposed with the sim
+const sim = await RagdomSim.create({ seed: 1, world: { substeps: 2 }, step: 1/60, maxSteps: 5, maxFrame: 0.25 });
+const sim2 = new RagdomSim(existingWorld);        // wrap a world you made; it is not disposed with the sim
 ```
 
-- `spawn(options?) -> SinewCharacter`
+- `spawn(options?) -> RagdomCharacter`
 - `update(frameDt) -> number`: run the fixed steps that fit in `frameDt`, then pose every character's views at the
   interpolated state. Returns the steps run (0 on a frame shorter than a step). A stall is capped (`maxFrame` seconds,
   `maxSteps` steps per call) so a hidden tab does not cause a spiral.
@@ -107,15 +110,14 @@ const sim2 = new SinewSim(existingWorld);        // wrap a world you made; it is
 - `characterOf(coreCharacter)`, `on/once/off(type, listener)` (events of every character), `dispose()` (disposes the
   world only if the sim created it).
 
-### `SinewCharacter`
+### `RagdomCharacter`
 
 From `sim.spawn`. `SpawnCharacterOptions`:
 
 | option | default | meaning |
 |---|---|---|
 | `position`, `heading` | origin, 0 | standing point and heading about +Y |
-| `spineSegments` | 2 | `4` builds the 21-part body |
-| `definition` | `HUMANOID` | any `RigDefinition` (wins over `spineSegments`) |
+| `definition` | `HUMANOID` | any `RigDefinition` (a fitted body, or your own) |
 | `balance` | true | start the standing balance and arm behaviours; false starts none (add your own layers to `character.core.behaviours`) |
 | `arms` | `'natural'` | arm style while balancing: `'natural'`, `'classic'`, `'off'` |
 | `tire` | false | legs tire during staggering |
@@ -136,7 +138,7 @@ Members:
 - `reset(position?, heading?)`: standing again; wounds, falls and plugins start over; the pose is not smeared (the
   interpolation snaps after a jump of more than 1 m).
 - `use(plugin) -> remove`, `addView(view)`, `removeView(view)`, `on/once/off(type, listener)`, `emit`, `dispose()`.
-- `SinewPlugin`: `beforeStep`, `afterStep`, `beforeReset`, `reset`, `dispose`. `SinewView`: `update(frame, character)`,
+- `RagdomPlugin`: `beforeStep`, `afterStep`, `beforeReset`, `reset`, `dispose`. `RagdomView`: `update(frame, character)`,
   `dispose()` (skins and the debug view are views).
 
 ### Events
@@ -171,26 +173,26 @@ walker.mode;                    // 'off' | 'animated' | 'blending' | 'physical' 
 enableGetUp(hero, { walker });  // after a fall settles, animated get-up; without `walker` it ends on the balance
 ```
 
-Enable walking first when you want both. `SinewWalker.loco` and `SinewGetUp.getUp` expose the core controllers (replaced
+Enable walking first when you want both. `RagdomWalker.loco` and `RagdomGetUp.getUp` expose the core controllers (replaced
 on `reset`, do not keep references). Walking starts after `startDelay` seconds of standing.
 
 ### Skins
 
 ```ts
-const skin = SinewSkin.create(hero, model?, { parent: scene });  // model: any Object3D with SkinnedMeshes; omitted = mannequin
+const skin = RagdomSkin.create(hero, model?, { parent: scene });  // model: any Object3D with SkinnedMeshes; omitted = mannequin
 // or, to share one baked model between characters:
-const source = SinewSkinSource.fromModel(gltf.scene, hero.rig.def, { boneMap: { table: 'mixamo' }, proportions: 'stretch' });
+const source = RagdomSkinSource.fromModel(gltf.scene, hero.rig.def, { boneMap: { table: 'mixamo' }, proportions: 'stretch' });
 const a = source.instantiate(heroA, { parent: scene }), b = source.instantiate(heroB, { parent: scene });
 ```
 
-- `SinewSkinSource.fromModel(root, rig, { boneMap?, proportions? })`: fits the model's skeleton to the rig and bakes the
+- `RagdomSkinSource.fromModel(root, rig, { boneMap?, proportions? })`: fits the model's skeleton to the rig and bakes the
   stretch into a copy of the geometry. Throws if there is no SkinnedMesh or the bone map misses the pelvis or a thigh.
   `proportions: 'stretch'` (default) puts the joints on the physics joints; `'none'` only aligns and scales by hip height.
-- `SinewSkinSource.mannequin(rig, { style: 'ivory' | 'tint' })`: the built-in figure, one bone per part.
+- `RagdomSkinSource.mannequin(rig, { style: 'ivory' | 'tint' })`: the built-in figure, one bone per part.
 - `source.instantiate(character, { parent?, castShadow?, receiveShadow? })`, `source.dispose()`, `source.report`
   (what was mapped), `source.boneMap`, `source.boneNames`. A source is built for one rig object: instantiating it on a
   character with another `RigDefinition` throws.
-- `SinewSkin`: `object` (a Group in world space, add it to the scene root), `meshes`, `bones`, `fit`, `visible`,
+- `RagdomSkin`: `object` (a Group in world space, add it to the scene root), `meshes`, `bones`, `fit`, `visible`,
   `update(frame)` (called for you), `measure` (set true to time updates into `updateMs`), `dispose()`.
 
 ### Bone maps
@@ -202,14 +204,14 @@ blended }`.
   `{ parts: { partName: boneName }, spine?: [...] }`. Matching ignores namespaces (`mixamorig:`), case and separators.
 - `overrides`: `{ partName: boneName }` applied last; unknown part or bone names throw.
 - `spine`: bone names of the spine chain from pelvis up. The chain is spread over the trunk parts: the ends take the
-  first and last parts, bones in between blend two parts (`distributeSpine`). This is how a 3-bone spine works on both
-  the 19-part and the 21-part body.
+  first and last parts, bones in between blend two parts (`distributeSpine`). This is how a 3-bone spine works on the
+  four trunk parts of the stock body, or on a custom rig with another number of trunk parts.
 - Throws without a pelvis or a thigh. `missingParts` lists parts with no bone; their bodies still simulate but nothing
   visible follows them.
 
 ### Debug view
 
-`new SinewDebugView(hero, { parent, shapes, joints, wounds, wireframe, axisLength })`: one mesh per body (capsule, box,
+`new RagdomDebugView(hero, { parent, shapes, joints, wounds, wireframe, axisLength })`: one mesh per body (capsule, box,
 sphere), joint axes (hinge yellow; swing-twist: twist blue, swing red and green) and a dot per wound (bleeding,
 stopped, bandaged). Needs no model. Toggle with `showShapes`, `showJoints`, `showWounds`; `object` is the Group.
 
@@ -241,7 +243,7 @@ fixed collider through `world.addStatic`, returning the body id.
 - `addPlaneCollider(world, mesh, { thickness })`: a `PlaneGeometry` becomes a slab whose top face is the plane.
 - `addTrimeshCollider(world, mesh)`: the triangles, baked to world space (mirrored meshes are handled).
 - `addStaticMeshes(world, root, { mode?, filter? })`: walks a scene graph; `BoxGeometry` becomes a box,
-  `PlaneGeometry` a plane, anything else a triangle mesh; `userData.sinew = 'box' | 'plane' | 'trimesh' | 'ignore'`
+  `PlaneGeometry` a plane, anything else a triangle mesh; `userData.ragdom = 'box' | 'plane' | 'trimesh' | 'ignore'`
   overrides (as does the `mode` callback); invisible and skinned meshes are skipped (`filter` changes the first rule).
   Returns the ids.
 - `addGround(world, { y, halfSize, friction, thickness })`: a flat floor without a mesh.

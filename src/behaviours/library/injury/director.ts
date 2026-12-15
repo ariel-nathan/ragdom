@@ -110,7 +110,7 @@ export type DescribeHitOptions = Partial<Omit<HitInput, 'part' | 'point' | 'appl
 
 /** director.serialize(): plain JSON-safe data (versioned). See INJURY.md "Saving and restoring". */
 export interface InjuryDirectorState {
-  readonly format: 'sinew.injury';
+  readonly format: 'ragdom.injury';
   readonly version: 1;
   /** The physiology (InjuryModel snapshot: wounds, blood, pain, stun, consciousness inputs, stage, scheduled death,
    *  delayed knockout, config, zone / kind overrides). */
@@ -552,7 +552,7 @@ export class InjuryDirector {
   serialize(): InjuryDirectorState {
     const pairs = (m: Map<number, number>): [number, number][] => [...m.entries()];
     const st: InjuryDirectorState = {
-      format: 'sinew.injury', version: 1, model: this.model.snapshot(),
+      format: 'ragdom.injury', version: 1, model: this.model.snapshot(),
       director: {
         reachDelay: this.opts.reachDelay,
         held: this.reachLayer ? { wound: this.reachWound, hand: this.reachHand, stack: this.reachStack } : null,
@@ -575,7 +575,7 @@ export class InjuryDirector {
    * this time (a host clock that moved on; ages then match up to rounding).
    */
   static restore(character: Character, state: InjuryDirectorState, options: InjuryDirectorOptions = {}): InjuryDirector {
-    if (!state || state.format !== 'sinew.injury') throw new Error('InjuryDirector.restore: not an injury state');
+    if (!state || state.format !== 'ragdom.injury') throw new Error('InjuryDirector.restore: not an injury state');
     if (state.version !== 1) throw new Error(`InjuryDirector.restore: unsupported version ${String(state.version)}`);
     const { zones: _z, kinds: _k, timeOrigin, ...rest } = options;
     void _z; void _k;

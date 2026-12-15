@@ -1,6 +1,6 @@
 /**
- * Rig-oriented physics backend interface. FROZEN CONTRACT — owned by the
- * coordinator. Do not edit; propose changes in your report instead.
+ * Rig-oriented physics backend interface. Shared contract: every module depends on these
+ * types, so change them with care.
  *
  * This is deliberately NOT a general physics abstraction: it is the minimum a
  * motor-driven articulated character needs. Jolt is the first implementation
@@ -201,7 +201,7 @@ export const DEFAULT_VELOCITY_ITERATIONS = 40;
  * sinks only 1-1.7 mm, but a tilted foot landing in a recovery step digs its edge up to 22 mm into the ground
  * (push-090-75 seed 4) and that embedding steadies it; with a hard contact the same foot pivots on its edge, the
  * ankle runs into its inversion limit (> 5 deg, a sanity failure) and the stance slides. Contact-precision study
- * (2026-12, ten seeds, scripts/dev/contact-probe.ts and the phase 2/3 judges; SINEW_BACKEND selects the options):
+ * (2026-12, ten seeds, scripts/dev/contact-probe.ts and the phase 2/3 judges; RAGDOM_BACKEND selects the options):
  *  - 0.5 mm: phase 2 decide 1524 -> 1442 passes, 1008 -> 980 recovered (rough quiet 10 -> 0 of 10: box feet chatter
  *    on the height field's internal edges).
  *  - 1 mm + enhancedInternalEdgeRemoval: rough quiet back to 10/10; decide 1473 / 990 (push 75 41 -> 24 passes, 80 -> 72

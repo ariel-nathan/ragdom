@@ -1,6 +1,6 @@
 /**
  * Step time of six bodyBalanceB characters standing (dev tool): median / p95 ms of world.step over 900 steps after 120
- * warm-up steps. Backend options from SINEW_BACKEND (JSON).   npx tsx scripts/dev/step-bench.ts
+ * warm-up steps. Backend options from RAGDOM_BACKEND (JSON).   npx tsx scripts/dev/step-bench.ts
  */
 import { createWorld } from '../../src/world/index.js';
 import { bodyBalanceB } from '../../src/behaviours/library/balance2/index.js';
@@ -15,5 +15,5 @@ for (let k = 0; k < 1020; k++) {
   if (k >= 120) t.push(performance.now() - t0);
 }
 t.sort((a, b) => a - b);
-console.log(`${process.env.SINEW_BACKEND ?? 'default'}: 6 chars, step median ${t[t.length >> 1]!.toFixed(3)} ms, p95 ${t[Math.floor(t.length * 0.95)]!.toFixed(3)} ms`);
+console.log(`${process.env.RAGDOM_BACKEND ?? 'default'}: 6 chars, step median ${t[t.length >> 1]!.toFixed(3)} ms, p95 ${t[Math.floor(t.length * 0.95)]!.toFixed(3)} ms`);
 w.dispose();

@@ -656,7 +656,7 @@ function wrap(a: number): number {
   return a;
 }
 
-/** spine4: each joint of a leader / follower pair gets sqrt(D_l · D_f) (as muscles.ts splitSpine). */
+/** Split spine: each joint of a leader / follower pair gets sqrt(D_l · D_f) (as muscles.ts splitSpine). */
 function splitPairs(pose: PoseArray, pairL: Int32Array, pairF: Int32Array): void {
   for (let i = 0; i < pairL.length; i++) {
     const a = 4 * pairL[i]!, b = 4 * pairF[i]!;

@@ -10,15 +10,15 @@
  *   npx tsx scripts/dev/present-solve.ts dofs '{"shoulder_r":[80,-15,20],"elbow_r":[30]}'   right arm, joint DOFs
  *   npx tsx scripts/dev/present-solve.ts match '[x,y,z]' '[60,-20,40,100]'   poses near the given one whose hand_l centre (pelvis-fixed
  *                                                                     rest frame) lies within 2.5 cm of x, y, z, with their clearance
- * SINEW_SPINE=4 for the 21-part body. The 0.38 m shoulder re-solve matched the clearance the 0.46 m poses had (an arm that
+ * The 0.38 m shoulder re-solve matched the clearance the 0.46 m poses had (an arm that
  * rested on the chest rests on it again), then ran the candidates on the real-physics reach table of the arm sites
  * (tests/integration/behaviours/reachTable.ts runReachTable with the sites shoulder/elbow/upperarm/forearm/hand _l/_r, both
  * bodies, also at 20 velocity iterations) with the constants overridden in a scratch copy of armReach.ts.
  */
-import { createHumanoid, createRigInfo } from '../../src/rig/index.js';
+import { HUMANOID, createRigInfo } from '../../src/rig/index.js';
 import { forwardKinematics } from '../../src/behaviours/kinematics.js';
 import { definePose } from '../../src/behaviours/index.js';
-const rig = createRigInfo(createHumanoid(process.env.SINEW_SPINE === '4' ? { spineSegments: 4 } : {}));
+const rig = createRigInfo(HUMANOID);
 const qrot = (q, o, v, inv = false) => { const x = inv ? -q[o] : q[o], y = inv ? -q[o+1] : q[o+1], z = inv ? -q[o+2] : q[o+2], w = q[o+3];
   const tx = 2*(y*v[2]-z*v[1]), ty = 2*(z*v[0]-x*v[2]), tz = 2*(x*v[1]-y*v[0]); return [v[0]+w*tx+y*tz-z*ty, v[1]+w*ty+z*tx-x*tz, v[2]+w*tz+x*ty-y*tx]; };
 export function clearance(spec, arms = ['upperarm_l', 'forearm_l', 'hand_l'], poseIn = null) {

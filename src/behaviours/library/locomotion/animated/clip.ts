@@ -13,9 +13,9 @@
  * Conventions (same as rig/types.ts and gaitSource.ts): SI units, Y up, the character faces +Z, LEFT = +X, quaternions
  * xyzw. Every frame is in the clip's HEADING frame: the root moves on the ground, the pelvis is given relative to it.
  *  - pose: joint deltas D_j by JOINT NAME (pose convention: identity = the rig's rest pose; R_child = R_parent·Rp0⁻¹·D·Rc0).
- *    Names are the 19-part rig's (lumbar, thoracic, neck, head, clavicle_l, shoulder_l, elbow_l, wrist_l, hip_l, knee_l,
- *    ankle_l, ... _r). On the 21-part rig (spineSegments 4) a clip writes the LEADER joints (lumbar, thoracic) with the
- *    whole pair's rotation and the followers stay identity: the pose convention of the split spine (pose.ts
+ *    Names: lumbar, thoracic, neck, head, clavicle_l, shoulder_l, elbow_l, wrist_l, hip_l, knee_l, ankle_l, ... _r. On
+ *    the stock rig's split spine a clip writes the LEADER joints (lumbar, thoracic) with the whole pair's rotation and the
+ *    followers (lumbar_upper, thoracic_upper) stay identity: the pose convention of the split spine (pose.ts
  *    clampPoseToLimits / forwardKinematics fold and split pairs the same way). Joints a clip does not name are identity.
  *  - pelvisPos: pelvis body origin (its centre of mass), x left / z forward of the root, y = height above the ground.
  *  - pelvisRot: pelvis rotation relative to the heading frame (identity = upright, facing +Z).
@@ -37,7 +37,7 @@ export interface ClipData {
   readonly fps: number;
   readonly frames: number;
   readonly loop: boolean;
-  /** Joint names (pose convention of the 19-part rig; leaders on a split spine). */
+  /** Joint names (the two-segment trunk joint names; on a split spine they are the leaders). */
   readonly joints: readonly string[];
   /** frames × joints × 4. */
   readonly pose: Float32Array;

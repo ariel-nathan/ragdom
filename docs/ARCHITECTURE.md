@@ -1,6 +1,6 @@
 # Architecture
 
-How sinew is put together, as it is in the code at this commit. This is the map; the per-feature notes
+How ragdom is put together, as it is in the code at this commit. This is the map; the per-feature notes
 (`docs/*-NOTES.md`) hold the design reasoning and the measurements, and [API.md](API.md) the public surface.
 
 ## The idea in one paragraph
@@ -38,7 +38,7 @@ then, once for the world: the quality policy may raise the substep count; backen
   character's `SensorFrame` describes the state at `world.time - dt`.
 - **Host objects run around the step.** Things that are not layers of the stack (the injury director, animated
   locomotion, animated get-up, hands) are objects the host calls: `world.step(); director.update(); anim.update()`. The
-  Three.js binding's `SinewSim.update(dt)` does this for you: pre-step hooks (sustained forces, walking commands),
+  Three.js binding's `RagdomSim.update(dt)` does this for you: pre-step hooks (sustained forces, walking commands),
   `world.step()`, post-step hooks (injury director, walking, get-up, events, falls).
 - **Substeps.** Each step is `max(base, the largest ControlFrame.minSubsteps of any character, the quality policy's
   boost)` physics substeps. The policy (`QualityPolicyOptions`) boosts the count for a few steps around impulses, fast
@@ -50,7 +50,7 @@ then, once for the world: the quality policy may raise the substep count; backen
 | Path | Role |
 |---|---|
 | `src/core` | Frozen primitives: vector and quaternion maths (`math.ts`), the seeded RNG (`rng.ts`, `Rng.fork(salt)`), shared types and constants (`types.ts`). |
-| `src/rig` | The body: `HUMANOID` (19 parts, 18 joints) and `createHumanoid({ spineSegments: 4 })` (21 parts, 20 joints; `variants.ts`), `buildRig`, `RigInfo` (index-based tables the hot code uses), joint limits (`limits.ts`, the single source of truth for the physics joints and every clamp), inertia. |
+| `src/rig` | The body: `HUMANOID` (21 parts, 20 joints: `splitSpine` in `variants.ts` applied to the two-segment table in `humanoidBase.ts`, which is internal), the trunk helpers of the split spine (`variants.ts`), `buildRig`, `RigInfo` (index-based tables the hot code uses), joint limits (`limits.ts`, the single source of truth for the physics joints and every clamp), inertia. |
 | `src/backend` | `PhysicsBackend` (`types.ts`): the minimum a motor-driven articulated character needs. Handles are small integers; methods take `out` arrays. `src/backend/jolt` is the only implementation (WebAssembly, loaded lazily by `loader.ts`). Everything above it is engine-agnostic. |
 | `src/sensors` | `createSensorSystem`: states + contacts + ground probes to a `SensorFrame` (centre of mass, capture point, support polygon, stability margin, per-foot contact and load, posture class, part states). Pure maths, no physics-engine access; thresholds in `config.ts`. |
 | `src/behaviours` | The behaviour stack (`stack.ts`), the `ControlFrame` and behaviour contract (`types.ts`), pose helpers (anatomical joint angles, forward kinematics, IK in `ik/`), signal helpers (`signals.ts`), and `library/` with every shipped behaviour (below). Authoring guide: [`src/behaviours/AUTHORING.md`](../src/behaviours/AUTHORING.md). |
@@ -58,7 +58,7 @@ then, once for the world: the quality policy may raise the substep count; backen
 | `src/world` | `createWorld` and the `World` / `Character` runtime: spawning, props and statics, impulses, ray queries, the quality policy, the step above. |
 | `src/hands` | Finger poses, grip budget, grab, hang, wall brace, ledge catch. A host object; off unless a host creates `Hands`. |
 | `src/skeleton` | Fitting an arbitrary visual skeleton to the rig (bone-name tables, T-pose fit, the built-in mannequin). Engine-agnostic. |
-| `src/three` | The Three.js binding: `SinewSim` (world + fixed-step accumulator), `SinewCharacter` (the standard stack, typed events, render-interpolated poses), `SinewSkin`, `SinewDebugView`, input, static colliders from meshes. Only the skin, debug view, input and static-world files import `three`. |
+| `src/three` | The Three.js binding: `RagdomSim` (world + fixed-step accumulator), `RagdomCharacter` (the standard stack, typed events, render-interpolated poses), `RagdomSkin`, `RagdomDebugView`, input, static colliders from meshes. Only the skin, debug view, input and static-world files import `three`. |
 | `src/harness` | Scenario harness and judges: scripted, headless, seeded runs judged by metrics over a recording (below). |
 | `src/spike`, `src/contract` | The first, standalone physics spike (still used by `npm run spike:report` and a few tests) and its contract. Not part of the public API. |
 | `sandbox/` | The playground (a Vite app) and `sandbox/examples/` (small pages that use only the public Three.js API). A development tool, not part of the library. |
@@ -156,11 +156,11 @@ family over many seeds on worker threads, prints a table and writes a summary un
 
 ## The Three.js binding
 
-`SinewSim` owns a `World` and a `FixedStepper` (accumulator with render interpolation): `update(frameSeconds)` runs 0..n
-fixed steps then gives each `SinewCharacter` its interpolated pose, so the render rate does not change the simulation.
-A `SinewCharacter` wraps a core `Character` with the standard stack (`bodyBalanceB`, natural arms, the injury director
+`RagdomSim` owns a `World` and a `FixedStepper` (accumulator with render interpolation): `update(frameSeconds)` runs 0..n
+fixed steps then gives each `RagdomCharacter` its interpolated pose, so the render rate does not change the simulation.
+A `RagdomCharacter` wraps a core `Character` with the standard stack (`bodyBalanceB`, natural arms, the injury director
 with protective falls), typed events (`wound`, `balanceLost`, `fallSettled`, `getUp`, `death`, ...) and pose buffers for
-interpolation. `SinewSkin` bakes a model's meshes to flat rigid bones driven by the bodies (`src/skeleton` fits the
+interpolation. `RagdomSkin` bakes a model's meshes to flat rigid bones driven by the bodies (`src/skeleton` fits the
 model's skeleton to the rig); `enableWalking` and `enableGetUp` are opt-in and kept apart so unused ones are tree-shaken.
 
 ## Where the decisions are written down

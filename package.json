@@ -1,7 +1,6 @@
 {
-  "name": "sinew-ragdoll",
+  "name": "ragdom",
   "version": "0.1.0",
-  "private": true,
   "description": "Physically simulated active-ragdoll humanoids for browser games: Jolt Physics (WASM), PD muscles, balance, falls, hits and wounds, get-up and walking, with an optional Three.js binding.",
   "keywords": [
     "ragdoll",
@@ -21,39 +20,39 @@
     "typescript"
   ],
   "license": "MIT",
-  "homepage": "https://sinew.arielnathan.com",
+  "homepage": "https://ragdom.arielnathan.com",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ariel-nathan/sinew.git"
+    "url": "git+https://github.com/ariel-nathan/ragdom.git"
   },
   "bugs": {
-    "url": "https://github.com/ariel-nathan/sinew/issues"
+    "url": "https://github.com/ariel-nathan/ragdom/issues"
   },
   "type": "module",
   "sideEffects": false,
-  "main": "./dist/sinew.js",
-  "module": "./dist/sinew.js",
+  "main": "./dist/ragdom.js",
+  "module": "./dist/ragdom.js",
   "types": "./dist/types/index.d.ts",
   "exports": {
     ".": {
       "types": "./dist/types/index.d.ts",
-      "import": "./dist/sinew.js",
-      "default": "./dist/sinew.js"
+      "import": "./dist/ragdom.js",
+      "default": "./dist/ragdom.js"
     },
     "./three": {
       "types": "./dist/types/three/index.d.ts",
-      "import": "./dist/sinew-three.js",
-      "default": "./dist/sinew-three.js"
+      "import": "./dist/ragdom-three.js",
+      "default": "./dist/ragdom-three.js"
     },
     "./wasm": {
       "types": "./dist/types/index.d.ts",
-      "import": "./dist/sinew-wasm.js",
-      "default": "./dist/sinew-wasm.js"
+      "import": "./dist/ragdom-wasm.js",
+      "default": "./dist/ragdom-wasm.js"
     },
     "./package.json": "./package.json"
   },
-  "unpkg": "./dist/sinew.js",
-  "jsdelivr": "./dist/sinew.js",
+  "unpkg": "./dist/ragdom.js",
+  "jsdelivr": "./dist/ragdom.js",
   "files": [
     "dist",
     "docs/API.md",
@@ -68,8 +67,7 @@
     "node": ">=20"
   },
   "publishConfig": {
-    "access": "public",
-    "provenance": true
+    "access": "public"
   },
   "scripts": {
     "dev": "vite sandbox --port 5173",

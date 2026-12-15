@@ -1,7 +1,7 @@
 // Dev: the getupClips test's numbers for every built-in clip at once (raw bake and a flat-ground play from its own start,
-// with the time and part of the fastest step).  npx tsx scripts/dev/gu-check.ts [clip,...]   (SINEW_SPINE=4: 21 parts)
+// with the time and part of the fastest step).  npx tsx scripts/dev/gu-check.ts [clip,...]
 import { createRigInfo } from '../../src/rig/rigInfo.js';
-import { defaultHumanoid } from '../../src/rig/variants.js';
+import { HUMANOID } from '../../src/rig/humanoid.js';
 import { buildClip } from '../../src/behaviours/library/getup/author.js';
 import { BUILTIN_CLIPS } from '../../src/behaviours/library/getup/clips.js';
 import { createGetUpSample, mirrorGetUpSource, type GetUpPoseSource } from '../../src/behaviours/library/getup/clip.js';
@@ -10,7 +10,7 @@ import { forwardKinematics } from '../../src/behaviours/kinematics.js';
 import { partLowestY } from '../../src/behaviours/library/getup/geom.js';
 import { STATE_STRIDE } from '../../src/core/types.js';
 import type { QueryHit } from '../../src/backend/types.js';
-const rig = createRigInfo(defaultHumanoid());
+const rig = createRigInfo(HUMANOID);
 const only = process.argv[2]?.split(',');
 const FLAT = { raycast(o: readonly number[], d: readonly number[], max: number, out: QueryHit): boolean {
   if (d[1]! >= 0) return false; const t = o[1]! / -d[1]!; if (t > max) return false;

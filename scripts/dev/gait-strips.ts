@@ -41,7 +41,7 @@ interface Lm {
   neck: V; head: V; shL: V; shR: V; elL: V; elR: V; wrL: V; wrR: V; hdL: V; hdR: V; chest: V;
   /** Lowest sole point height per foot, and its horizontal position (x, z). */
   lowL: number; lowR: number; lowPL: V; lowPR: V;
-  /** Foot contact points (sinew: 4 sole corners; source: heel, ball, toe). */
+  /** Foot contact points (ragdom: 4 sole corners; source: heel, ball, toe). */
   cL: V[]; cR: V[];
   /** Skeleton segments to draw: [a, b, side 0 centre / 1 left / 2 right]. */
   seg: [V, V, number][];
@@ -57,9 +57,9 @@ const qrot = (q: ArrayLike<number>, v: ArrayLike<number>): V => {
   return [v[0]! + w * tx + y * tz - z * ty, v[1]! + w * ty + z * tx - x * tz, v[2]! + w * tz + x * ty - y * tx];
 };
 
-// ---- sinew landmarks from FK ----
+// ---- ragdom landmarks from FK ----
 const rig = createRigInfo(HUMANOID);
-function sinewLm(rig: RigInfo, st: Float64Array): Lm {
+function ragdomLm(rig: RigInfo, st: Float64Array): Lm {
   const P = (i: number): V => [st[7 * i]!, st[7 * i + 1]!, st[7 * i + 2]!];
   const Q = (i: number): number[] => [st[7 * i + 3]!, st[7 * i + 4]!, st[7 * i + 5]!, st[7 * i + 6]!];
   const rp = rig.partRestPosition, rr = rig.partRestRotation;
@@ -204,8 +204,8 @@ function metrics(r: Row): Record<string, number> {
   const fr0 = createClipFrame(rig), stR = new Float64Array(7 * rig.partCount);
   const pr = [rig.partRestPosition[3 * rig.pelvis]!, rig.partRestPosition[3 * rig.pelvis + 1]!, rig.partRestPosition[3 * rig.pelvis + 2]!];
   forwardKinematics(rig, fr0.pose, pr, [0, 0, 0, 1], stR, 7);
-  const l = sinewLm(rig, stR), d = sub(l.neck, mid(l.hipL, l.hipR));
-  console.log(`rest lean sinew ${(Math.atan2(d[2], d[1]) * 180 / Math.PI).toFixed(1)} deg, shoulder width ${(l.shL[0] - l.shR[0]).toFixed(3)} m, hip width ${(l.hipL[0] - l.hipR[0]).toFixed(3)} m`);
+  const l = ragdomLm(rig, stR), d = sub(l.neck, mid(l.hipL, l.hipR));
+  console.log(`rest lean ragdom ${(Math.atan2(d[2], d[1]) * 180 / Math.PI).toFixed(1)} deg, shoulder width ${(l.shL[0] - l.shR[0]).toFixed(3)} m, hip width ${(l.hipL[0] - l.hipR[0]).toFixed(3)} m`);
   if (src) {
     const rs = src.pose(null, 0), B = (n: string): V => rs.P[src!.bone(n)]! as V;
     const d2 = sub(B('neck_01'), mid(B('thigh_l'), B('thigh_r')));
@@ -227,7 +227,7 @@ for (const name of ['Walk_Loop', 'Jog_Fwd_Loop', 'Sprint_Loop']) {
     rows.push({ label: `(a) source ${name}`, kind: 'source', v: c.speed / 1.0121, f: 1 / T, frames, dense, dt: T / 120 });
   }
   const smp = new ClipSampler(rig, c), fr = createClipFrame(rig);
-  const lm = (p: number): Lm => { smp.samplePhase(p, fr); forwardKinematics(rig, fr.pose, fr.pelvisPos, fr.pelvisRot, st, 7); const l = sinewLm(rig, st); l.flagL = fr.contact[0]; l.flagR = fr.contact[1]; return l; };
+  const lm = (p: number): Lm => { smp.samplePhase(p, fr); forwardKinematics(rig, fr.pose, fr.pelvisPos, fr.pelvisRot, st, 7); const l = ragdomLm(rig, st); l.flagL = fr.contact[0]; l.flagR = fr.contact[1]; return l; };
   rows.push({ label: `(b) retargeted ${name} @ ${c.speed.toFixed(2)}`, kind: 'retarget', v: c.speed, f: 1 / T, frames: Array.from({ length: NF }, (_, i) => lm(i / NF)), dense: Array.from({ length: 120 }, (_, i) => lm(i / 120)), dt: T / 120 });
 }
 // ---- retarget fidelity: retargeted clip vs source, frame-aligned (the bake rotates loops to a left touchdown) ----
@@ -236,7 +236,7 @@ if (src) for (const name of ['Walk_Loop', 'Jog_Fwd_Loop', 'Sprint_Loop']) {
   const c = clips.get(name)!, F = c.frames, T = F / c.fps, k = 1.0121;
   const smp = new ClipSampler(rig, c), fr = createClipFrame(rig);
   const S = Array.from({ length: F }, (_, i) => srcLm(name, (i / F) * T));
-  const R = Array.from({ length: F }, (_, i) => { smp.samplePhase(i / F, fr); forwardKinematics(rig, fr.pose, fr.pelvisPos, fr.pelvisRot, st, 7); return sinewLm(rig, st); });
+  const R = Array.from({ length: F }, (_, i) => { smp.samplePhase(i / F, fr); forwardKinematics(rig, fr.pose, fr.pelvisPos, fr.pelvisRot, st, 7); return ragdomLm(rig, st); });
   let best = 0, bestE = Infinity;
   for (let sh = 0; sh < F; sh++) {
     let e = 0;
@@ -278,7 +278,7 @@ for (const v of speeds) {
   const n = Math.round(DENSE / f);
   for (let i = 0; i < n; i++) {
     forwardKinematics(rig, s.pose, s.pelvisPosition!, s.pelvisRotation, st, 7);
-    const l = sinewLm(rig, st); l.flagL = s.contact[0]; l.flagR = s.contact[1];
+    const l = ragdomLm(rig, st); l.flagL = s.contact[0]; l.flagR = s.contact[1];
     dense.push(l); phases.push(s.phase); cl.push([...g.clamp]);
     t += dt; g.sample(t, s);
   }
@@ -304,7 +304,7 @@ function fig(l: Lm, view: 'side' | 'front', ox: number, oy: number): string {
 const fmt = (x: number, d = 2): string => (Number.isFinite(x) ? x.toFixed(d) : '-');
 type Mx = Record<string, number> & { cadence: number; stride: number; duty: number; flight: number; bounce: number; lean: number; armSwing: number; kneeSwing: number };
 const M = rows.map((r) => metrics(r) as Mx);
-let html = `<!doctype html><meta charset="utf-8"><title>sinew gait strips ${values.out}</title><style>body{font:12px sans-serif;margin:10px} h3{margin:14px 0 2px} table{border-collapse:collapse} td,th{border:1px solid #ccc;padding:2px 5px;text-align:right}</style>`;
+let html = `<!doctype html><meta charset="utf-8"><title>ragdom gait strips ${values.out}</title><style>body{font:12px sans-serif;margin:10px} h3{margin:14px 0 2px} table{border-collapse:collapse} td,th{border:1px solid #ccc;padding:2px 5px;text-align:right}</style>`;
 html += `<h2>${values.out}: one cycle per row (8 frames from left touchdown for (b)/(c); source frame 0 for (a)). Blue = left, red = right; L/R = contact flags. Side: forward to the right. Front: viewer faces the character (its left on the right).</h2>`;
 rows.forEach((r, i) => {
   const m = M[i]!;

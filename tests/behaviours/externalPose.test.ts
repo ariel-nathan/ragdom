@@ -1,11 +1,11 @@
 /**
  * External pose source (src/behaviours/library/locomotion/animated/externalPose.ts): identity round trip through the
  * source and the pose solver's follow mode, derived parts, rest-orientation mapping, prediction at 30 / 60 / 144 Hz host
- * rates, pause / teleport / rebase, no allocation; 19- and 21-part bodies.
+ * rates, pause / teleport / rebase, no allocation.
  */
 import v8 from 'node:v8';
 import { describe, expect, it } from 'vitest';
-import { createHumanoid, createRigInfo } from '../../src/rig/index.js';
+import { createRigInfo, HUMANOID } from '../../src/rig/index.js';
 import type { RigInfo } from '../../src/rig/types.js';
 import { FIXED_DT } from '../../src/core/types.js';
 import { spineSplitOf } from '../../src/rig/variants.js';
@@ -15,7 +15,7 @@ import { createGaitSample, createProceduralGait } from '../../src/behaviours/lib
 import { AnimPoseSolver, ANIM_PARAMS, createExternalPoseSource } from '../../src/behaviours/library/locomotion/animated/index.js';
 import type { GaitSample } from '../../src/behaviours/library/locomotion/gaitSource.js';
 
-const RIGS = [{ name: '19 parts', rig: createRigInfo(createHumanoid()) }, { name: '21 parts', rig: createRigInfo(createHumanoid({ spineSegments: 4 })) }];
+const RIGS = [{ name: '21 parts', rig: createRigInfo(HUMANOID) }];
 const noGround = { raycast: (): boolean => false };
 
 /** Angle (rad) between two quaternions (atan2 of the relative rotation: accurate near 0, unlike acos of a dot product). */
@@ -24,7 +24,7 @@ const yawQ = (h: number): number[] => [0, Math.sin(h / 2), 0, Math.cos(h / 2)];
 const axisQ = (ax: number, ay: number, az: number, a: number): number[] => { const s = Math.sin(a / 2); return [ax * s, ay * s, az * s, Math.cos(a / 2)]; };
 function mul(a: ArrayLike<number>, b: ArrayLike<number>): number[] { const o = [0, 0, 0, 1]; mulInto(o, 0, a, 0, b, 0); return o; }
 
-/** A gait pose (spine4 pairs made equal: the solver splits them as the muscles do) placed in the world: FK states. */
+/** A gait pose (spine pairs made equal: the solver splits them as the muscles do) placed in the world: FK states. */
 function hostPose(rig: RigInfo, t: number, speed: number): { pose: Float32Array; states: Float64Array } {
   const g = createProceduralGait(rig), s = createGaitSample(rig);
   g.reset(0.1, speed); g.setCommand(speed, 0.3);
@@ -101,7 +101,7 @@ for (const { name, rig } of RIGS) {
       const W = run(), at = (n: string): number => 4 * rig.partIndex(n);
       const exp = [0, 0, 0, 1];
       for (const n of given) expect(qAngle(W, at(n), Wg[n]!, 0)).toBeLessThan(1e-5);
-      const chain = rig.partIndex('spine_lumbar') >= 0 ? ['spine_lumbar', 'spine_lower', 'spine_thoracic'] : ['spine_lower'];
+      const chain = ['spine_lumbar', 'spine_lower', 'spine_thoracic'];
       chain.forEach((n, k) => {
         slerpInto(exp, 0, Wg.pelvis!, 0, Wg.spine_upper!, 0, (k + 1) / (chain.length + 1));
         expect(qAngle(W, at(n), exp, 0)).toBeLessThan(1e-5);
@@ -270,7 +270,7 @@ describe('external pose source: pause, teleport, rebase', () => {
 });
 
 describe('external pose source: allocation', () => {
-  it('commit + sample: no allocation that grows with the parts (19 and 21 parts)', () => {
+  it('commit + sample: no allocation that grows with the parts', () => {
     const heap = (): number | undefined => (v8.getHeapStatistics() as unknown as { total_allocated_bytes?: number }).total_allocated_bytes;
     if (heap() === undefined) return;
     for (const { rig } of RIGS) {

@@ -21,7 +21,7 @@ import { SkeletonFit } from '../skeleton/fit.js';
 import { buildMannequin } from '../skeleton/mannequin.js';
 import { m4Invert } from '../skeleton/math.js';
 import type { BindSkeleton } from '../skeleton/types.js';
-import type { SinewCharacter, SinewView } from './character.js';
+import type { RagdomCharacter, RagdomView } from './character.js';
 import { buildBoneMap } from './boneMap.js';
 import type { BoneMap, BoneMapOptions } from './boneMap.js';
 
@@ -54,7 +54,7 @@ function readAttr(a: THREE.BufferAttribute | THREE.InterleavedBufferAttribute, o
  * A model fitted and baked for one rig. Expensive to build (it bakes the vertices), cheap to instantiate: build one per
  * model and rig, then `instantiate` it for every character that wears it. Geometry and materials are shared.
  */
-export class SinewSkinSource {
+export class RagdomSkinSource {
   /** A line per fact worth knowing: bone count, how many are driven, scale, triangles. */
   readonly report: string;
   /** The mapping used (undefined for the built-in mannequin, which is one bone per part). */
@@ -77,11 +77,11 @@ export class SinewSkinSource {
    * Fit a loaded model (the `scene` of a GLTF, or any Object3D containing SkinnedMeshes sharing one skeleton) to `rig`.
    * Meshes bound to other skeletons than the first are skipped. Call `root.updateMatrixWorld(true)` first if you moved it.
    */
-  static fromModel(root: THREE.Object3D, rig: RigDefinition, options: SkinSourceOptions = {}): SinewSkinSource {
+  static fromModel(root: THREE.Object3D, rig: RigDefinition, options: SkinSourceOptions = {}): RagdomSkinSource {
     root.updateMatrixWorld(true);
     const skinned: THREE.SkinnedMesh[] = [];
     root.traverse((o) => { if ((o as THREE.SkinnedMesh).isSkinnedMesh) skinned.push(o as THREE.SkinnedMesh); });
-    if (skinned.length === 0) throw new Error('SinewSkinSource.fromModel: no SkinnedMesh found in the model');
+    if (skinned.length === 0) throw new Error('RagdomSkinSource.fromModel: no SkinnedMesh found in the model');
     const skel = skinned[0]!.skeleton;
     const bones = skel.bones;
     const names = bones.map((b) => b.name);
@@ -120,16 +120,16 @@ export class SinewSkinSource {
       parts.push({ geometry: g, material: mesh.material });
       tris += (g.index ? g.index.count : n) / 3;
     }
-    if (parts.length === 0) throw new Error('SinewSkinSource.fromModel: no SkinnedMesh with skin weights on the first skeleton');
+    if (parts.length === 0) throw new Error('RagdomSkinSource.fromModel: no SkinnedMesh with skin weights on the first skeleton');
     const driven = fit.boneDriveKind.filter((k) => k === 'part').length;
     const blended = fit.boneDriveKind.filter((k) => k === 'blend').length;
     const report = `${names.length} bones (${driven} driven by parts, ${blended} blended), ${Math.round(tris)} triangles, scale ${fit.globalScale.toFixed(3)}${fit.turned ? ', turned 180 deg' : ''}`
       + (map.missingParts.length ? `; rig parts without a bone: ${map.missingParts.join(', ')}` : '');
-    return new SinewSkinSource(rig, parts, bind, fitOptions, map, report, []);
+    return new RagdomSkinSource(rig, parts, bind, fitOptions, map, report, []);
   }
 
   /** The built-in procedural dummy, generated from the rig's own dimensions: no asset, no licence. */
-  static mannequin(rig: RigDefinition, options: MannequinOptions = {}): SinewSkinSource {
+  static mannequin(rig: RigDefinition, options: MannequinOptions = {}): RagdomSkinSource {
     const m = buildMannequin(rig);
     const fit = new SkeletonFit(rig, m);
     const baked = fit.bake(m.positions, m.skinIndex, m.skinWeight, 4, m.normals);
@@ -154,7 +154,7 @@ export class SinewSkinSource {
       material = new THREE.MeshStandardMaterial({ color: 0xeedcc0, roughness: 0.78, metalness: 0, emissive: 0x241a12, emissiveIntensity: 0.5 });
     }
     const report = `mannequin, ${m.names.length} bones (one per part), ${Math.round(m.indices.length / 3)} triangles`;
-    return new SinewSkinSource(rig, [{ geometry: g, material }], m, undefined, undefined, report, [material]);
+    return new RagdomSkinSource(rig, [{ geometry: g, material }], m, undefined, undefined, report, [material]);
   }
 
   /** @internal A new fitter (per-character buffers) on this source's bind pose. */
@@ -167,8 +167,8 @@ export class SinewSkinSource {
   get boneNames(): readonly string[] { return this.bind.names; }
 
   /** Create the drawable for a character whose rig is the one this source was built for. */
-  instantiate(character: SinewCharacter, options: SkinOptions = {}): SinewSkin {
-    return new SinewSkin(character, this, options, false);
+  instantiate(character: RagdomCharacter, options: SkinOptions = {}): RagdomSkin {
+    return new RagdomSkin(character, this, options, false);
   }
 
   /** Free the baked geometry and the materials the source created itself (a model's own materials are yours). */
@@ -188,7 +188,7 @@ export interface SkinOptions {
 }
 
 /** One character's drawable: flat bones driven by the physics bodies and the baked meshes skinned to them. */
-export class SinewSkin implements SinewView {
+export class RagdomSkin implements RagdomView {
   /** The group holding the skinned meshes. World space: add it to the scene root. */
   readonly object = new THREE.Group();
   readonly meshes: THREE.SkinnedMesh[] = [];
@@ -205,12 +205,12 @@ export class SinewSkin implements SinewView {
   private readonly bindIdentity = new THREE.Matrix4();
   private disposed = false;
 
-  /** @internal use `SinewSkinSource.instantiate` or `SinewSkin.create`. */
-  constructor(readonly character: SinewCharacter, readonly source: SinewSkinSource, options: SkinOptions, private readonly ownsSource: boolean) {
+  /** @internal use `RagdomSkinSource.instantiate` or `RagdomSkin.create`. */
+  constructor(readonly character: RagdomCharacter, readonly source: RagdomSkinSource, options: SkinOptions, private readonly ownsSource: boolean) {
     if (source.rig !== character.rig.def) {
-      throw new Error(`SinewSkin: the skin source was built for rig '${source.rig.name}' (${source.rig.parts.length} parts) but the character uses another rig definition object; build the source from character.rig.def`);
+      throw new Error(`RagdomSkin: the skin source was built for rig '${source.rig.name}' (${source.rig.parts.length} parts) but the character uses another rig definition object; build the source from character.rig.def`);
     }
-    this.object.name = 'sinew-skin';
+    this.object.name = 'ragdom-skin';
     this.fit = source.makeFit();
     const P = character.rig.partCount;
     this.identityMap = new Int32Array(P);
@@ -240,12 +240,12 @@ export class SinewSkin implements SinewView {
 
   /**
    * Fit a model (or the mannequin, when `model` is omitted) to the character's rig and draw it. Convenience for one
-   * character; with several characters sharing a model build a `SinewSkinSource` once and `instantiate` it.
+   * character; with several characters sharing a model build a `RagdomSkinSource` once and `instantiate` it.
    * The skin owns the source it builds here and frees it on `dispose`.
    */
-  static create(character: SinewCharacter, model?: THREE.Object3D, options: SkinOptions & SkinSourceOptions & MannequinOptions = {}): SinewSkin {
-    const source = model ? SinewSkinSource.fromModel(model, character.rig.def, options) : SinewSkinSource.mannequin(character.rig.def, options);
-    return new SinewSkin(character, source, options, true);
+  static create(character: RagdomCharacter, model?: THREE.Object3D, options: SkinOptions & SkinSourceOptions & MannequinOptions = {}): RagdomSkin {
+    const source = model ? RagdomSkinSource.fromModel(model, character.rig.def, options) : RagdomSkinSource.mannequin(character.rig.def, options);
+    return new RagdomSkin(character, source, options, true);
   }
 
   /** Pose the bones from an interpolated frame (POSE_STRIDE floats per rig part). Called by the sim; no allocation. */

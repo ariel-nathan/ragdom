@@ -1,6 +1,6 @@
 /**
- * Get-up clips as data (getup/clip.ts, author.ts, clips.ts) and their use (select.ts, player.ts), on both bodies (19 parts;
- * 21 parts with the four-segment spine): every built-in clip bakes with the stated physical checks (no part through the
+ * Get-up clips as data (getup/clip.ts, author.ts, clips.ts) and their use (select.ts, player.ts), on the stock body (21
+ * parts, four-segment spine): every built-in clip bakes with the stated physical checks (no part through the
  * ground, planted hands do not slide, joint limits respected after clamping, a believable duration), the mirror image is
  * exact, the selector picks the clip of the class and aligns it, varies among the clips that fit (seeded, avoiding a
  * repeat, gated by the condition, forced / excluded by name), the player starts where the body lies and stays
@@ -10,7 +10,6 @@ import v8 from 'node:v8';
 import { describe, expect, it } from 'vitest';
 import { HUMANOID } from '../../src/rig/humanoid.js';
 import { createRigInfo } from '../../src/rig/rigInfo.js';
-import { createHumanoid } from '../../src/rig/variants.js';
 import type { RigInfo } from '../../src/rig/types.js';
 import { buildClip } from '../../src/behaviours/library/getup/author.js';
 import { BUILTIN_CLIPS } from '../../src/behaviours/library/getup/clips.js';
@@ -26,7 +25,7 @@ import type { QueryHit } from '../../src/backend/types.js';
 /** Bound on the median bytes per step of a whole get-up playback (see the allocation test). */
 const ALLOC_BOUND = 1024;
 
-const RIGS: [string, RigInfo][] = [['19 parts', createRigInfo(HUMANOID)], ['21 parts', createRigInfo(createHumanoid({ spineSegments: 4 }))]];
+const RIGS: [string, RigInfo][] = [['21 parts', createRigInfo(HUMANOID)]];
 
 /** A flat ground at y = 0 for the player's rays. */
 const FLAT = {

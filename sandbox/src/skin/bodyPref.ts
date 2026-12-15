@@ -14,7 +14,7 @@ export const BODY_STYLES: readonly { id: BodyStyle; label: string }[] = [
   { id: 'model', label: 'model' },
 ];
 
-const STORE_KEY = 'sinew.playground';
+const STORE_KEY = 'ragdom.playground';
 const listeners: ((s: BodyStyle) => void)[] = [];
 
 function read(): Record<string, unknown> {

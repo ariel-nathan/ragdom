@@ -34,7 +34,7 @@
  *    with stiffness ∝ m·L the natural frequency sqrt(k / I) ∝ sqrt(g / L), the dynamically similar body). strength:
  *    'stock' keeps the base values, a number multiplies them. Damping is derived by the muscles from the chain inertia.
  *  - Friction, joint limits and axes are carried over unchanged.
- * Spine4 (21-part) bases are fitted as their two-segment definition, then split with splitSpine (same rule as the
+ * Split-spine (21-part) bases are fitted as their two-segment definition, then split with splitSpine (same rule as the
  * stock variant), so the pairs' damping and collision set refer to the fitted two-segment body.
  *
  * Fitting a base to its own landmarks (fitHumanoid(def, humanoidLandmarks(def))) returns a definition whose every number
@@ -139,7 +139,7 @@ function worldHalfExtent(p: PartDef, axis: number): number {
   return 0;
 }
 
-/** The rest landmarks of a humanoid definition (19-part or spine4), left side. */
+/** The rest landmarks of a humanoid definition (two-segment or split spine), left side. */
 export function humanoidLandmarks(def: RigDefinition): FullHumanoidLandmarks {
   const names = ['ankle_l', 'knee_l', 'hip_l', 'lumbar', 'thoracic', 'shoulder_l', 'neck', 'head', 'elbow_l', 'wrist_l', 'clavicle_l'];
   const joints: Record<string, Vec3> = {};
@@ -290,7 +290,7 @@ function rot(q: readonly number[], v: readonly number[]): Vec3 {
   return [v[0]! + qw * tx + (qy * tz - qz * ty), v[1]! + qw * ty + (qz * tx - qx * tz), v[2]! + qw * tz + (qx * ty - qy * tx)];
 }
 
-/** Fit a humanoid definition (19-part or spine4) to landmarks. See the module comment for the rules. */
+/** Fit a humanoid definition (two-segment or split spine) to landmarks. See the module comment for the rules. */
 export function fitHumanoid(base: RigDefinition, landmarks: HumanoidLandmarks, options: FitOptions = {}): RigDefinition {
   if (spineSplitOf(base)) {
     const legacy = legacyDefinitionOf(base);
@@ -609,7 +609,7 @@ function primDistance(A: Prim, B: Prim): number {
 }
 
 /**
- * Pairs of bodies that collide in the simulation (not parent and child, not disabled by the spine4 split) and
+ * Pairs of bodies that collide in the simulation (not parent and child, not disabled by the spine split) and
  * interpenetrate at rest, with the depth. The stock humanoid has none.
  */
 export function restOverlaps(def: RigDefinition, tolerance = 0): RestOverlap[] {

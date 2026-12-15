@@ -82,7 +82,7 @@ const GAIT_IN = 0.3, GAIT_OUT = 0.3, CROUCH_T = 0.4;
 /** Cadence at standstill (fraction of the walk's natural frequency) and the longest stride scale used. */
 const CADENCE_MIN = 0.7, STRIDE_MAX = 1.6;
 /** Walk cadence at its natural speed, at 1.6 m/s and at 2.2 m/s (knots; the walk ends at walkRun[1]), as multiples of its natural frequency
- *  (the UAL1 walk steps slowly and long for sinew's legs: 1.5 steps/s at 1 m/s). */
+ *  (the UAL1 walk steps slowly and long for ragdom's legs: 1.5 steps/s at 1 m/s). */
 const WALK_CADENCE = 1.12, WALK_CADENCE_FAST = 1.5, WALK_CADENCE_MAX = 1.72;
 /** Walk <-> run switch: blend time (s) once the switch is made at a touchdown. */
 const RUN_SWITCH_T = 0.3;
@@ -521,7 +521,7 @@ export function createClipGait(rig: RigInfo, options: ClipGaitOptions = {}): Cli
     const s = Math.min(STRIDE_MAX, v / (walk.L * f));
     walk.sample(phi, s, s < 1 ? s : 1, fr, out);
     // a long fast-walk stride: the pelvis lowered so that the trailing leg is not at full stretch at toe-off
-    // and flatter feet (the clip's toe-off pitch on a long stride would need a leg longer than sinew's)
+    // and flatter feet (the clip's toe-off pitch on a long stride would need a leg longer than ragdom's)
     if (s > WALK_LONG_S) {
       const e = s - WALK_LONG_S;
       out.pel[1] = out.pel[1]! - Math.min(WALK_LONG_DROP_MAX, WALK_LONG_DROP * e);

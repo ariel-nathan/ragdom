@@ -6,13 +6,14 @@
  *      off, so only the joint limits can stop it) is driven to every pose by its
  *      muscles; MUST-REACH poses must be reached with ~0 limit violation, and
  *      MUST-NOT-REACH poses must be stopped by the physics at the modelled limit.
- * Limb cases run on both sides with the same anatomical numbers.
+ * Limb cases run on both sides with the same anatomical numbers. The spec is per joint of the two-segment constraint
+ * table (humanoidBase.ts); the stock body's split spine derives its pair ranges from it (tests/core/spine4.test.ts).
  */
 import { beforeAll, describe, expect, it } from 'vitest';
 import { STATE_STRIDE } from '../../src/core/types.js';
 import { DEG, qAngleBetween, qConj, qMul, type Q4 } from '../../src/core/math.js';
 import { createRigInfo } from '../../src/rig/rigInfo.js';
-import { HUMANOID } from '../../src/rig/humanoid.js';
+import { HUMANOID_BASE } from '../../src/rig/humanoidBase.js';
 import { createLimitFrames, jointDelta, limitViolationDelta, type JointLimitFrame } from '../../src/rig/limits.js';
 import type { RigInfo } from '../../src/rig/types.js';
 import { createWorldWith } from '../../src/world/createWorld.js';
@@ -21,7 +22,7 @@ import type { Character, World } from '../../src/world/types.js';
 import { evalChainBounds, evalMustNotReach, evalMustReach } from './reachEval.js';
 import { CHAIN_BOUNDS, MUST_NOT_REACH, MUST_REACH, anatDelta, inRestFrame, isMidline, sideName, type ReachCase } from './reachSpec.js';
 
-const rig: RigInfo = createRigInfo(HUMANOID);
+const rig: RigInfo = createRigInfo(HUMANOID_BASE);
 
 describe('reachability: analytic limit model', () => {
   it('MUST-REACH: every pose has 0 limit violation (both sides)', () => {
@@ -58,7 +59,7 @@ let bench: Bench;
 beforeAll(async () => {
   const createWorld = createWorldWith({ createSensorSystem: createStubSensorSystem, createBehaviourStack: createStubBehaviourStack, createRng: createStubRng, allowSleep: false });
   const w = await createWorld();
-  const c = w.spawnCharacter({ position: [0, 1.5, 0], definition: HUMANOID }); // the 19-part body's constraint table (also with SINEW_SPINE=4)
+  const c = w.spawnCharacter({ position: [0, 1.5, 0], definition: HUMANOID_BASE }); // the two-segment constraint table the spec is written for
   c.setPinned(c.rig.pelvis, true);
   for (let i = 0; i < c.bodies.length; i++) {
     w.backend.setGravityFactor(c.bodies[i]!, 0);

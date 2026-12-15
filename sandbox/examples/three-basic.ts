@@ -4,7 +4,7 @@
  */
 import * as THREE from 'three';
 import {
-  CharacterPicker, SinewDebugView, SinewSim, SinewSkin, addGround, enableGetUp, enableWalking, push, shoot,
+  CharacterPicker, RagdomDebugView, RagdomSim, RagdomSkin, addGround, enableGetUp, enableWalking, push, shoot,
 } from '../../src/three/index';
 
 async function main(): Promise<void> {
@@ -30,14 +30,14 @@ async function main(): Promise<void> {
   floor.receiveShadow = true;
   scene.add(floor);
 
-  // sinew: a world with a ground collider and one character
-  const sim = await SinewSim.create({ seed: 1 });
+  // ragdom: a world with a ground collider and one character
+  const sim = await RagdomSim.create({ seed: 1 });
   addGround(sim.world); // a flat collider at y = 0 (the floor mesh above is only the picture)
   const hero = sim.spawn({ position: [0, 0, 0] });
   const walker = enableWalking(hero);
   enableGetUp(hero, { walker });
-  const skin = SinewSkin.create(hero, undefined, { parent: scene }); // no model given: the built-in mannequin
-  const debug = new SinewDebugView(hero, { parent: scene });
+  const skin = RagdomSkin.create(hero, undefined, { parent: scene }); // no model given: the built-in mannequin
+  const debug = new RagdomDebugView(hero, { parent: scene });
   debug.object.visible = false;
   const picker = new CharacterPicker(sim);
 

@@ -45,7 +45,7 @@ function sink(c: Character): number {
 }
 
 async function run(slop: number, balance: boolean): Promise<string> {
-  const backend = await createJoltBackend({ substeps: 2, ...JSON.parse(process.env.SINEW_BACKEND ?? '{}'), penetrationSlop: slop, ...(velIter ? { velocityIterations: velIter } : {}), ...(posIter ? { positionIterations: posIter } : {}) });
+  const backend = await createJoltBackend({ substeps: 2, ...JSON.parse(process.env.RAGDOM_BACKEND ?? '{}'), penetrationSlop: slop, ...(velIter ? { velocityIterations: velIter } : {}), ...(posIter ? { positionIterations: posIter } : {}) });
   const w = await createWorld({ seed: 1, backend });
   try {
     w.addStatic({ name: 'ground', shape: { kind: 'box', halfExtents: [50, 0.5, 50] }, position: [0, -0.5, 0], friction: 0.9 });

@@ -3,7 +3,7 @@
  * measures to compare with (rig fitting, src/rig/fit.ts). Read from the definition's rest geometry, cached per definition.
  *
  * Rule for the behaviours that use it: a stock-size constant c becomes c · (rig measure / stock measure), or
- * c + (rig measure − stock measure) for an offset from a body feature. On the stock humanoid (and its spine4 variant,
+ * c + (rig measure − stock measure) for an offset from a body feature. On the stock humanoid (and its split spine,
  * whose measures are the same numbers) the ratio is exactly 1 and the difference exactly 0, so those behaviours compute
  * the very same numbers as before (bit for bit).
  */
@@ -73,7 +73,7 @@ function measure(rig: RigInfo): RigMeasures {
 }
 
 const CACHE = new WeakMap<RigDefinition, RigMeasures>();
-/** Measures of a rig (cached per definition). A spine4 rig is measured on the two-segment body it was split from. */
+/** Measures of a rig (cached per definition). A split-spine rig is measured on the two-segment body it was split from. */
 export function rigMeasures(rig: RigInfo): RigMeasures {
   let m = CACHE.get(rig.def);
   if (!m) {

@@ -1,6 +1,6 @@
 // @ts-nocheck
 // One phase 4 run: hand-to-wound distance and the self / other contacts of both arms every EVERY steps from t0.
-// Usage: [SINEW_SPINE=4] npx tsx scripts/dev/s4-p4c.ts <scenario> [seed] [t0] [t1]
+// Usage: npx tsx scripts/dev/s4-p4c.ts <scenario> [seed] [t0] [t1]
 import { runScenario } from '../../src/harness/index.js';
 import { PHASE4_SCENARIOS } from '../../src/harness/scenarios/phase4/index.js';
 import { createWorld } from '../../src/world/index.js';

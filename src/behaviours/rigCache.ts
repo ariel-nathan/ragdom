@@ -47,7 +47,7 @@ export interface RigCache {
   readonly defs: readonly JointDef[];
   /**
    * Split-spine rigs (rig/variants.ts): per joint, the follower of a leader joint (else -1) and the leader of a follower
-   * joint (else -1). All -1 on today's rig. A pose drives the pair through its leader (the muscles give each joint half of
+   * joint (else -1). All -1 on a rig without the split. A pose drives the pair through its leader (the muscles give each joint half of
    * D_leader · D_follower), so forwardKinematics and clampPoseToLimits read the pair the same way.
    */
   readonly splitFollower: Int32Array;
@@ -138,8 +138,8 @@ export function rigCache(rig: RigInfo): RigCache {
     }
   }
 
-  // spine4 variant: behaviours drive the leader joint of each split pair as today's joint (the muscles split its target
-  // over the pair), so the pose helpers clamp, ease and decompose it with today's joint and limits; the follower keeps
+  // split spine: behaviours drive the leader joint of each split pair as the base's joint (the muscles split its target
+  // over the pair), so the pose helpers clamp, ease and decompose it with the base's joint and limits; the follower keeps
   // its own (half) definition. Physics limits (rig.def, rig/limits.ts) are untouched.
   const split = spineSplitOf(rig.def);
   const splitFollower = new Int32Array(J).fill(-1), splitLeader = new Int32Array(J).fill(-1);

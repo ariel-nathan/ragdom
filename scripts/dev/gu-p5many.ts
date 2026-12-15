@@ -1,5 +1,5 @@
 // Dev: one phase 5 scenario over seeds, one line per run (clip, pass, failed checks).
-//   npx tsx scripts/dev/gu-p5many.ts <scenario> [seeds 1,2,..]   (SINEW_SPINE=4: 21 parts)
+//   npx tsx scripts/dev/gu-p5many.ts <scenario> [seeds 1,2,..]
 import { PHASE5_SCENARIOS, runPhase5 } from '../../src/harness/scenarios/phase5/run.js';
 import { phase5Checks } from '../../src/harness/scenarios/phase5/judge.js';
 const s = PHASE5_SCENARIOS.find((x) => x.name === process.argv[2]);

@@ -196,7 +196,7 @@ run (p95):
   (ordinary 0.41 m/s).
 - Blend passes 1/3. The other two fail by a fall in one run and slip/head in the other.
 
-### Gravity compensation (`SINEW_MUSCLES='{"gravityCompensation":{"scale":1}}'` vs off)
+### Gravity compensation (`RAGDOM_MUSCLES='{"gravityCompensation":{"scale":1}}'` vs off)
 
 The walker figures come from the locomotion rungs (`--filter rung --params '{"recoverHandOver":0}'`, 3 seeds); "pelvis"
 is pelvis Y.

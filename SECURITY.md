@@ -18,7 +18,7 @@ problem before you disclose it.
 
 ## What is in scope
 
-sinew is a client-side simulation library. It does not run a server, open network connections, store user data or handle
+ragdom is a client-side simulation library. It does not run a server, open network connections, store user data or handle
 credentials. The realistic surface is:
 
 - Code that parses data you may not control: the replay and recording decoder used by the playground
@@ -31,9 +31,9 @@ credentials. The realistic surface is:
 - Supply-chain problems in the published package or its build and release workflows.
 
 Out of scope: behaviour that is merely wrong or unrealistic (file a normal issue), vulnerabilities in dependencies that
-do not affect sinew (report those upstream; tell us if a lockfile bump is needed), and anything that needs a
+do not affect ragdom (report those upstream; tell us if a lockfile bump is needed), and anything that needs a
 compromised development machine.
 
 ## Supported versions
 
-sinew is pre-1.0 and has no stable release line. Fixes land on the default branch; there are no backports.
+ragdom is pre-1.0 and has no stable release line. Fixes land on the default branch; there are no backports.

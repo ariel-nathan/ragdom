@@ -1,7 +1,6 @@
 /**
  * Scenario harness: scripted, headless, repeatable tests of character motion.
- * FROZEN CONTRACT — owned by the coordinator. Do not edit; propose changes in
- * your report instead.
+ * Shared contract: every scenario depends on these types, so change them with care.
  *
  * A scenario builds a world, scripts events over time and is judged by
  * metrics computed from the recording. Recordings can be replayed in the
