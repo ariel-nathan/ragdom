@@ -145,9 +145,9 @@ reading the poses, interpolation.
 
 | characters | `sim.update` mean (ms) | 95th percentile (ms) | share of a 16.7 ms frame |
 |---:|---:|---:|---:|
-| 1 | 0.50 | 0.71 | 3 % |
-| 4 | 1.59 | 1.88 | 10 % |
-| 10 | 4.20 | 4.70 | 25 % |
+| 1 | 0.46 | 0.61 | 3 % |
+| 4 | 1.57 | 1.79 | 9 % |
+| 10 | 3.85 | 4.29 | 23 % |
 
 - A mannequin skin on every character adds about 0.003 ms per character per frame (a measured 0.003 ms for one, 0.024 ms
   for ten, in a loop of `skin.update` alone); the debug view about the same. Differences between the "skin" and "step"

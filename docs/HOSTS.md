@@ -324,8 +324,9 @@ Each `spawnCharacter` creates P bodies and J joints in one Jolt world (21 and 20
 share one world and one step, so one `world.step()` serves all.
 
 Measured at this commit in node (a desktop CPU with other work running, so an order of magnitude; the INTEGRATION table has
-1, 4 and 10 characters): a standing, balancing character costs about 0.45 ms per fixed step (40 characters: 17 to 19 ms per
-step, which is more than a 60 Hz frame; animated walking costs less than the balance, about 0.08 ms in the locomotion report).
+1, 4 and 10 characters): a standing, balancing character costs about 0.4 ms per fixed step (40 characters: 15.4 ms per
+step, 16.4 ms at the 95th percentile: all of a 60 Hz frame; animated walking costs less than the balance, about 0.08 ms
+in the locomotion report).
 `spawnCharacter` plus starting the balance took 0.4 to 1.1 ms; creating an `InjuryDirector`, `AnimatedLocomotion` and
 `AnimatedGetUp` for a character took about 2 ms each time after a one-off 55 ms for the first (it builds the clip library);
 `removeCharacter` took 0.14 ms and returned `bodyViews` to its previous count. Memory was not measured. There is no level of
