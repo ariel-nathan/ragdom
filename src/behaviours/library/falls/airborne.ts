@@ -329,7 +329,9 @@ export class AirborneStage {
     // lead share by the predicted landing: AIR_LEAD_MEDIUM for a medium landing (the body stays on its feet and the lead
     // throws it back), the whole lead for a high one (it crumples at once), blended over the last 1 m/s below airHighSpeed
     // (measured on the 3 m/s walk-offs: from 1 m 10/10 at 0.7 x, 5-7/10 at 1 x; from 3 m 3/10 at 0.7 x, 10/10 at 1 x)
-    const hk = Math.min(1, Math.max(0, this.vLand - (p.airHighSpeed - 1)));
+    // (a predicted small landing keeps the whole lead too: phase 3 ledge-forward, a short tip off a ledge, lost 2/10 to
+    // joint-limit violations with the reduced lead)
+    const hk = this.vLand < p.airSmallSpeed ? 1 : Math.min(1, Math.max(0, this.vLand - (p.airHighSpeed - 1)));
     const lk = p.airLead * (AIR_LEAD_MEDIUM + (1 - AIR_LEAD_MEDIUM) * hk);
     this.hipF = Math.min(70 * DEG, Math.max(-15 * DEG, pitchF + lk * leadF));
     this.hipL = Math.min(25 * DEG, Math.max(-25 * DEG, rollL + lk * leadL));

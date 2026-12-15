@@ -40,8 +40,9 @@ landing ends in the fall's own IMPACT / ROLL / SETTLE / REST, and the get-up (An
      what the current rotation gives by the predicted landing, then tucks (speed up, about 1.8×) or lays out (slow down).
      Near upright the hips are servoed on the predicted pelvis tilt so the legs point down. A forward or sideways velocity
      makes the legs lead ahead of the COM (`airLead`, inverted-pendulum lead v/ω0, ω0 = 3.3/s, clamped). The share of the
-     lead depends on the predicted landing class: 0.7× for a medium landing, the full lead for a high one. Measured on the
-     3 m/s walk-offs, 10 seeds:
+     lead depends on the predicted landing class: 0.7× for a medium landing, the full lead for a small or high one. A
+     reduced lead on a predicted small landing cost phase 3 ledge-forward 2/10, on joint-limit violations. Measured on
+     the 3 m/s walk-offs, 10 seeds:
 
      | walk-off at 3 m/s | 0.7× lead | 1× lead |
      |---|---|---|
@@ -130,11 +131,11 @@ That is 22 scenarios. Each runs 10 seeds in 4 modes (protective = today's bodyFa
 
 | family | protective, base | protective, now | limp | rigid | today |
 |---|---|---|---|---|---|
-| drop | 53/70 | **69/70** | 10/70 | 10/70 | 19/70 |
+| drop | 53/70 | **68/70** | 10/70 | 10/70 | 19/70 |
 | dropSlope | 60/70 | **70/70** | 12/70 | 10/70 | 24/70 |
 | walkoff | 18/40 | **40/40** | 2/40 | 15/40 | 17/40 |
 | spin | 31/40 | **38/40** | 3/40 | 15/40 | 22/40 |
-| all | 162/220 | **217/220** | 27/220 | 50/220 | 82/220 |
+| all | 162/220 | **216/220** | 27/220 | 50/220 | 82/220 |
 
 - Limp, rigid and today are unchanged: all 660 run hashes match the base.
 - Determinism: 22 reruns, 0 mismatches.
@@ -172,7 +173,10 @@ Remaining 21-part failures (28):
   h500 9/10.
 - `spin pitch-back` 3/10: joint limit or head impulse. Base: 10/10 failed.
 
-**Remaining protective failures, spine 2 (3/220):**
+**Remaining protective failures, spine 2 (4/220):**
+
+- `drop h060` seed 2: it stood, but the balancer it was handed to was still swaying at 4.15 s, so time to rest failed
+  (limit 4 s). This run appeared after the lead fix for phase 3 ledge-forward.
 
 - `drop h500` seed 10: head impulse 21.8 N·s. After the crumple the body rolled supine and the head struck the ground
   (head speed 1.2 m/s, within its limit).
