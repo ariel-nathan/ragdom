@@ -11,9 +11,7 @@
 import { STATE_STRIDE } from '../core/types.js';
 import type { RigInfo } from '../rig/types.js';
 import { conjInto, rotateInto } from './quat.js';
-import { legacyBodiesOf, spineSplitOf } from '../rig/variants.js';
-import { HUMANOID } from '../rig/humanoid.js';
-import { createRigInfo } from '../rig/rigInfo.js';
+import { legacyBodiesOf, legacyRigInfoOf, spineSplitOf } from '../rig/variants.js';
 
 const KIND_SPHERE = 0, KIND_CAPSULE = 1, KIND_BOX = 2, KIND_OTHER = 3;
 
@@ -209,7 +207,6 @@ export const BODY_SITES: Readonly<Record<string, BodySite>> = Object.freeze(buil
 export const BODY_SITE_NAMES: readonly string[] = Object.freeze(Object.keys(BODY_SITES));
 
 const siteCache = new WeakMap<RigInfo, Map<string, BodySite | undefined>>();
-let refRig: RigInfo | undefined;
 const LP = new Float64Array(3);
 
 /**
@@ -227,7 +224,7 @@ export function projectLegacy(rig: RigInfo, legacyPart: string, local: ArrayLike
     projectToSurface(rig, i, local, sp, n);
     return i;
   }
-  refRig ??= createRigInfo(HUMANOID);
+  const refRig = legacyRigInfoOf(rig.def);
   const op = refRig.partIndex(legacyPart);
   projectToSurface(refRig, op, local, LP, n);
   const R = refRig.partRestPosition, P = rig.partRestPosition;

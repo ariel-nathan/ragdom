@@ -104,7 +104,8 @@ export function spineSplitOf(def: RigDefinition): SpineSplit | undefined {
 
 function describeSplit(def: RigDefinition, pairs: readonly SpinePair[]): SpineSplit {
   // damping: c_new_j = 2 c_old(pair) -> multiplier sqrt(2 I_old / I_new) on c = 2 ζ sqrt(k_new I_new), k_new = 2 k_old
-  const oldInfo = createRigInfo(HUMANOID);
+  const legacy = legacyDefinitionOf(def);
+  const oldInfo = createRigInfo(legacy);
   const newInfo = createRigInfo(def);
   const dampingScale: Record<string, number> = {};
   for (const pr of pairs) {
@@ -118,7 +119,7 @@ function describeSplit(def: RigDefinition, pairs: readonly SpinePair[]): SpineSp
   // off, build.ts), do not collide; the variant's own parent-child pairs are off already. So the clavicles and the neck do
   // not collide with spine_thoracic (today: spine_upper, their parent), nor the column bodies with each other except as
   // today (pelvis vs the thorax collides today and still does).
-  const legacyParent = new Map(HUMANOID.parts.map((p) => [p.name, p.parent]));
+  const legacyParent = new Map(legacy.parts.map((p) => [p.name, p.parent]));
   const off = (a: string, b: string): boolean => a === b || legacyParent.get(a) === b || legacyParent.get(b) === a;
   const noCollide: (readonly [string, string])[] = [];
   for (let i = 0; i < def.parts.length; i++) {
@@ -231,14 +232,42 @@ function splitBody(p: PartDef, names: [string, string], joints: [string, string]
 
 let spine4: RigDefinition | undefined;
 
+/**
+ * Two-segment ("today's") definition each split definition stands for: the one it was split from (splitSpine registers
+ * it), HUMANOID for any other definition. Used wherever the spine4 variant reproduces today's rig (damping of the pairs,
+ * collision set, the leader joints' pose limits, surface projection), so a fitted rig split in four refers to its own
+ * two-segment fit, not to the stock body.
+ */
+const LEGACY = new WeakMap<RigDefinition, RigDefinition>();
+export function legacyDefinitionOf(def: RigDefinition): RigDefinition {
+  return LEGACY.get(def) ?? HUMANOID;
+}
+const LEGACY_INFO = new WeakMap<RigDefinition, RigInfo>();
+/** createRigInfo(legacyDefinitionOf(def)), cached per legacy definition. */
+export function legacyRigInfoOf(def: RigDefinition): RigInfo {
+  const l = legacyDefinitionOf(def);
+  let v = LEGACY_INFO.get(l);
+  if (!v) { v = createRigInfo(l); LEGACY_INFO.set(l, v); }
+  return v;
+}
+
 /** The humanoid with the given options (default options: HUMANOID itself). Cached. */
 export function createHumanoid(opts: HumanoidOptions = {}): RigDefinition {
   const seg = opts.spineSegments ?? 2;
   if (seg === 2) return HUMANOID;
   if (spine4) return spine4;
+  spine4 = splitSpine(HUMANOID);
+  return spine4;
+}
+
+/**
+ * The four-segment spine variant of a two-segment humanoid definition (same rule as createHumanoid({ spineSegments: 4 }),
+ * which is splitSpine(HUMANOID)). Not cached: call it once per definition and keep the result.
+ */
+export function splitSpine(base: RigDefinition, name = `${base.name}-spine4`): RigDefinition {
   const parts: PartDef[] = [];
   const pairs: SpinePair[] = [];
-  for (const p of HUMANOID.parts) {
+  for (const p of base.parts) {
     if (p.name === 'spine_lower') {
       parts.push(...splitBody(p, ['spine_lumbar', 'spine_lower'], ['lumbar', 'lumbar_upper'], 'pelvis'));
       pairs.push({ leader: 'lumbar', follower: 'lumbar_upper', oldPart: 'spine_lower', parts: ['spine_lumbar', 'spine_lower'] });
@@ -247,9 +276,9 @@ export function createHumanoid(opts: HumanoidOptions = {}): RigDefinition {
       pairs.push({ leader: 'thoracic', follower: 'thoracic_upper', oldPart: 'spine_upper', parts: ['spine_thoracic', 'spine_upper'] });
     } else parts.push(p);
   }
-  const def: RigDefinition = { ...HUMANOID, name: 'humanoid-spine4', parts };
+  const def: RigDefinition = { ...base, name, parts };
+  if (base !== HUMANOID) LEGACY.set(def, base);
   if (spineSplitOf(def)?.pairs.length !== 2 || pairs.length !== 2) throw new Error('createHumanoid: spine split not recognised');
-  spine4 = def;
   return def;
 }
 

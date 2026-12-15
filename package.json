@@ -28,7 +28,8 @@
     "anim:report": "tsx scripts/anim-report.ts",
     "grab:report": "tsx scripts/grab-report.ts",
     "movehit:report": "tsx scripts/movehit-report.ts",
-    "movehit:calibrate": "tsx scripts/movehit-calibrate.ts"
+    "movehit:calibrate": "tsx scripts/movehit-calibrate.ts",
+    "fit:report": "tsx scripts/fit-report.ts"
   },
   "dependencies": {
     "jolt-physics": "1.1.2"

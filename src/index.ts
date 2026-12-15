@@ -9,3 +9,4 @@ export type * from './sensors/types.js';
 export * from './behaviours/index.js';
 export { HUMANOID, createRigInfo, createHumanoid } from './rig/index.js';
 export { createJoltBackend } from './backend/jolt/index.js';
+export { fitHumanoid, scaleHumanoid, humanoidLandmarks, inferLandmarks, landmarksFromSkeleton, restOverlaps, type HumanoidLandmarks, type FullHumanoidLandmarks, type FitOptions, type ScaleOptions, type SkeletonBone } from './rig/index.js';

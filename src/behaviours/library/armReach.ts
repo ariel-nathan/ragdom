@@ -125,6 +125,7 @@ import { defineBehaviour } from '../params.js';
 import { clampJointInto } from '../poseKernels.js';
 import { angleBetween, conjInto, mulInto, slerpInto } from '../quat.js';
 import { KIND_HINGE, rigCache, type RigCache } from '../rigCache.js';
+import { rigMeasures, stockMeasures } from '../rigScale.js';
 import { TONE_MAX, type BehaviourContext, type BehaviourStatus, type ControlFrame } from '../types.js';
 import { addJointDofs, hingeD, normalize32, rateLimitJoint, shoulderD, trackDof, upperJoints } from './upperBody.js';
 
@@ -135,10 +136,35 @@ const DEG = Math.PI / 180;
 /** Today's 19 parts, then the spine4 variant's two extra trunk bodies (src/rig/variants.ts; a wound on them is held by part). */
 const PART_NAMES = [...HUMANOID.parts.map((p) => p.name), 'spine_lumbar', 'spine_thoracic'];
 const HAND_RADIUS = 0.035;
-/** Torso keep-out in chest rest space (character at rest at the origin): box half-width, depth, height range; head sphere. */
-const TORSO_X = 0.17, TORSO_Z = 0.13, TORSO_Y0 = 0.9, TORSO_Y1 = 1.52, HEAD_Y = 1.68, HEAD_R = 0.1;
-/** Neck: vertical capsule on the midline from NECK_Y0 to NECK_Y1, radius NECK_R. */
-const NECK_Y0 = 1.47, NECK_Y1 = 1.6, NECK_R = 0.045;
+/** Torso keep-out in chest rest space (character at rest at the origin): box half-width, depth, height range; head sphere.
+ *  The numbers are the stock body's; each rig moves them by how far its own feature lies from the stock one (keepOutOf;
+ *  set per character at the top of update), so on the stock body they are these values exactly. */
+let TORSO_X = 0.17, TORSO_Z = 0.13, TORSO_Y0 = 0.9, TORSO_Y1 = 1.52, HEAD_Y = 1.68, HEAD_R = 0.1;
+/** Neck: vertical capsule on the midline from NECK_Y0 to NECK_Y1, radius NECK_R. Thigh / shin radii (legBlocked). */
+let NECK_Y0 = 1.47, NECK_Y1 = 1.6, NECK_R = 0.045, THIGH_R = 0.07, SHIN_R = 0.05;
+const STOCK_KEEP_OUT = [TORSO_X, TORSO_Z, TORSO_Y0, TORSO_Y1, HEAD_Y, HEAD_R, NECK_Y0, NECK_Y1, NECK_R, THIGH_R, SHIN_R] as const;
+const KEEP_OUT = new WeakMap<RigInfo, Float64Array>();
+/** The keep-out numbers for a rig: stock number + (rig feature − stock feature). */
+function keepOutOf(rig: RigInfo): Float64Array {
+  let k = KEEP_OUT.get(rig);
+  if (!k) {
+    const m = rigMeasures(rig), s = stockMeasures();
+    const d = [m.trunkHalfX - s.trunkHalfX, m.trunkHalfZ - s.trunkHalfZ, m.pelvisBottom - s.pelvisBottom, m.chestTop - s.chestTop, m.headY - s.headY,
+      m.headR - s.headR, m.neckY0 - s.neckY0, m.neckY1 - s.neckY1, m.neckR - s.neckR, m.thighR - s.thighR, m.shinR - s.shinR];
+    k = Float64Array.from(STOCK_KEEP_OUT, (v, i) => v + d[i]!);
+    KEEP_OUT.set(rig, k);
+  }
+  return k;
+}
+/** The set now in the module variables: reassigning a double to a module `let` boxes it (an allocation per value), so
+ *  they are written only when another rig's set is needed. */
+let keepOutNow: Float64Array | null = null;
+function useKeepOut(k: Float64Array): void {
+  if (k === keepOutNow) return;
+  keepOutNow = k;
+  TORSO_X = k[0]!; TORSO_Z = k[1]!; TORSO_Y0 = k[2]!; TORSO_Y1 = k[3]!; HEAD_Y = k[4]!; HEAD_R = k[5]!;
+  NECK_Y0 = k[6]!; NECK_Y1 = k[7]!; NECK_R = k[8]!; THIGH_R = k[9]!; SHIN_R = k[10]!;
+}
 /** Radius (from the torso axis) of the waypoints that route the hand round the trunk. */
 /** Leg targets more than this far below the knee joint (rest) are declined on a weight-bearing leg. */
 const KNEE_BAND = 0.08;
@@ -494,6 +520,7 @@ export const armReach = defineBehaviour({
   },
   create(params, rig: RigInfo) {
     const cache = rigCache(rig);
+    const keepOut = keepOutOf(rig);
     const UJ = upperJoints(rig);
     const chestPart = armChain(rig, 'left').chest;
     const cl = armChain(rig, 'left'), cr = armChain(rig, 'right');
@@ -945,7 +972,7 @@ export const armReach = defineBehaviour({
     };
     /** True when the segment a → b (chest rest space) passes through the target leg (thigh, shin + hand radius). */
     const legBlocked = (ax: number, ay: number, az: number, bx: number, by: number, bz: number): boolean => {
-      const rt = 0.07 + HAND_RADIUS, rs = 0.05 + HAND_RADIUS;
+      const rt = THIGH_R + HAND_RADIUS, rs = SHIN_R + HAND_RADIUS;
       for (let k = 1; k < 16; k++) {
         const t = k / 16;
         const x = ax + (bx - ax) * t, y = ay + (by - ay) * t, z = az + (bz - az) * t;
@@ -1479,9 +1506,11 @@ export const armReach = defineBehaviour({
         dropT[0] = 0; dropT[1] = 0; dropped[0] = 0; dropped[1] = 0;
       },
       onParams() {
+        useKeepOut(keepOut);
         resolveParams();
       },
       update(ctx) {
+        useKeepOut(keepOut);
         if (SC[6]! < 0) { SC[6] = ctx.elapsed; STEPT[0] = 0; }
         upright = ctx.sensors.posture === 'upright' || ctx.sensors.posture === 'crouched';
         // a step under way (on its feet, one foot in the air): the deadline waits for it

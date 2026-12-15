@@ -36,6 +36,7 @@
  */
 import type { RigInfo } from '../../../rig/types.js';
 import { chestPointInto, spineSplitOf } from '../../../rig/variants.js';
+import { legRatio } from '../../rigScale.js';
 import { jointDofs, writeJointDofs } from '../../anatomy.js';
 import type { BehaviourContext, BehaviourStatus } from '../../types.js';
 import { BACKWARD, COLLAPSE, DESCEND_CROUCH, DESCEND_LIE, DESCEND_QUAD, DESCEND_REACH, DESCEND_SIT, DESCEND_SIT_SIDE_LEFT, DESCEND_SIT_SIDE_RIGHT, DESCEND_FOREARM_SIDE_LEFT, DESCEND_FOREARM_SIDE_RIGHT, DESCEND_FOREARM_LIE_LEFT, DESCEND_FOREARM_LIE_RIGHT, FORWARD, REST_PRONE, REST_SIDE_LEFT, REST_SIDE_RIGHT, REST_SUPINE, SIDE_LEFT, SIDE_RIGHT, SPIN, REST_VARIANTS, type FallPoseSpec } from './poses.js';
@@ -48,7 +49,8 @@ import { AirborneStage } from './airborne.js';
 
 const DEG = Math.PI / 180;
 const STRIDE = 13;
-/** Pendulum frequency used to turn the chest-over-feet velocity into a distance (sqrt(g / 0.9 m)). */
+/** Pendulum frequency used to turn the chest-over-feet velocity into a distance (sqrt(g / 0.9 m)), on the stock leg; per rig
+ *  divided by sqrt(leg length / stock leg length) (rigScale.legRatio: exactly OMEGA on the stock body). */
 const OMEGA = 3.3;
 const IMPACT_N = 40;
 
@@ -272,7 +274,10 @@ export class BodyFall {
    *  ground under the pelvis steeper than restMaxSlope then) */
   private rvGate = 0;
 
+  private readonly omega: number;
+
   constructor(private readonly params: FallParams, private readonly rig: RigInfo) {
+    this.omega = OMEGA / Math.sqrt(legRatio(rig));
     const J = rig.jointCount;
     this.J = J;
     this.hold = new Float32Array(J * 4);
@@ -413,7 +418,7 @@ export class BodyFall {
     chestPointInto(this.rig, st, cp, 0);
     const px = cp[0]! - 0.5 * (st[fl]! + st[fr]!), pz = cp[2]! - 0.5 * (st[fl + 2]! + st[fr + 2]!);
     const vx = cp[3]! - 0.5 * (st[fl + 7]! + st[fr + 7]!), vz = cp[5]! - 0.5 * (st[fl + 9]! + st[fr + 9]!);
-    const dx = px + vx / OMEGA, dz = pz + vz / OMEGA;
+    const dx = px + vx / this.omega, dz = pz + vz / this.omega;
     // heading: the sensor's facing while the trunk is within ~30 deg of upright, then held. The facing of a trunk tipped past
     // horizontal flips (its forward axis points back), which would turn a backward fall into a "forward" one mid-air.
     const S = this.S;
@@ -661,7 +666,7 @@ export class BodyFall {
       const d0 = this.dominant();
       for (let i = 0; i < NCLS; i++) this.w[i] = this.w[i]! + (this.wt[i]! - this.w[i]!) * k;
       const d1 = this.dominant();
-      if (this.announced === 0) { this.announced = 1; ctx.emit('fallStart', { start: p.start, direction: FALL_CLASSES[d1]!, speed: this.debug.magnitude * OMEGA, timeToImpact: Number.isFinite(this.debug.timeToImpact) ? this.debug.timeToImpact : -1 }); }
+      if (this.announced === 0) { this.announced = 1; ctx.emit('fallStart', { start: p.start, direction: FALL_CLASSES[d1]!, speed: this.debug.magnitude * this.omega, timeToImpact: Number.isFinite(this.debug.timeToImpact) ? this.debug.timeToImpact : -1 }); }
       else if (d1 !== d0) ctx.emit('fallDirection', { direction: FALL_CLASSES[d1]! });
       const f = s.partForce;
       for (let i = 0; i < this.rig.partCount; i++) {
