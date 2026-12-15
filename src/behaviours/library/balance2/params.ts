@@ -173,8 +173,8 @@ export const BALANCE_B_PARAMS = {
     doc: 'movingStart: lean abort: during the run-out give up (balanceLost reason tooMuchLean) when the trunk leans further than this from vertical (giveUpTilt applies again after it).',
   },
   runOutAssist: {
-    default: 0, min: 0, max: 400, unit: 'N',
-    doc: 'movingStart: cap of an explicit EXTERNAL braking force on the pelvis during the first runOutAssistTime seconds of a run-out (0 = none, the default: the run-out is then made by the legs alone). Horizontal, against the centre-of-mass velocity, at most this magnitude, never more than would stop the body; it goes through the assist buffer (recorded like every assist), its impulse (N s) is reported once by a runOutAssist event (when its window closes, the run-out ends or balance is lost; it stops when balance is lost) and in the runOutEnd event. Not a muscle force: an aid for hosts that accept it.',
+    default: 100, min: 0, max: 400, unit: 'N',
+    doc: 'movingStart: cap of an explicit EXTERNAL braking force on the pelvis during the first runOutAssistTime seconds of a run-out (default 100; 0 = none: the run-out is then made by the legs alone). Horizontal, against the centre-of-mass velocity, at most this magnitude, never more than would stop the body; it goes through the assist buffer (recorded like every assist), its impulse (N s) is reported once by a runOutAssist event (when its window closes, the run-out ends or balance is lost; it stops when balance is lost) and in the runOutEnd event. Not a muscle force: an aid for hosts that accept it.',
   },
   runOutAssistTime: {
     default: 0.5, min: 0, max: 2, unit: 's',
