@@ -108,8 +108,6 @@ export function createMuscleSystem(
   // leader's chain, as passiveDampingCoefficients (2·ζ·sqrt(m g d I) of everything above the pair's lower joint), at HALF
   // the limbs' ratio: measured, 0.3-0.7× the ratio all let the limp body of endRange.real sleep (about 5 s) and the arms of
   // limpSwing.real hang within their times; at 1× the knocked-out body of falls.real (koRelease, seed 3) still slid at 6 s.
-  // Known side effect: the limp body of world.test's sleep-onset case now comes to rest propped on the pelvis, a forearm and a
-  // thigh, where the foot load estimate (world/footLoad.ts) reads 4-6 % over M·g once asleep (scripts/dev/sleep-statics.ts).
   const PAIR_DAMPING_SHARE = 0.5;
   const pairDamp = Float64Array.from(pairL, (l) => chainDampingCoefficient(rig, l, PAIR_DAMPING_SHARE * dampRatio));
   for (let i = 0; i < npair; i++) pairTop[i] = rig.jointChild[pairF[i]!]!;
