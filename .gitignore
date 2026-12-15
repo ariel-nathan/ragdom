@@ -4,3 +4,10 @@ sandbox/dist/
 reports/
 *.log
 .claude/worktrees/
+site/dist/
+site/public/gen/
+site/src/gen/
+site/public/og.png
+site/public/apple-touch-icon.png
+site/public/favicon.svg
+.wrangler/
