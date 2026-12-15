@@ -299,6 +299,8 @@ export class HandArmsCommand {
   readonly target = new Float64Array(6);
   /** Reach: desired palm normal (world unit), 3 per arm; NaN x = neutral wrist. */
   readonly palm = new Float64Array(6).fill(Number.NaN);
+  /** Reach: desired finger direction (world unit, ⊥ palm), 3 per arm; NaN x = the IK's default (along the forearm). */
+  readonly fingers = new Float64Array(6).fill(Number.NaN);
   readonly tone = Float64Array.of(2, 2);
   readonly damping = Float64Array.of(1, 1);
   /** Hold: wrist tone floor, and how far the held wrist shape is drawn back toward neutral (0 = as captured, 1 = neutral).
@@ -329,6 +331,8 @@ export function createHandArmsDef(cmd: HandArmsCommand) {
       const palm = new Float64Array(3), tgt = new Float64Array(3);
       const ikPalm: ArmIKOptions = { swivel: 0, clavicle: 0.6, palmNormal: palm, searchSwivel: true };
       const ikFree: ArmIKOptions = { swivel: 0, clavicle: 0.6, palmNormal: null, searchSwivel: true };
+      const fing = new Float64Array(3);
+      const ikPalmF: ArmIKOptions = { swivel: 0, clavicle: 0.6, palmNormal: palm, fingers: fing, searchSwivel: true };
       const ik = createArmIKResult();
       const held = new Float32Array(2 * 16 + 4); // captured joint deltas, 4 joints x 4 floats per arm; [32..35] scratch
       const lastMode = new Int8Array(2);
@@ -381,7 +385,9 @@ export function createHandArmsDef(cmd: HandArmsCommand) {
               tgt[0] = cmd.target[3 * s]!; tgt[1] = cmd.target[3 * s + 1]!; tgt[2] = cmd.target[3 * s + 2]!;
               const hasPalm = !Number.isNaN(cmd.palm[3 * s]!);
               if (hasPalm) { palm[0] = cmd.palm[3 * s]!; palm[1] = cmd.palm[3 * s + 1]!; palm[2] = cmd.palm[3 * s + 2]!; }
-              solveArmIKInto(rig, SIDES[s]!, S.states, tgt, out.pose, hasPalm ? ikPalm : ikFree, ik, STATE_STRIDE);
+              const hasF = hasPalm && !Number.isNaN(cmd.fingers[3 * s]!);
+              if (hasF) { fing[0] = cmd.fingers[3 * s]!; fing[1] = cmd.fingers[3 * s + 1]!; fing[2] = cmd.fingers[3 * s + 2]!; }
+              solveArmIKInto(rig, SIDES[s]!, S.states, tgt, out.pose, hasF ? ikPalmF : hasPalm ? ikPalm : ikFree, ik, STATE_STRIDE);
               cmd.residual[s] = ik.residual;
             }
             writeArm(out, g, w, cmd.tone[s]!, cmd.damping[s]!, lastMode[s] === ARM_HOLD ? Math.max(cmd.tone[s]!, cmd.holdWristTone[s]!) : cmd.tone[s]!);

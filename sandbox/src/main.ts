@@ -22,6 +22,7 @@ import { Overlays } from './overlays';
 import { SPEEDS, Ui } from './ui';
 import { KIND_WORDS, TOOLS, partWord, severityWord, strengthWord } from './words';
 import { WoundMarkers } from './woundMarkers';
+import { HandsPlay } from './handsPanel';
 import { setWoundsShown, woundsShown } from './woundsPref';
 import { View } from './view';
 import { installBodySkins, skinLayerOf } from './skin/index';
@@ -196,6 +197,10 @@ async function main(): Promise<void> {
   const strip = new StripChart(document.getElementById('strip') as HTMLCanvasElement, LIVE_SERIES);
   const push = new PushTool(view);
   const wounds = new WoundMarkers(view.scene, skinLayerOf(view));
+  // Hands (src/hands): off unless chosen; a reset must let go first (it moves the bodies) and rebuild after
+  const hands = new HandsPlay(() => session, view.scene, document.getElementById('chk-getup')?.closest('.row')?.parentElement ?? null);
+  const sessionReset = session.reset.bind(session);
+  session.reset = () => { hands.release(); sessionReset(); hands.rebuild(); };
   const restored = ui.overlayChoice;
   Object.assign(overlays.flags, restored.flags);
   markers.visible = restored.steps;
@@ -203,6 +208,7 @@ async function main(): Promise<void> {
   let stripCounter = 0;
   loop.afterStep = () => {
     session.afterStep();
+    hands.afterStep();
     if (++stripCounter % 3 === 0) {
       const v = session.stripSample(selected);
       if (v) strip.push(session.world.time, v);
@@ -244,6 +250,7 @@ async function main(): Promise<void> {
     markers.dispose();
     push.dispose();
     wounds.dispose();
+    hands.dispose();
     session.dispose();
   };
 
@@ -439,6 +446,7 @@ async function main(): Promise<void> {
     if (ui.devOpen) strip.draw();
     if (push.state) push.show(ui.tool === 'hit' ? 0.58 : ui.clickShare);
     wounds.update(session.injuries, session.world.time);
+    hands.updateFingers();
     ui.setInjury(session.injured(selected), session.bloodShare(selected));
     if (aiming && push.state?.sustained) session.setSustained({ character: aiming.owner.character, part: aiming.owner.part, vector: sustainedVector(push.state.direction) });
     // Follow the selected character's root rather than always character 0.

@@ -112,6 +112,8 @@ interface HandRec {
   readonly pointLocal: Float64Array;
   readonly goal: Float64Array;
   readonly palm: Float64Array;
+  /** Finger direction for bars (wrapping round the bar), NaN x otherwise. */
+  readonly fingerDir: Float64Array;
   /** Bars: grab side normal (unit, from the bar axis toward the hand), fixed at reach start. */
   readonly barNormal: Float64Array;
   // hold
@@ -196,7 +198,7 @@ export class Hands {
       side, i, geo: geo[i]!, body: character.bodies[geo[i]!.hand]!,
       fingers: new FingerPose({ seed, side }), grip: new GripBudget(gp ?? {}),
       phase: 'free', via: 'direct', catching: false, reachLayer: null, reachStart: 0, reachTimeout: 3, edge: null, targetBody: -1, radius: 0.02,
-      point: new Float64Array(3), pointLocal: new Float64Array(3), goal: new Float64Array(3), palm: new Float64Array(3), barNormal: new Float64Array(3),
+      point: new Float64Array(3), pointLocal: new Float64Array(3), goal: new Float64Array(3), palm: new Float64Array(3), fingerDir: new Float64Array(3).fill(Number.NaN), barNormal: new Float64Array(3),
       joint: -1, jointArr: new Int32Array(1), kind: 'point', holdStart: 0,
       pressLayer: -1, bracing: false, shoulderLoad: 0, elbowLoad: 0, shoulderPeak: 0, elbowPeak: 0, maxDrift: 0,
     });
@@ -423,7 +425,18 @@ export class Hands {
       } else {
         for (let k = 0; k < 3; k++) h.goal[k] = this.tmp[k]! + h.barNormal[k]! * (e.radius + R);
         for (let k = 0; k < 3; k++) h.palm[k] = -h.barNormal[k]!;
+        // fingers round the bar: ⊥ the bar axis and the palm, the way that points up, else away from the body
+        const d = e.dir, n = h.barNormal;
+        let fx = d[1]! * -n[2]! - d[2]! * -n[1]!, fy = d[2]! * -n[0]! - d[0]! * -n[2]!, fz = d[0]! * -n[1]! - d[1]! * -n[0]!;
+        const fl = Math.sqrt(fx * fx + fy * fy + fz * fz) || 1;
+        fx /= fl; fy /= fl; fz /= fl;
+        const pel = this.character.sensors.states;
+        const away = (this.tmp[0]! - pel[0]!) * fx + (this.tmp[2]! - pel[2]!) * fz;
+        const sgn = Math.abs(fy) > 0.3 ? Math.sign(fy) : away >= 0 ? 1 : -1;
+        h.fingerDir[0] = fx * sgn; h.fingerDir[1] = fy * sgn; h.fingerDir[2] = fz * sgn;
+        return;
       }
+      h.fingerDir[0] = Number.NaN;
       return;
     }
     if (h.targetBody >= 0) this.fromBodyLocal(h.targetBody, h.pointLocal, h.point);
@@ -435,12 +448,14 @@ export class Hands {
     const off = h.radius + R;
     h.goal[0] = h.point[0]! + dx * off; h.goal[1] = h.point[1]! + dy * off; h.goal[2] = h.point[2]! + dz * off;
     h.palm[0] = -dx; h.palm[1] = -dy; h.palm[2] = -dz;
+    h.fingerDir[0] = Number.NaN;
   }
 
   private writeCmdTarget(h: HandRec): void {
     const o = 3 * h.i;
     this.cmd.target[o] = h.goal[0]!; this.cmd.target[o + 1] = h.goal[1]!; this.cmd.target[o + 2] = h.goal[2]!;
     this.cmd.palm[o] = h.palm[0]!; this.cmd.palm[o + 1] = h.palm[1]!; this.cmd.palm[o + 2] = h.palm[2]!;
+    this.cmd.fingers[o] = h.fingerDir[0]!; this.cmd.fingers[o + 1] = h.fingerDir[1]!; this.cmd.fingers[o + 2] = h.fingerDir[2]!;
   }
 
   private updateReach(h: HandRec): void {
