@@ -44,6 +44,25 @@ and `pin=1` (see `sandbox/src/main.ts`). The live demo is at <https://ragdom.ari
 The dev server also serves the git-ignored `reports/` folder at `/reports/` so a recording a judge wrote can be opened
 with `?replay=/reports/<...>.rec`.
 
+## The website
+
+The website (https://ragdom.arielnathan.com) is the `site/` folder. `npm run build:site` records the demo runs and
+writes the static pages to `site/dist`. It needs nothing that is not in the repository.
+
+Cloudflare builds and deploys the website on every push to `main`. The settings of the `ragdom` Worker (Settings,
+then Builds) are:
+
+| Setting | Value |
+|---|---|
+| Repository | `ariel-nathan/ragdom` |
+| Branch | `main` |
+| Root directory | `/` |
+| Build command | `npm ci && npm run build:site` |
+| Deploy command | `npx wrangler deploy --config site/wrangler.jsonc` |
+
+Use npm in these commands, not another package manager: `package-lock.json` is the only lockfile, and `npm ci`
+installs exactly what it lists. The build does not run the tests, so a push with failing tests still goes live.
+
 ## Tests
 
 ```sh
