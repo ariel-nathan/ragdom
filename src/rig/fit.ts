@@ -323,7 +323,15 @@ function fitTwoSegment(base: RigDefinition, landmarks: HumanoidLandmarks, option
     const g = groupOf(p);
     const x = v[0]!, y = v[1]!, z = v[2]!;
     if (g === 'leg') return [x * kHipX, legY(y), isFoot(p.name) ? ankleZ + (z - ankleZ) * kFoot : z];
-    if (g === 'arm') return [x + Math.sign(x) * dArmX, armY(y), z];
+    if (g === 'arm') {
+      // An arm that rests tilted outward keeps its direction: the sideways offset from the shoulder joint stretches by
+      // the same ratio as the drop below it (a ratio of exactly 1, and so no change, when the arm keeps its length).
+      const ny = armY(y);
+      const drop = y - b.shoulder;
+      const k = Math.abs(drop) > 1e-6 ? (ny - t.shoulder) / drop : 1;
+      const out = Math.abs(x) - b.shoulderHalfWidth;
+      return [x + Math.sign(x) * (dArmX + out * (k - 1)), ny, z];
+    }
     if (g === 'clavicle') return [x * kClavX, trunkY(y), z];
     return [x, trunkY(y), z];
   };
