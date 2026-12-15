@@ -72,7 +72,7 @@ export interface AnimParams {
    *  region's parts, four hit directions and seeds 1-3). */
   gradeLight: readonly number[];
   gradeHeavy: readonly number[];
-  /** A leg whose capability (InjuryDirector condition legLeft / legRight) is below this cannot carry the walk: the body
+  /** A leg whose capability (InjuryDirector setLegs) is below this cannot carry the walk: the body
    *  is handed to physics (the director's leg-gone stagger and descent then run). */
   legGoneCap: number;
   /** Seconds over which an arm eases onto armReach's joint pose (a hand going to a wound while walking) and back. */

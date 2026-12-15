@@ -51,7 +51,7 @@
  *    arm's joints follow armReach's own joint pose (the muscles' last control frame), eased in and out over armReturn,
  *    while the legs and the other arm stay on the animation. Kinematic like the rest of the body: a muscle-driven
  *    (dynamic) arm was tried and lags the moving wound (a swinging thigh: reached, then held 2-5 % of the time).
- *  - A wounded leg (setCondition favour / legLeft / legRight) limps: shorter stance on it, a pelvis dip, a speed cap (a
+ *  - A wounded leg (setCondition favour, setLegs) limps: shorter stance on it, a pelvis dip, a speed cap (a
  *    severe one cannot run). A leg below legGoneCap hands the body to physics.
  *  - Bleeding out (setCondition strength): the speed cap falls, staggers come at a rising rate, and below stopStrength
  *    the existing take-over ('weak') hands the body to the balance and the injury director's slow collapse.
@@ -294,13 +294,17 @@ export class AnimatedLocomotion {
   setCommand(speed: number, turnRate: number): void { this.direct[0] = speed; this.direct[1] = turnRate; this.cmdDirect = true; }
 
   /** Injury / health condition (InjuryLocomotionHandle). Strength caps the speed; below stopStrength → physics. */
-  setCondition(c: { strength?: number; favourLeft?: number; favourRight?: number; holding?: boolean; legLeft?: number; legRight?: number }): void {
-    if (c.legLeft !== undefined) this.legCap[0] = c.legLeft;
-    if (c.legRight !== undefined) this.legCap[1] = c.legRight;
+  setCondition(c: { strength?: number; favourLeft?: number; favourRight?: number; holding?: boolean }): void {
     if (c.holding !== undefined) this.holding = c.holding;
     if (c.strength !== undefined) this.strength = Math.max(0, Math.min(1, c.strength));
     if (c.favourLeft !== undefined) this.favour[0] = c.favourLeft;
     if (c.favourRight !== undefined) this.favour[1] = c.favourRight;
+  }
+
+  /** The legs' capabilities (InjuryLocomotionHandle.setLegs; 0..1, 1 = sound): a weak leg limps, one below legGoneCap
+   *  cannot carry the walk. */
+  setLegs(left: number, right: number): void {
+    this.legCap[0] = left; this.legCap[1] = right;
   }
 
   /** Enter animation from the current (physical, standing) body: a pose blend of `blend` s (default returnBlend). */
